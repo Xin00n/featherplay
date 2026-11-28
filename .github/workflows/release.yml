@@ -91,6 +91,7 @@ env:
   ARM64_EXE: target/aarch64-pc-windows-msvc/release/featherplay.exe
   # Four of the runner's cores build and test, as in ci.yml.
   BUILD_JOBS: 4
+  TEST_THREADS: 4
 
 jobs:
   # The whole x64 test suite, the frame-cost and CPU-time ceilings included (CI's per-push run
@@ -129,7 +130,7 @@ jobs:
         run: |
           export FEATHERPLAY_HOME="$RUNNER_TEMP/featherplay-home"
           mkdir -p "$FEATHERPLAY_HOME"
-          cargo nextest run --workspace --locked --jobs "$BUILD_JOBS"
+          cargo nextest run --workspace --locked --test-threads "$TEST_THREADS"
           cargo test --workspace --doc --locked --jobs "$BUILD_JOBS"
 
       # With the build keys, as the exe has always been built.

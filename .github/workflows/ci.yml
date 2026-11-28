@@ -33,9 +33,10 @@ env:
   # The build keys (LASTFM_API_KEY, LASTFM_API_SECRET, DISCORD_CLIENT_ID) are read with
   # `option_env!`, so CI builds and tests without them: Last.fm falls back to the user's own
   # key, Discord status shows as unavailable. Only release.yml compiles them in.
-  # Four of the runner's cores build and test: the machine has four, and a job that takes all
-  # of them slows the steps beside it (the cache's save, the test reports) for nothing.
+  # Four of the runner's cores build and test (the standard runners have four). nextest takes
+  # `--test-threads`, not `--jobs`, so the job limit is for cargo and the test limit for nextest.
   BUILD_JOBS: 4
+  TEST_THREADS: 4
 
 jobs:
   # Bans, licences and crate sources, as deny.toml sets them: they change only with the
@@ -123,5 +124,5 @@ jobs:
           # Pushes and pull requests leave out the frame-cost and CPU-time ceilings (the `ci`
           # profile in .config/nextest.toml); the weekly run and release.yml run everything.
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then profile=default; else profile=ci; fi
-          cargo nextest run --workspace --profile "$profile" --jobs "$BUILD_JOBS"
+          cargo nextest run --workspace --profile "$profile" --test-threads "$TEST_THREADS"
           cargo test --workspace --doc --jobs "$BUILD_JOBS"
