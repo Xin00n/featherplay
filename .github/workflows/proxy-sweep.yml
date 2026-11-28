@@ -1,0 +1,33 @@
+name: Proxy sweep
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Test every public proxy
+        shell: bash
+        run: |
+          set -uo pipefail
+          list="$RUNNER_TEMP/proxies.txt"
+          curl -fsSL https://raw.githubusercontent.com/iplocate/free-proxy-list/main/all-proxies.txt -o "$list"
+          total=$(wc -l < "$list")
+          echo "Testing $total proxies."
+          : > "$RUNNER_TEMP/results.txt"
+          cat "$list" | xargs -P 100 -I{} bash -c '
+            p="$1"
+            code=$(curl --proxy "$p" --connect-timeout 3 --max-time 8 -sS -o /dev/null -w "%{http_code}" https://music.youtube.com/ 2>/dev/null || true)
+            if [ "$code" = 200 ] || [ "$code" = 302 ]; then printf "%s %s\n" "$p" "$code" >> "$2"; fi
+          ' sh {} "$RUNNER_TEMP/results.txt"
+          echo "Working proxies:"
+          cat "$RUNNER_TEMP/results.txt"
+          test -s "$RUNNER_TEMP/results.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: working-proxies
+          path: ${{ runner.temp }}/results.txt
+          if-no-files-found: warn

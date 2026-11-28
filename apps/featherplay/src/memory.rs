@@ -137,7 +137,7 @@ fn let_go_of_kept() {
         release_drawing(ui.window());
     }
     compact_heaps();
-    report("minimised released", ctx, before);
+    report("minimised released", &ctx, before);
     log!(
         "window still shows nothing: private {:.0} MB, {:.0} MB after letting go of what was kept for a restore",
         mb(before),
