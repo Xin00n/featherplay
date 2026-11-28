@@ -1,0 +1,34 @@
+name: Windows memory diagnostic
+on:
+  push:
+    branches: [fix/memory-and-ci]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: diagnostic
+      - name: Build diagnostic executable
+        run: cargo build --release --locked -p featherplay
+      - name: Smoke test
+        shell: bash
+        env:
+          FEATHERPLAY_FIXTURES: demo
+        run: |
+          export FEATHERPLAY_HOME="$RUNNER_TEMP/diagnostic-home"
+          target/release/featherplay.exe --snapshot album --fixtures --out "$RUNNER_TEMP/diagnostic.png"
+          test -s "$RUNNER_TEMP/diagnostic.png"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: featherplay-windows-memory-diagnostic
+          path: target/release/featherplay.exe
+          if-no-files-found: error

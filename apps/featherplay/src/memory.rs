@@ -50,6 +50,29 @@ fn mb(bytes: u64) -> f64 {
     bytes as f64 / 1024.0 / 1024.0
 }
 
+/// A breakdown for the log, so a growing figure names what holds it. Windows only: elsewhere
+/// the allocator's counts aren't available, and the ordinary line says enough.
+#[cfg(windows)]
+fn report(stage: &str, ctx: &Ctx, before: u64) {
+    let after = private_bytes();
+    let (allocated, committed) = featherplay_platform::memory::heap_summary();
+    let regions: usize = featherplay_platform::memory::private_allocations().iter().sum();
+    let (charge, peak) = featherplay_platform::memory::commit_charge().unwrap_or((0, 0));
+    log!(
+        "memory {stage}: private {:.0} MB ({:+.0}), heaps {:.0} allocated {:.0} committed, regions {:.0}, commit {:.0} peak {:.0}, covers {:.1}",
+        mb(after), mb(after.wrapping_sub(before)), mb(allocated as u64),
+        mb(committed as u64), mb(regions as u64), mb(charge as u64), mb(peak as u64),
+        mb(ctx.covers.cached_bytes() as u64),
+    );
+}
+
+#[cfg(not(windows))]
+fn report(stage: &str, ctx: &Ctx, before: u64) {
+    let after = private_bytes();
+    log!("memory {stage}: private {:.0} MB ({:+.0}), covers {:.1}", mb(after),
+        mb(after.wrapping_sub(before)), mb(ctx.covers.cached_bytes() as u64));
+}
+
 /// The window was minimised or hidden in the tray (`true`), or shows again.
 pub fn hidden(ctx: &Ctx, hidden: bool) {
     if HIDDEN.replace(hidden) == hidden {
@@ -66,6 +89,7 @@ pub fn hidden(ctx: &Ctx, hidden: bool) {
         }
         KEEP_TIMER.with(|t| t.start(TimerMode::SingleShot, KEEP_FOR_RESTORE, let_go_of_kept));
         compact_heaps();
+        report("minimised", ctx, before);
         log!(
             "window shows nothing: private {:.0} MB, {:.0} MB after letting go",
             mb(before),
@@ -113,6 +137,7 @@ fn let_go_of_kept() {
         release_drawing(ui.window());
     }
     compact_heaps();
+    report("minimised released", ctx, before);
     log!(
         "window still shows nothing: private {:.0} MB, {:.0} MB after letting go of what was kept for a restore",
         mb(before),
@@ -173,6 +198,7 @@ fn tick(ctx: &Ctx) {
         return;
     }
     LOGGED.set(Some(now));
+    report("playing", ctx, private_bytes());
     log!(
         "memory: private {:.0} MB, decoded covers cached {:.1} MB{}",
         mb(private_bytes()),

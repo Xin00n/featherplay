@@ -42,7 +42,7 @@ featherplay-core = { path = "../../crates/core" }
 featherplay-integrations = { path = "../../crates/integrations" }
 featherplay-lyrics = { path = "../../crates/lyrics" }
 # What talks to the OS (ARCHITECTURE.md, "Phase 2").
-featherplay-platform = { path = "../../crates/platform" }
+featherplay-platform = { path = "../../crates/platform", features = ["perf"] }
 featherplay-proxy = { path = "../../crates/proxy" }
 featherplay-store = { path = "../../crates/store" }
 featherplay-streams = { path = "../../crates/streams" }

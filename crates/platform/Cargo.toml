@@ -10,10 +10,10 @@ publish = false
 
 [features]
 # The performance harness's process, heap and window queries (`perf`), and the CPU-time,
-# cycle and commit-charge queries the measurements take (`thread`, `memory`). The app's
-# `perf-harness` feature and the audio crate's tests turn it on; never on in a published
-# build. The cycle counts and the commit charge need two more `windows` features.
-perf = ["windows/Win32_System_ProcessStatus", "windows/Win32_System_WindowsProgramming"]
+# cycle and memory-report queries (`memory`). The app's memory diagnostic turns it on outside
+# the harness too; the cycle counts need two more `windows` features.
+# ponytail: Windows-only diagnostic; replace with a cross-platform allocator API if kept.
+perf = ["windows/Win32_System_ProcessStatus", "windows/Win32_System_WindowsProgramming", "windows/Win32_System_Threading", "windows/Win32_Foundation"]
 
 [dependencies]
 # Translations (`tr!`) for the strings the platform code shows, such as the tray menu's.
