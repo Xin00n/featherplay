@@ -1,0 +1,39 @@
+name: Windows x64 low-memory build
+on:
+  push:
+    branches: [fix/memory-and-ci]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-test:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: '4'
+      RUST_TEST_THREADS: '4'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b
+        with:
+          tool: nextest
+      - name: Test workspace
+        env:
+          RUSTFLAGS: --cfg ci
+          FEATHERPLAY_HOME: ${{ runner.temp }}/featherplay-tests
+        shell: bash
+        run: |
+          mkdir -p "$FEATHERPLAY_HOME"
+          cargo nextest run --locked --workspace --profile ci --test-threads 4
+          cargo nextest run --locked -p featherplay --test app -E 'test(/^memory::/)' --success-output immediate
+      - name: Build portable player without GPU device allocation
+        run: cargo build --release --locked -p featherplay
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: featherplay-windows-x64-software
+          path: |
+            target/release/featherplay.exe
+            THIRD_PARTY.md
+          if-no-files-found: error
