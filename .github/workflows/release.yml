@@ -397,7 +397,7 @@ jobs:
           retention-days: 7
 
   package:
-    needs: [test, build-arm64, build-linux]
+    needs: [windows, build-arm64, build-linux]
     # Pinned rather than windows-latest, so an image change can't move the build under us.
     # (The image ships Inno Setup 6.7.1 too; we install 6.7.4, the version the installer was
     # tested with, so the result doesn't depend on the image.)
@@ -476,23 +476,11 @@ jobs:
           fi
           echo "MISSING_KEYS=${missing# }" >> "$GITHUB_ENV"
 
-      - name: Build
-        shell: bash
-        env:
-          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
-          DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
-        run: cargo build --release --locked -p featherplay --features gpu
-
-      - name: Check the exe size
-        shell: bash
-        run: |
-          size=$(stat -c %s target/release/featherplay.exe)
-          echo "featherplay.exe: $size bytes (limit $MAX_EXE_BYTES)"
-          if [ "$size" -gt "$MAX_EXE_BYTES" ]; then
-            echo "::error::featherplay.exe is $size bytes, over the $MAX_EXE_BYTES byte budget"
-            exit 1
-          fi
+      # The x64 exe, built and size-checked by the `windows` job (one build, not two).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: featherplay-x64-exe
+          path: target/release
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
