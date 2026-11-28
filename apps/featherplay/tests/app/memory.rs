@@ -196,7 +196,7 @@ fn session_steps() -> Vec<(&'static str, (f64, f64))> {
     let w = ui.window();
     let at = LogicalPosition::new(1024.0, 600.0);
     whole_home(&scene);
-    if log {
+    {
         let (cards, with, bytes) = home_art(ui);
         println!(
             "Home: {} shelves, {cards} cards, {with} with art, {:.1} MB of it",
@@ -224,9 +224,7 @@ fn session_steps() -> Vec<(&'static str, (f64, f64))> {
     frames(w, 120, |_| {});
     let picture = ui.global::<NowPlayingData>().get_backdrop().size();
     assert!(picture.width > 0, "no picture of the cover's field");
-    if log {
-        println!("the field's rows: {}x{}", picture.width, picture.height);
-    }
+    println!("the field's rows: {}x{}", picture.width, picture.height);
     note("field");
 
     let lyrics = ui.global::<LyricsData>();
