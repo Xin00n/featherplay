@@ -102,11 +102,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format
+        shell: bash
         run: cargo fmt --all --check
 
       # Clippy's `--all-targets` is the build: it compiles the library, the app, every test
       # and every example, so the Test step below only links and runs them.
       - name: Clippy (builds every target)
+        shell: bash
         run: cargo clippy --workspace --all-targets --jobs "$BUILD_JOBS" -- -D warnings
 
       # Each crate's integration tests are one program, and the app's tests each install a Slint
