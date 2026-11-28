@@ -41,10 +41,15 @@ jobs:
         with:
           save-if: false
 
+      - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b # v2.89.0
+        with:
+          tool: nextest
+
       - name: Measure
         shell: bash
         run: |
           export FEATHERPLAY_HOME="$RUNNER_TEMP/featherplay-home"
           mkdir -p "$FEATHERPLAY_HOME"
-          # One process at a time: each app test installs a Slint platform of its own.
-          dbus-run-session -- cargo test -p featherplay --test app memory:: --locked -- --nocapture --test-threads=1
+          # nextest: one process per test (each installs a Slint platform of its own).
+          dbus-run-session -- cargo nextest run -p featherplay --test app --no-capture \
+            -E 'test(/^memory::/)' --run-ignored all
