@@ -130,9 +130,24 @@ pub mod cpu {
     }
 }
 
-/// This process's private bytes, in MB.
+/// This process's private bytes, in MB (Linux: RssAnon + swap).
 pub fn private_mb() -> f64 {
     featherplay_platform::memory::private_bytes() as f64 / 1024.0 / 1024.0
+}
+
+/// This process's resident set, in MB: what a task manager calls "memory in use". Private
+/// bytes leave out the pages shared with the display server (the window's buffer) and the
+/// file-backed pages, so this is the larger, familiar figure.
+pub fn rss_mb() -> f64 {
+    std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|statm| {
+            let mut fields = statm.split_whitespace();
+            let _size = fields.next()?;
+            let resident: u64 = fields.next()?.parse().ok()?;
+            Some(resident as f64 * 4096.0 / 1024.0 / 1024.0)
+        })
+        .unwrap_or(0.0)
 }
 
 pub fn quantile(v: &[f64], q: f64) -> f64 {

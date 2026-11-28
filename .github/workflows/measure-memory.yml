@@ -46,5 +46,5 @@ jobs:
         run: |
           export FEATHERPLAY_HOME="$RUNNER_TEMP/featherplay-home"
           mkdir -p "$FEATHERPLAY_HOME"
-          dbus-run-session -- cargo test -p featherplay --test app memory::steps \
-            --locked -- --ignored --nocapture
+          dbus-run-session -- cargo test -p featherplay --test app memory:: --locked \
+            -- --ignored --nocapture --test-threads=1

@@ -17,7 +17,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::support::{click_tab, frames, private_mb, scene_at, settle_in_frames, sweep};
+use crate::support::{
+    click_tab, frames, private_mb, rss_mb, scene_at, settle_in_frames, sweep,
+};
 use featherplay::snapshot::Scene;
 use featherplay::ui::{HomeData, LyricsData, NowPlayingData, Theme};
 use serde_json::Value;
@@ -173,14 +175,21 @@ fn minimise(scene: &Scene, minimised: bool) {
 
 /// Private MB after each step of the session, less the offscreen window's second buffer.
 fn session(log: bool) -> Vec<(&'static str, f64)> {
-    let mut out = Vec::new();
-    let mut note = |label: &'static str| {
-        let mb = private_mb() - SECOND_BUFFER_MB;
-        if log {
-            println!("{label:>12}: {mb:7.1} MB private (one window buffer)");
+    let s = session_steps();
+    if log {
+        for (label, (private, rss)) in s.iter() {
+            println!("{label:>12}: {private:7.1} MB private, {rss:7.1} MB resident (one window buffer off)");
             diag::report(label);
         }
-        out.push((label, mb));
+    }
+    s.iter().map(|(l, (p, _))| (*l, *p)).collect()
+}
+
+/// Private and resident MB after each step, both less the offscreen window's second buffer.
+fn session_steps() -> Vec<(&'static str, (f64, f64))> {
+    let mut out = Vec::new();
+    let mut note = |label: &'static str| {
+        out.push((label, (private_mb() - SECOND_BUFFER_MB, rss_mb() - SECOND_BUFFER_MB)));
     };
     let scene = scene();
     let ui = &scene.ui;
@@ -265,6 +274,76 @@ fn a_4k_session_stays_within_the_memory_budget() {
             summary.join(", ")
         );
     }
+}
+
+/// What was asked of the app in a long sitting doesn't keep adding up: this walks the same
+/// pages and songs over and over (a whole sitting's worth of navigation and track changes)
+/// and checks the memory after the tenth round is no higher than after the second. A cache
+/// that only grows (a page's rows, an artist's photo, a track remembered once, the renderer's
+/// layers) would show up here as a rise round after round; the shapes that hold a bounded
+/// amount settle by the second. The session test above shows the size of one screen; this one
+/// shows that using it for hours doesn't move it.
+///
+/// It needs the same big Home and holds the same offscreen window, so it runs alone with the
+/// other measurements (`.config/nextest.toml`).
+const ROUNDS: usize = 10;
+/// What the tenth round may be above the second, MB. Generous: the caches settle rather than
+/// stop, and a leak of one small thing a song (a track's metadata, a layer) is what this
+/// catches over eight more rounds.
+const DRIFT_MB: f64 = 12.0;
+
+/// One round of the sitting: Home scrolled to its end and back, a playlist, Related, Now
+/// playing with its field and lyrics, back Home, then a dozen songs.
+fn a_round(scene: &Scene) {
+    let ui = &scene.ui;
+    let w = ui.window();
+    whole_home(scene);
+    scene.open("playlist").expect("playlist");
+    scene.settle();
+    frames(w, 20, |_| {});
+    click_tab(ui, WIDTH, 1);
+    scene.settle();
+    frames(w, 20, |_| {});
+    scene.open("now-playing").expect("now playing");
+    settle_in_frames(scene);
+    frames(w, 30, |_| {});
+    ui.global::<LyricsData>().invoke_toggle_view();
+    settle_in_frames(scene);
+    frames(w, 30, |_| {});
+    ui.global::<LyricsData>().invoke_toggle_view();
+    scene.settle();
+    click_tab(ui, WIDTH, 0);
+    scene.open("home").expect("home");
+    scene.settle();
+    frames(w, 30, |_| {});
+    for t in 0..12 {
+        scene.play_track(false, t).expect("track");
+        scene.settle();
+        frames(w, 10, |_| {});
+    }
+}
+
+#[test]
+fn a_long_sitting_does_not_keep_growing() {
+    let scene = scene();
+    let mut after_second = 0.0;
+    for round in 0..ROUNDS {
+        a_round(&scene);
+        // Settled first: what a round leaves on its way out has to land before it's counted.
+        scene.settle_threads();
+        frames(scene.ui.window(), 10, |_| {});
+        let mb = private_mb();
+        println!("round {round}: {mb:.1} MB private");
+        if round == 1 {
+            after_second = mb;
+        }
+    }
+    let last = private_mb();
+    let drift = last - after_second;
+    assert!(
+        drift <= DRIFT_MB,
+        "{ROUNDS} rounds grew private memory {drift:.1} MB ({after_second:.1} after the second, {last:.1} after the last), over {DRIFT_MB}"
+    );
 }
 
 #[test]
