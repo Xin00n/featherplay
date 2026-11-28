@@ -56,12 +56,19 @@ fn mb(bytes: u64) -> f64 {
 fn report(stage: &str, ctx: &Ctx, before: u64) {
     let after = private_bytes();
     let (allocated, committed) = featherplay_platform::memory::heap_summary();
-    let regions: usize = featherplay_platform::memory::private_allocations().iter().sum();
+    let regions: usize = featherplay_platform::memory::private_allocations()
+        .iter()
+        .sum();
     let (charge, peak) = featherplay_platform::memory::commit_charge().unwrap_or((0, 0));
     log!(
         "memory {stage}: private {:.0} MB ({:+.0}), heaps {:.0} allocated {:.0} committed, regions {:.0}, commit {:.0} peak {:.0}, covers {:.1}",
-        mb(after), mb(after.wrapping_sub(before)), mb(allocated as u64),
-        mb(committed as u64), mb(regions as u64), mb(charge as u64), mb(peak as u64),
+        mb(after),
+        mb(after.wrapping_sub(before)),
+        mb(allocated as u64),
+        mb(committed as u64),
+        mb(regions as u64),
+        mb(charge as u64),
+        mb(peak as u64),
         mb(ctx.covers.cached_bytes() as u64),
     );
 }
@@ -69,8 +76,12 @@ fn report(stage: &str, ctx: &Ctx, before: u64) {
 #[cfg(not(windows))]
 fn report(stage: &str, ctx: &Ctx, before: u64) {
     let after = private_bytes();
-    log!("memory {stage}: private {:.0} MB ({:+.0}), covers {:.1}", mb(after),
-        mb(after.wrapping_sub(before)), mb(ctx.covers.cached_bytes() as u64));
+    log!(
+        "memory {stage}: private {:.0} MB ({:+.0}), covers {:.1}",
+        mb(after),
+        mb(after.wrapping_sub(before)),
+        mb(ctx.covers.cached_bytes() as u64)
+    );
 }
 
 /// The window was minimised or hidden in the tray (`true`), or shows again.
@@ -179,6 +190,7 @@ pub fn playing(on: bool) {
         if timer.running() {
             return;
         }
+        compact_heaps();
         if let Some(ctx) = Ctx::get() {
             tick(&ctx);
         }
@@ -190,7 +202,7 @@ pub fn playing(on: bool) {
     });
 }
 
-/// Logs the private bytes, once a minute at most.
+/// Logs the private bytes, once a minute at most, and compacts the heap.
 fn tick(ctx: &Ctx) {
     let now = Instant::now();
     let due = LOGGED.get().is_none_or(|t| now.duration_since(t) >= EVERY);
@@ -198,6 +210,7 @@ fn tick(ctx: &Ctx) {
         return;
     }
     LOGGED.set(Some(now));
+    compact_heaps();
     report("playing", ctx, private_bytes());
     log!(
         "memory: private {:.0} MB, decoded covers cached {:.1} MB{}",

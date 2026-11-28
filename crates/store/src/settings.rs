@@ -154,9 +154,9 @@ pub struct Settings {
     /// Anything but a bool loads as off.
     #[serde(deserialize_with = "lenient")]
     pub start_in_tray: bool,
-    /// What draws the window: the graphics card (the default; the processor when it can't)
-    /// or the processor. Read at startup; a build without the GPU renderer always uses the
-    /// processor. A value this build doesn't know loads as the default.
+    /// What draws the window: the processor (the default, low memory) or the graphics
+    /// card. Read at startup; a build without the GPU renderer always uses the processor.
+    /// A value this build doesn't know loads as the default.
     #[serde(deserialize_with = "lenient")]
     pub renderer: Renderer,
     /// The equalizer (Settings > Sound): Off (the default), a preset, or the user's bands.
@@ -330,8 +330,8 @@ pub enum ThemeMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Renderer {
-    #[default]
     Gpu,
+    #[default]
     Software,
 }
 
@@ -486,7 +486,7 @@ impl Default for Settings {
             streaming_quality: StreamingQuality::High,
             tray_click_opens_window: false,
             start_in_tray: false,
-            renderer: Renderer::Gpu,
+            renderer: Renderer::Software,
             equalizer: Equalizer::Off,
             equalizer_bands: [0; 5],
             loudness: Loudness::Off,

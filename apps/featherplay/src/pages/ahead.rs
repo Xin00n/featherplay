@@ -43,9 +43,9 @@ const KEPT: usize = 4;
 /// How many requests are in flight at once.
 const IN_FLIGHT: usize = 2;
 /// How long a page left behind shows again as it was, on Back or Forward.
-const RECENT: Duration = Duration::from_secs(5 * 60);
+const RECENT: Duration = Duration::from_secs(2 * 60);
 /// How many pages left behind are kept.
-const RECENT_KEPT: usize = 6;
+const RECENT_KEPT: usize = 2;
 
 /// A request read ahead: in flight, or its answer in.
 pub type Ahead = JoinHandle<Answer>;

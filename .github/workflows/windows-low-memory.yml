@@ -1,7 +1,7 @@
 name: Windows x64 low-memory build
 on:
   push:
-    branches: [fix/memory-and-ci]
+    branches: [main, fix/memory-and-ci]
   workflow_dispatch:
     inputs:
       full:

@@ -80,7 +80,7 @@ fn settings_defaults_when_missing() {
             streaming_quality: StreamingQuality::High,
             tray_click_opens_window: false,
             start_in_tray: false,
-            renderer: Renderer::Gpu,
+            renderer: Renderer::Software,
             equalizer: Equalizer::Off,
             equalizer_bands: [0; 5],
             loudness: Loudness::Off,
@@ -482,9 +482,9 @@ fn each_choice_is_spelled_the_same_in_the_file() {
             },
         ),
         (
-            "renderer = \"software\"".into(),
+            "renderer = \"gpu\"".into(),
             Settings {
-                renderer: Renderer::Software,
+                renderer: Renderer::Gpu,
                 ..d()
             },
         ),
