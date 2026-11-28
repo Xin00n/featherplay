@@ -1,7 +1,7 @@
 name: Measure memory
 
-# Throwaway: builds the app's `memory` test on Linux and prints the private bytes after each
-# step of a 4K session (`--run-ignored only`). Delete once the numbers are in.
+# Throwaway: builds the app's `memory` tests on Linux and prints the private and resident bytes
+# after each step of a 4K session and over a long sitting. Delete once the numbers are in.
 
 on:
   workflow_dispatch:
@@ -46,5 +46,5 @@ jobs:
         run: |
           export FEATHERPLAY_HOME="$RUNNER_TEMP/featherplay-home"
           mkdir -p "$FEATHERPLAY_HOME"
-          dbus-run-session -- cargo test -p featherplay --test app memory:: --locked \
-            -- --ignored --nocapture --test-threads=1
+          # One process at a time: each app test installs a Slint platform of its own.
+          dbus-run-session -- cargo test -p featherplay --test app memory:: --locked -- --nocapture --test-threads=1

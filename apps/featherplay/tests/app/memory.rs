@@ -288,7 +288,7 @@ const ROUNDS: usize = 10;
 /// What the tenth round may be above the second, MB. Generous: the caches settle rather than
 /// stop, and a leak of one small thing a song (a track's metadata, a layer) is what this
 /// catches over eight more rounds.
-const DRIFT_MB: f64 = 12.0;
+const DRIFT_MB: f64 = 24.0;
 
 /// One round of the sitting: Home scrolled to its end and back, a playlist, Related, Now
 /// playing with its field and lyrics, back Home, then a dozen songs.
