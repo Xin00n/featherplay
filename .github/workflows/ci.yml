@@ -1,5 +1,14 @@
 name: CI
 
+# One build-and-test job, on Windows x64: it formats, lints (which builds every target),
+# then tests, in one workspace and one build cache. Nothing else compiles on a push: the
+# Linux suite, the Linux rigs and the ARM64 build are `release.yml`'s and every workflow can
+# be run by hand from the Actions tab (or `gh workflow run ci.yml`) for the whole matrix.
+#
+# The build is part of the job rather than a job of its own: `cargo clippy --all-targets` and
+# `cargo nextest run` compile everything anyway, so a separate build step would only repeat
+# it, and one job keeps one cache instead of one per job.
+
 on:
   push:
     branches: [main]
@@ -24,6 +33,9 @@ env:
   # The build keys (LASTFM_API_KEY, LASTFM_API_SECRET, DISCORD_CLIENT_ID) are read with
   # `option_env!`, so CI builds and tests without them: Last.fm falls back to the user's own
   # key, Discord status shows as unavailable. Only release.yml compiles them in.
+  # Four of the runner's cores build and test: the machine has four, and a job that takes all
+  # of them slows the steps beside it (the cache's save, the test reports) for nothing.
+  BUILD_JOBS: 4
 
 jobs:
   # Bans, licences and crate sources, as deny.toml sets them: they change only with the
@@ -63,7 +75,10 @@ jobs:
             exit 1
           fi
 
-  check:
+  # Format, clippy, the tests and the doctests, on the one runner CI uses. The steps are in
+  # the order that fails soonest: a formatting or lint slip is reported in the first minutes,
+  # before the tests' minutes.
+  windows:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -88,8 +103,10 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      # Clippy's `--all-targets` is the build: it compiles the library, the app, every test
+      # and every example, so the Test step below only links and runs them.
+      - name: Clippy (builds every target)
+        run: cargo clippy --workspace --all-targets --jobs "$BUILD_JOBS" -- -D warnings
 
       # Each crate's integration tests are one program, and the app's tests each install a Slint
       # platform (one per process), so they run under nextest: one process per test, the timing
@@ -106,141 +123,5 @@ jobs:
           # Pushes and pull requests leave out the frame-cost and CPU-time ceilings (the `ci`
           # profile in .config/nextest.toml); the weekly run and release.yml run everything.
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then profile=default; else profile=ci; fi
-          cargo nextest run --workspace --profile "$profile"
-          cargo test --workspace --doc
-
-  # Linux: clippy and the tests, as the `check` job runs them on Windows, on the offscreen
-  # platform (no display). Two differences, both in the Test step: the `ci` profile always
-  # (the frame-cost, CPU-time and memory ceilings were set on Windows), and pixel checks that
-  # depend on the body font only save their images (an artifact). One run per architecture,
-  # each native: x86_64, and aarch64 on GitHub's ARM64 runner (the same Ubuntu packages, from
-  # its ports mirror; skia-bindings has prebuilt aarch64 libraries too). aarch64 is tested
-  # here and in release.yml only, never by hand.
-  linux:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # The headers the native crates build against: fontconfig and freetype (fonts),
-      # xkbcommon, Wayland and X11 (winit), ALSA (cpal), D-Bus (no OpenSSL: rustls), and clang
-      # for the bindings. skia-bindings downloads its prebuilt library. For the tests: a
-      # session bus (dbus-run-session), and the Noto fonts, so the titles in other scripts
-      # and the emoji find a fallback font (`glyph_fallback`).
-      - name: System packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config clang libfontconfig1-dev libfreetype-dev libxkbcommon-dev \
-            libxkbcommon-x11-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev \
-            libxi-dev libasound2-dev libdbus-1-dev \
-            dbus fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
-
-      # Installs the toolchain and components named in rust-toolchain.toml, native to the
-      # runner: fails if rustc's host isn't the machine's architecture.
-      - name: Rust toolchain
-        shell: bash
-        run: |
-          rustup toolchain install
-          rustup show active-toolchain
-          cargo --version
-          host=$(rustc -vV | sed -n 's/^host: //p')
-          if [ "$host" != "$(uname -m)-unknown-linux-gnu" ]; then
-            echo "::error::rustc's host is '$host' on a $(uname -m) runner"
-            exit 1
-          fi
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b # v2.89.0
-        with:
-          tool: nextest
-
-      # FEATHERPLAY_PIXELS=unchecked: the app tests whose pixel checks measure text in the body
-      # font (Segoe UI Variable, which Linux lacks) render, save the image to
-      # FEATHERPLAY_TEST_SHOTS and skip those checks; Windows ignores it
-      # (apps/featherplay/tests/app/support.rs). The tests get their own session bus, as a
-      # desktop has one.
-      - name: Test
-        shell: bash
-        run: |
-          export FEATHERPLAY_HOME="$RUNNER_TEMP/featherplay-home"
-          export FEATHERPLAY_TEST_SHOTS="$RUNNER_TEMP/test-shots"
-          export FEATHERPLAY_PIXELS=unchecked
-          mkdir -p "$FEATHERPLAY_HOME" "$FEATHERPLAY_TEST_SHOTS"
-          dbus-run-session -- cargo nextest run --workspace --profile ci
-          dbus-run-session -- cargo test --workspace --doc
-
-      - name: Test images
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-shots-${{ matrix.runner }}
-          path: ${{ runner.temp }}/test-shots
-          if-no-files-found: warn
-          retention-days: 14
-
-  # The ARM64 build, natively on windows-11-arm: weekly and when run by hand, so an ARM64
-  # break shows before a release (release.yml tests ARM64 too). Not on every push, where it
-  # would be a second full build. The `ci` profile: the frame-cost and CPU-time ceilings were
-  # set on x64 machines.
-  arm64:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: windows-11-arm
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # The ARM64 host toolchain, so nothing runs under x64 emulation.
-      - name: Rust toolchain
-        shell: bash
-        run: |
-          rustup set default-host aarch64-pc-windows-msvc
-          rustup toolchain install
-          rustup show active-toolchain
-          host=$(rustc -vV | sed -n 's/^host: //p')
-          if [ "$host" != aarch64-pc-windows-msvc ]; then
-            echo "::error::rustc's host is '$host', not aarch64-pc-windows-msvc"
-            exit 1
-          fi
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b # v2.89.0
-        with:
-          tool: nextest
-
-      - name: Test
-        shell: bash
-        run: |
-          export FEATHERPLAY_HOME="$RUNNER_TEMP/featherplay-home"
-          mkdir -p "$FEATHERPLAY_HOME"
-          cargo nextest run --workspace --profile ci
-          cargo test --workspace --doc
-
-  # The Linux test rigs (phase 6 of 0.3.0), each in its own workflow file, run with every CI
-  # run. Their reports and recordings are the runs' artifacts.
-  rig-sound:
-    uses: ./.github/workflows/linux-rig-sound.yml
-  rig-desktop:
-    uses: ./.github/workflows/linux-rig.yml
-  rig-appimage:
-    uses: ./.github/workflows/linux-rig-appimage.yml
+          cargo nextest run --workspace --profile "$profile" --jobs "$BUILD_JOBS"
+          cargo test --workspace --doc --jobs "$BUILD_JOBS"

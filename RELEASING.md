@@ -55,11 +55,14 @@ without the flag; one plays a quiet tone for a moment:
 cargo nextest run -p featherplay-audio --test it -E 'test(/^engine_local::/)'
 ```
 
-Commit as `chore: release X.Y.Z`, push `main`, and wait for CI to pass on that commit. Its
-Linux rigs include `linux-rig-appimage.yml`'s `bare` job: the release AppImage on a bare
-Ubuntu 22.04 with no network, D-Bus or keyring, as the AppImage catalog tests it, which must
-show its window within 30 s. A red `bare` usually means the AppImage needs a library it
-doesn't carry (`bundled` in `packaging/linux/build-linux.sh`).
+Commit as `chore: release X.Y.Z`, push `main`, and wait for CI to pass on that commit. CI is
+one Windows x64 job there. For the rest of the matrix (the Linux suite, the three Linux rigs
+and the ARM64 build), run it by hand: Actions > CI > Run workflow, or
+`gh workflow run ci.yml --ref main`, which runs every workflow. `linux-rig-appimage.yml`'s
+`bare` job is the one to watch: the release AppImage on a bare Ubuntu 22.04 with no network,
+D-Bus or keyring, as the AppImage catalog tests it, which must show its window within 30 s. A
+red `bare` usually means the AppImage needs a library it doesn't carry (`bundled` in
+`packaging/linux/build-linux.sh`).
 
 ## 3. Tag
 

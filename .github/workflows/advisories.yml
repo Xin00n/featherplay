@@ -3,7 +3,9 @@ name: Advisories
 # cargo-deny's advisories check, as deny.toml's [advisories] sets it: known vulnerabilities and
 # unmaintained, unsound or yanked crates in Cargo.lock, from the RustSec database. That
 # database changes every day, so the check can fail on a dependency nobody touched; it runs
-# here, not in ci.yml, whose `deny` job checks bans, licences and sources on every run.
+# here, not in ci.yml, whose one job checks format, clippy, the tests and the doctests. The
+# bans, licences and sources checks (deny.toml's other three) run by hand and before a
+# release: `cargo deny check bans licenses sources --all-features`.
 #
 # - A push to main or a pull request that changes the dependencies (a Cargo.toml, Cargo.lock
 #   or deny.toml): the check fails the run, so an advisory shows on the change that brought

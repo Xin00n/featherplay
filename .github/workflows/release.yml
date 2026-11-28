@@ -89,11 +89,15 @@ env:
   # Where build-installer.sh --arch arm64 looks for the ARM64 exe (cargo's path for
   # `--target aarch64-pc-windows-msvc`).
   ARM64_EXE: target/aarch64-pc-windows-msvc/release/featherplay.exe
+  # Four of the runner's cores build and test, as in ci.yml.
+  BUILD_JOBS: 4
 
 jobs:
-  # The whole test suite, the frame-cost and CPU-time ceilings included (CI's per-push run
-  # leaves those out): a release is built only from a commit that passes all of it.
-  test:
+  # The whole x64 test suite, the frame-cost and CPU-time ceilings included (CI's per-push run
+  # leaves those out), then the x64 exe: a release is built only from a commit that passes all
+  # of it, and one job means the tests' build is the exe's. `package` collects this exe with
+  # the ARM64 one and the Linux files.
+  windows:
     runs-on: windows-2025
     timeout-minutes: 90
     permissions:
@@ -111,6 +115,11 @@ jobs:
           rustup toolchain install
           rustup show active-toolchain
 
+      # As in ci.yml: only main's runs save the cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b # v2.89.0
         with:
           tool: nextest
@@ -120,8 +129,34 @@ jobs:
         run: |
           export FEATHERPLAY_HOME="$RUNNER_TEMP/featherplay-home"
           mkdir -p "$FEATHERPLAY_HOME"
-          cargo nextest run --workspace --locked
-          cargo test --workspace --doc --locked
+          cargo nextest run --workspace --locked --jobs "$BUILD_JOBS"
+          cargo test --workspace --doc --locked --jobs "$BUILD_JOBS"
+
+      # With the build keys, as the exe has always been built.
+      - name: Build
+        shell: bash
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+          DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
+        run: cargo build --release --locked -p featherplay --features gpu --jobs "$BUILD_JOBS"
+
+      - name: Check the exe size
+        shell: bash
+        run: |
+          size=$(stat -c %s target/release/featherplay.exe)
+          echo "featherplay.exe: $size bytes (limit $MAX_EXE_BYTES)"
+          if [ "$size" -gt "$MAX_EXE_BYTES" ]; then
+            echo "::error::featherplay.exe is $size bytes, over the $MAX_EXE_BYTES byte budget"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: featherplay-x64-exe
+          path: target/release/featherplay.exe
+          if-no-files-found: error
+          retention-days: 7
 
   # The suite on ARM64, natively. The `ci` profile: everything but the frame-cost and
   # CPU-time ceilings, whose numbers were set on x64 machines (the x64 job runs them).
