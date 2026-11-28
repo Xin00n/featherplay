@@ -3,6 +3,11 @@ on:
   push:
     branches: [fix/memory-and-ci]
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run the workspace and memory suites and build with release LTO
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -12,14 +17,20 @@ jobs:
     env:
       CARGO_BUILD_JOBS: '4'
       RUST_TEST_THREADS: '4'
+      CARGO_PROFILE_RELEASE_LTO: ${{ inputs.full && 'fat' || 'false' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.full && '1' || '16' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: ${{ inputs.full && 'full' || 'fast' }}
       - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b
+        if: inputs.full
         with:
           tool: nextest
       - name: Test workspace
+        if: inputs.full
         env:
           RUSTFLAGS: --cfg ci
           FEATHERPLAY_HOME: ${{ runner.temp }}/featherplay-tests
@@ -30,6 +41,14 @@ jobs:
           cargo nextest run --locked -p featherplay --test app -E 'test(/^memory::/)' --success-output immediate
       - name: Build portable player without GPU device allocation
         run: cargo build --release --locked -p featherplay
+      - name: Smoke test the built executable
+        shell: bash
+        env:
+          FEATHERPLAY_FIXTURES: demo
+        run: |
+          export FEATHERPLAY_HOME="$RUNNER_TEMP/smoke-home"
+          target/release/featherplay.exe --snapshot album --fixtures --out "$RUNNER_TEMP/smoke.png"
+          test -s "$RUNNER_TEMP/smoke.png"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: featherplay-windows-x64-software
