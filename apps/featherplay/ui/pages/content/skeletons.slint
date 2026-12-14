@@ -4,13 +4,9 @@ import { Theme, Curves } from "../../theme.slint";
 import { Grid } from "grid.slint";
 import { HeaderSizes } from "header_sizes.slint";
 
-// Holds a page's skeleton. Hidden for `t-skeleton-delay`, so a fast load never
-// flashes it; then the placeholder blocks fade in through their colour (`fade`, no opacity
-// layer) and a soft band of light crosses them every `t-skeleton-sweep`: `sweep` is its
-// centre in window x, and each `SkeletonBlock` draws only its own slice, so the light never
-// shows on the empty page between them. Pages create it with `if loading`, so the
-// `animation-tick()` and the delay timer end with the load. Without motion nothing moves.
-export component Skeleton inherits Rectangle {
+// A skeleton's clock (`Skeleton`), across it: hidden for `t-skeleton-delay`, then the fade
+// and the band's centre in window x.
+component SkeletonClock {
     property <bool> shown: Theme.still;
     property <float> period: Theme.t-skeleton-sweep / 1ms;
     // The band crosses in the first three quarters of the period, then rests (linear: it's
@@ -19,13 +15,32 @@ export component Skeleton inherits Rectangle {
     out property <float> fade: root.shown ? 1 : 0;
     out property <length> sweep: root.shown && Theme.moving ? root.absolute-position.x - Theme.skeleton-band / 2 + root.travel * (root.width + Theme.skeleton-band) : -100000px;
     animate fade { duration: Theme.t-fast; easing: Curves.ease-hover; }
-    clip: true;
-    accessible-role: text;
-    accessible-label: @tr("Loading");
     Timer {
         interval: Theme.t-skeleton-delay;
         running: !root.shown;
         triggered => { root.shown = true; }
+    }
+}
+
+// Holds a page's skeleton. Hidden for `t-skeleton-delay`, so a fast load never
+// flashes it; then the placeholder blocks fade in through their colour (`fade`, no opacity
+// layer) and a soft band of light crosses them every `t-skeleton-sweep`: `sweep` is its
+// centre in window x, and each `SkeletonBlock` draws only its own slice, so the light never
+// shows on the empty page between them. Pages create it with `if loading`, so the
+// `animation-tick()` and the delay timer end with the load. Without motion nothing moves.
+// The delay, the fade and the band are `SkeletonClock`'s, held here: the page skeletons
+// inherit `Skeleton`, and inheriting compiles a copy of all a component holds itself.
+export component Skeleton inherits Rectangle {
+    out property <float> fade: clock.fade;
+    out property <length> sweep: clock.sweep;
+    clip: true;
+    accessible-role: text;
+    accessible-label: @tr("Loading");
+    clock := SkeletonClock {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
     }
 }
 
@@ -103,13 +118,6 @@ export component SkeletonRow inherits Rectangle {
         sweep: root.sweep;
         fade: root.fade;
     }
-    if root.numbered: SkeletonBar {
-        x: 30px;
-        y: (root.height - self.height) / 2;
-        width: 10px;
-        sweep: root.sweep;
-        fade: root.fade;
-    }
     SkeletonBar {
         x: root.text-x;
         y: root.numbered ? (root.height - self.height) / 2 : root.height / 2 - 14px;
@@ -117,11 +125,13 @@ export component SkeletonRow inherits Rectangle {
         sweep: root.sweep;
         fade: root.fade;
     }
-    if !root.numbered: SkeletonBar {
-        x: root.text-x;
-        y: root.height / 2 + 5px;
-        width: floor(min(200px, root.text-w * [0.34, 0.26, 0.4, 0.3, 0.22, 0.36, 0.28, 0.32][root.k]) / 1px) * 1px;
-        height: 8px;
+    // The number (`numbered`) or the line under the title: a row has one of the two, so one
+    // bar, not an `if` each (each is code of its own).
+    SkeletonBar {
+        x: root.numbered ? 30px : root.text-x;
+        y: root.numbered ? (root.height - self.height) / 2 : root.height / 2 + 5px;
+        width: root.numbered ? 10px : floor(min(200px, root.text-w * [0.34, 0.26, 0.4, 0.3, 0.22, 0.36, 0.28, 0.32][root.k]) / 1px) * 1px;
+        height: root.numbered ? 10px : 8px;
         sweep: root.sweep;
         fade: root.fade;
     }
@@ -211,12 +221,14 @@ export component SkeletonGrid inherits Skeleton {
     in property <length> pad: Theme.pad-for(root.width);
     in property <length> top: 0px;
     property <length> inner: root.width - 2 * root.pad;
-    property <int> per-row: Grid.per-row(root.inner);
-    property <length> card: Grid.card(root.inner, root.per-row);
-    property <length> line-h: root.card + Theme.card-text-gap + 40px + Theme.s6;
+    property <length> gap: Grid.grid-gap(Theme.card-size);
+    property <length> row-gap: Theme.card-size == 0 ? Theme.s5 : Theme.s6;
+    property <int> per-row: Grid.grid-per-row(root.inner, Theme.card-size);
+    property <length> card: Grid.grid-card(root.inner, root.per-row, root.gap);
+    property <length> line-h: root.card + Theme.card-text-gap + 40px + root.row-gap;
     property <int> lines: max(1, min(3, ceil((root.height - root.top) / root.line-h)));
     for i in root.lines * root.per-row: SkeletonCard {
-        x: root.pad + mod(i, root.per-row) * (root.card + Theme.card-gap);
+        x: root.pad + mod(i, root.per-row) * (root.card + root.gap);
         y: root.top + floor(i / root.per-row) * root.line-h;
         size: root.card;
         round: root.round;

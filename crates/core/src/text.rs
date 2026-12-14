@@ -38,10 +38,25 @@ const HOLES: [(char, char); 24] = [
 /// in Cambria Math's serif. For display only: scrobbles, searches and anything sent back keep
 /// the title as written. The block's Greek is left as it is.
 pub fn plain(s: &str) -> Cow<'_, str> {
-    if s.is_ascii() || !s.chars().any(|c| fold(c).is_some()) {
+    if s.is_ascii() {
         return Cow::Borrowed(s);
     }
-    Cow::Owned(s.chars().map(|c| fold(c).unwrap_or(c)).collect())
+    let mut chars = s.char_indices();
+    let Some((first_idx, first_folded)) = chars.find_map(|(i, c)| fold(c).map(|p| (i, p))) else {
+        return Cow::Borrowed(s);
+    };
+    let mut out = String::with_capacity(s.len());
+    out.push_str(&s[..first_idx]);
+    out.push(first_folded);
+    for (_, c) in chars {
+        out.push(fold(c).unwrap_or(c));
+    }
+    Cow::Owned(out)
+}
+
+/// One character as `plain` shows it: a styled maths letter or digit as the plain one.
+pub fn plain_char(c: char) -> char {
+    fold(c).unwrap_or(c)
 }
 
 fn fold(c: char) -> Option<char> {

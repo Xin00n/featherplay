@@ -65,12 +65,45 @@ test("the sidebar opens its pages, and History lists what was played", async ({ 
   await ready(page);
   await bar(page).locator(".fp-play").click();
   await replica(page).getByRole("button", { name: "Back", exact: true }).click();
-  for (const name of ["Library", "Explore", "History"]) {
+  for (const name of ["Library", "Explore", "History", "Stats"]) {
     await replica(page).getByRole("button", { name, exact: true }).click();
     await expect(replica(page).getByRole("button", { name, exact: true })).toHaveAttribute("aria-current", "page");
     await expect(replica(page).locator(`[data-pane="${name.toLowerCase()}"]`)).toBeVisible();
   }
   await expect(replica(page).locator("[data-history-list] [data-row]").first()).toContainText("California Lullabye");
+});
+
+test("the sidebar's toggle folds the sidebar to its icon rail and back", async ({ page }) => {
+  await ready(page);
+  await replica(page).getByRole("button", { name: "Back", exact: true }).click();
+  const sidebar = replica(page).locator(".sidebar");
+  const width = () => sidebar.evaluate((e: HTMLElement) => e.offsetWidth);
+  await expect.poll(width).toBe(240);
+  await replica(page).getByRole("button", { name: "Collapse sidebar" }).click();
+  await expect.poll(width).toBe(72);
+  await expect(sidebar.getByRole("button", { name: "Home", exact: true }).locator("span")).toBeHidden();
+  await replica(page).getByRole("button", { name: "Expand sidebar" }).click();
+  await expect.poll(width).toBe(240);
+  await expect(sidebar.getByRole("button", { name: "Home", exact: true }).locator("span")).toBeVisible();
+});
+
+test("beside the window's own rail the toggle opens the full sidebar over the page; a page picked closes it", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await ready(page);
+  await replica(page).getByRole("button", { name: "Back", exact: true }).click();
+  const sidebar = replica(page).locator(".sidebar");
+  const width = () => sidebar.evaluate((e: HTMLElement) => e.offsetWidth);
+  expect(await replica(page).evaluate((e: HTMLElement) => e.clientWidth)).toBeLessThan(1100);
+  await expect.poll(width).toBe(72);
+  const main = replica(page).locator(".main");
+  const mainX = await main.evaluate((e: HTMLElement) => e.offsetLeft);
+  await replica(page).getByRole("button", { name: "Expand sidebar" }).click();
+  await expect.poll(width).toBe(240);
+  expect(await main.evaluate((e: HTMLElement) => e.offsetLeft)).toBe(mainX);
+  await sidebar.getByRole("button", { name: "Stats", exact: true }).click();
+  await expect(replica(page).locator('[data-pane="stats"]')).toBeVisible();
+  await expect.poll(width).toBe(72);
+  await expect(replica(page).getByRole("button", { name: "Expand sidebar" })).toBeVisible();
 });
 
 test("the volume slider, its wheel and the mute button", async ({ page }) => {

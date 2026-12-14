@@ -19,54 +19,58 @@ export component PlayButton inherits Rectangle {
     property <bool> on: Player.has-track;
     width: root.size;
     height: root.size;
-    border-radius: Player.playing ? self.height * 0.3 : self.height / 2;
-    background: root.on ? Theme.solid-state(pta.pressed, pta.has-hover) : Theme.selected;
-    transform-scale: pta.pressed ? Theme.press-scale - (Theme.moving ? 0.02 : 0) : 1.0;
     accessible-role: button;
     accessible-label: Player.playing ? @tr("Pause") : @tr("Play");
     // Its shortcut, in both windows.
     accessible-description: @tr("Space");
     accessible-enabled: root.on;
     accessible-action-default => { Player.toggle(); }
-    animate border-radius { duration: Theme.t-morph; easing: Curves.morph; }
-    animate background { duration: Theme.t-hover; }
-    animate transform-scale {
-        duration: pta.pressed ? Theme.t-press : Theme.t-release;
-        easing: pta.pressed ? Curves.ease-out : Curves.release;
-    }
-    pta := TouchArea {
-        enabled: root.on;
-        mouse-cursor: pointer;
-        clicked => {
-            Player.toggle();
-            root.clicked();
+    // The disc, the root's size: its shape, ground and press animate here rather than on the
+    // root, so it stays one shared component (see IconButton).
+    Rectangle {
+        border-radius: Player.playing ? self.height * 0.3 : self.height / 2;
+        background: root.on ? Theme.solid-state(pta.pressed, pta.has-hover) : Theme.selected;
+        transform-scale: pta.pressed ? Theme.press-scale - (Theme.moving ? 0.02 : 0) : 1.0;
+        animate border-radius { duration: Theme.t-morph; easing: Curves.morph; }
+        animate background { duration: Theme.t-hover; }
+        animate transform-scale {
+            duration: pta.pressed ? Theme.t-press : Theme.t-release;
+            easing: pta.pressed ? Curves.ease-out : Curves.release;
         }
-    }
-    // Play turns into pause as the shape changes: both glyphs stay, one shrinking and
-    // turning away as the other turns in.
-    Icon {
-        width: root.glyph;
-        height: root.glyph;
-        commands: Icons.play;
-        fill: root.on ? Theme.on-solid : Theme.text3;
-        stroke: transparent;
-        opacity: Player.playing ? 0 : 1;
-        transform-scale: Player.playing && Theme.moving ? 0.6 : 1.0;
-        transform-rotation: Player.playing && Theme.moving ? 90deg : 0deg;
-        animate opacity { duration: Theme.t-fast; easing: Curves.ease-out; }
-        animate transform-scale, transform-rotation { duration: Theme.t-morph; easing: Curves.morph; }
-    }
-    Icon {
-        width: root.glyph;
-        height: root.glyph;
-        commands: Icons.pause;
-        fill: root.on ? Theme.on-solid : Theme.text3;
-        stroke: transparent;
-        opacity: Player.playing ? 1 : 0;
-        transform-scale: Player.playing || !Theme.moving ? 1.0 : 0.6;
-        transform-rotation: Player.playing || !Theme.moving ? 0deg : -90deg;
-        animate opacity { duration: Theme.t-fast; easing: Curves.ease-out; }
-        animate transform-scale, transform-rotation { duration: Theme.t-morph; easing: Curves.morph; }
+        pta := TouchArea {
+            enabled: root.on;
+            mouse-cursor: pointer;
+            clicked => {
+                Player.toggle();
+                root.clicked();
+            }
+        }
+        // Play turns into pause as the shape changes: both glyphs stay, one shrinking and
+        // turning away as the other turns in.
+        Icon {
+            width: root.glyph;
+            height: root.glyph;
+            commands: Icons.play;
+            fill: root.on ? Theme.on-solid : Theme.text3;
+            stroke: transparent;
+            opacity: Player.playing ? 0 : 1;
+            transform-scale: Player.playing && Theme.moving ? 0.6 : 1.0;
+            transform-rotation: Player.playing && Theme.moving ? 90deg : 0deg;
+            animate opacity { duration: Theme.t-fast; easing: Curves.ease-out; }
+            animate transform-scale, transform-rotation { duration: Theme.t-morph; easing: Curves.morph; }
+        }
+        Icon {
+            width: root.glyph;
+            height: root.glyph;
+            commands: Icons.pause;
+            fill: root.on ? Theme.on-solid : Theme.text3;
+            stroke: transparent;
+            opacity: Player.playing ? 1 : 0;
+            transform-scale: Player.playing || !Theme.moving ? 1.0 : 0.6;
+            transform-rotation: Player.playing || !Theme.moving ? 0deg : -90deg;
+            animate opacity { duration: Theme.t-fast; easing: Curves.ease-out; }
+            animate transform-scale, transform-rotation { duration: Theme.t-morph; easing: Curves.morph; }
+        }
     }
 }
 
@@ -153,9 +157,16 @@ export component Pill inherits Rectangle {
     // A label it switches to (Pause, Resume): the pill is as wide as the wider of the two,
     // so what sits beside it doesn't shift.
     in property <string> alt-label;
+    // On, without the fill: a hairline ring (Subscribed), the hover and press as a plain
+    // button's.
+    in property <bool> ring: false;
+    // The icon alone in a circle, the label kept for screen readers (Library's New playlist
+    // where the window is too narrow for it beside the chips).
+    in property <bool> round: false;
+    out property <bool> hovered: ta.has-hover;
     callback clicked();
     height: root.compact ? 32px : 40px;
-    width: lay.preferred-width + max(0px, alt.preferred-width - label.preferred-width);
+    width: root.round ? root.height : lay.preferred-width + max(0px, alt.preferred-width - label.preferred-width);
     border-radius: self.height / 2;
     // Dimmed through each part's colour, not `opacity` (see IconButton.fade).
     property <float> alpha: root.enabled ? 1.0 : 0.4;
@@ -170,7 +181,9 @@ export component Pill inherits Rectangle {
     // The pill's face, the root's size, so it stays one shared component (see IconButton).
     Rectangle {
         border-radius: root.border-radius;
-        background: (root.solid ? Theme.solid-state(ta.pressed, ta.has-hover) : Theme.tonal(ta.pressed, ta.has-hover)).transparentize(1 - root.alpha);
+        background: (root.solid ? Theme.solid-state(ta.pressed, ta.has-hover) : root.ring ? Theme.state(ta.pressed, ta.has-hover) : Theme.tonal(ta.pressed, ta.has-hover)).transparentize(1 - root.alpha);
+        border-width: root.ring ? 1px : 0px;
+        border-color: Theme.text3.transparentize(0.45);
         // Press: a small give under the pointer, then a spring back on release.
         transform-scale: ta.pressed ? Theme.press-scale : 1.0;
         animate background { duration: Theme.t-hover; }
@@ -184,20 +197,22 @@ export component Pill inherits Rectangle {
             clicked => { root.clicked(); }
         }
         lay := HorizontalLayout {
-            padding-left: root.compact ? 14px : root.icon == "" ? 20px : 16px;
-            padding-right: root.compact ? 14px : 20px;
-            spacing: 8px;
+            padding-left: root.round ? 0px : root.compact ? 14px : root.icon == "" ? 20px : 16px;
+            padding-right: root.round ? 0px : root.compact ? 14px : 20px;
+            // No icon: no room and no gap for it, as if it weren't there (kept rather than an
+            // `if`, which costs the exe a component of its own).
+            spacing: root.round || root.icon == "" ? 0px : 8px;
             alignment: center;
-            if root.icon != "": Icon {
+            Icon {
                 y: (parent.height - self.height) / 2;
-                width: 18px;
+                width: root.icon == "" ? 0px : 18px;
                 height: 18px;
                 commands: root.icon;
                 fill: (root.icon-filled ? (root.solid ? Theme.on-solid : Theme.text1) : transparent).transparentize(1 - root.alpha);
                 stroke: (root.icon-filled ? transparent : (root.solid ? Theme.on-solid : Theme.text1)).transparentize(1 - root.alpha);
             }
             label := Body {
-                text: root.label;
+                text: root.round ? "" : root.label;
                 font-size: root.compact ? Theme.t-meta : Theme.t-body;
                 font-weight: 600;
                 color: (root.solid ? Theme.on-solid : Theme.text1).transparentize(1 - root.alpha);
@@ -246,28 +261,60 @@ export component ShelfArrows inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.forward(); }
     }
-    for icon[i] in [Icons.chevron-left, Icons.chevron-right]: Rectangle {
-        property <bool> on: i == 0 ? root.can-back : root.can-forward;
-        x: i * 40px;
+    // The two circles, written out: a `for` over the two made each shelf's arrows two
+    // components at run time, and one more in the exe.
+    Rectangle {
+        property <bool> on: root.can-back;
+        x: 0px;
         width: 32px;
         height: 32px;
         border-radius: 16px;
         // Dimmed through each part's colour, not `opacity` (see IconButton.fade).
         property <float> alpha: self.on ? 1.0 : 0.45;
-        property <bool> down: i == 0 ? back-ta.pressed : forward-ta.pressed;
-        property <bool> over: i == 0 ? back-ta.has-hover : forward-ta.has-hover;
+        property <bool> down: back-ta.pressed;
+        property <bool> over: back-ta.has-hover;
         background: (self.on ? Theme.tonal(self.down, self.over) : Theme.selected).transparentize(1 - self.alpha);
+        transform-scale: self.down && self.on ? Theme.press-scale : 1.0;
         animate background { duration: Theme.t-hover; }
-        accessible-role: button;
-        accessible-label: i == 0 ? @tr("Scroll left") : @tr("Scroll right");
-        accessible-enabled: self.on;
-        accessible-action-default => {
-            if i == 0 { root.back(); } else { root.forward(); }
+        animate transform-scale {
+            duration: self.down ? Theme.t-press : Theme.t-release;
+            easing: self.down ? Curves.ease-out : Curves.release;
         }
+        accessible-role: button;
+        accessible-label: @tr("Scroll left");
+        accessible-enabled: self.on;
+        accessible-action-default => { root.back(); }
         Icon {
             width: 18px;
             height: 18px;
-            commands: icon;
+            commands: Icons.chevron-left;
+            stroke: Theme.text1.transparentize(1 - parent.alpha);
+        }
+    }
+    Rectangle {
+        property <bool> on: root.can-forward;
+        x: 40px;
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        property <float> alpha: self.on ? 1.0 : 0.45;
+        property <bool> down: forward-ta.pressed;
+        property <bool> over: forward-ta.has-hover;
+        background: (self.on ? Theme.tonal(self.down, self.over) : Theme.selected).transparentize(1 - self.alpha);
+        transform-scale: self.down && self.on ? Theme.press-scale : 1.0;
+        animate background { duration: Theme.t-hover; }
+        animate transform-scale {
+            duration: self.down ? Theme.t-press : Theme.t-release;
+            easing: self.down ? Curves.ease-out : Curves.release;
+        }
+        accessible-role: button;
+        accessible-label: @tr("Scroll right");
+        accessible-enabled: self.on;
+        accessible-action-default => { root.forward(); }
+        Icon {
+            width: 18px;
+            height: 18px;
+            commands: Icons.chevron-right;
             stroke: Theme.text1.transparentize(1 - parent.alpha);
         }
     }
@@ -283,8 +330,14 @@ export component ShelfArrows inherits Rectangle {
 export component Tabs inherits Rectangle {
     in property <[string]> labels;
     in property <int> active;
+    // Animate segment-count changes only while on screen so background changes (e.g. lyrics
+    // becoming available while the panel is closed) snap cleanly before the panel slides in.
+    in property <bool> shown: true;
     callback selected(int);
-    property <length> seg-w: self.width / max(1, root.labels.length);
+    property <float> count: max(1, root.labels.length);
+    animate count { duration: root.shown ? Theme.t-fast : 0ms; easing: Curves.glide; }
+    property <length> seg-w: self.width / max(1, root.count);
+    property <length> item-w: self.width / max(1, root.labels.length);
     property <float> at: root.active;
     animate at { duration: Theme.t-morph; easing: Curves.glide; }
     // How far the pill is between two tabs: 0 on one, 1 halfway. It stretches by up to 8 %
@@ -293,21 +346,21 @@ export component Tabs inherits Rectangle {
     property <length> stretch: 4 * root.part * (1 - root.part) * 0.08 * root.seg-w;
     height: 40px;
     border-radius: self.height / 2;
-    background: Theme.hover;
+    background: Theme.tabs-track;
     // The active pill, under the labels.
     Rectangle {
-        x: root.at * root.seg-w + 4px - root.stretch / 2;
+        width: max(0px, root.seg-w - 8px + root.stretch);
+        x: clamp(root.at * root.seg-w + 4px - root.stretch / 2, 4px, max(4px, parent.width - self.width - 4px));
         y: 4px;
-        width: root.seg-w - 8px + root.stretch;
         height: parent.height - 8px;
         border-radius: self.height / 2;
         background: Theme.tab-pill;
     }
     for label[i] in root.labels: Rectangle {
         property <bool> on: i == root.active;
-        x: i * root.seg-w + 4px;
+        x: i * root.item-w + 4px;
         y: 4px;
-        width: root.seg-w - 8px;
+        width: root.item-w - 8px;
         height: parent.height - 8px;
         border-radius: self.height / 2;
         // Hover and press over the segment; the active one only darkens its pill.

@@ -120,6 +120,13 @@ impl SongVersions {
         self.known(video).cloned().flatten()
     }
 
+    /// Drops cached watch playlists older than `RADIO_FRESH` so they don't linger in RAM
+    /// while idle.
+    pub fn prune_expired(&mut self, now: Instant) {
+        self.radios
+            .retain(|(_, at, _)| now.duration_since(*at) < RADIO_FRESH);
+    }
+
     /// A lookup's watch playlist that is the radio of `seed`, a video looked up lately or
     /// the song playing in its place.
     pub fn radio(&self, seed: &TrackId, now: Instant) -> Option<Vec<Track>> {
@@ -258,6 +265,7 @@ mod tests {
             thumbnail: None,
             like: LikeStatus::Indifferent,
             counterpart: None,
+            library: None,
         }
     }
 
@@ -386,5 +394,16 @@ mod tests {
             panic!()
         };
         assert!(tracks[0].song_version().is_some());
+    }
+
+    #[test]
+    fn prune_expired_drops_stale_radios_and_keeps_fresh_ones() {
+        let t0 = Instant::now();
+        let mut s = SongVersions::default();
+        s.done(&id("old"), Some(watch_playlist()), t0);
+        s.done(&id("fresh"), Some(watch_playlist()), t0 + RADIO_FRESH);
+        s.prune_expired(t0 + RADIO_FRESH);
+        assert_eq!(s.radios.len(), 1);
+        assert_eq!(s.radios[0].0, id("fresh"));
     }
 }

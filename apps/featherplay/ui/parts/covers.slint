@@ -16,6 +16,49 @@ import { Icon } from "text.slint";
 // The fade in is the layer's own opacity, outside it, so the layer is drawn once and blended
 // as it fades (the renderer's change 12); a fade inside it drew it again in every frame, and a
 // page of cards fading in at once cost ~15 ms a 4K frame (`tests/app/content_fade.rs`).
+// The cover's art, optional crossfade under-image, and hairline edge. Rendered uncached
+// (`CoverArtBody`) or through a constant cached layer (`CoverArtCached`) in mutually exclusive
+// `if` branches inside `Cover` so `cache-rendering-hint` is never toggled dynamically on the
+// same item tree (which would leave child dirty trackers uncleared in Slint's PartialRenderer).
+// The radius comes in as `radius`, bound here: Slint gives `clip` the corners only of a
+// `border-radius` bound in the component itself, so one set on the instance left the art's
+// corners square, poking out from under a rounded veil.
+component CoverArtBody inherits Rectangle {
+    in property <image> source;
+    in property <image> under;
+    in property <bool> crossfade;
+    in property <bool> settled;
+    in property <float> top-opacity;
+    in property <length> radius;
+    border-radius: root.radius;
+    clip: true;
+    // Under the new art only while that fades in. Left there after, it was drawn in every
+    // frame the cover repaints, hidden by the art over it, and resampled when the two were
+    // decoded at different sizes: ~3 ms of a 4K frame of the lyrics toggle.
+    if root.crossfade && root.under.width > 0 && root.source.width > 0 && !(root.settled && root.top-opacity >= 1): Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.under;
+        image-fit: cover;
+    }
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.source;
+        image-fit: cover;
+        opacity: root.top-opacity;
+    }
+    Rectangle {
+        border-radius: parent.border-radius;
+        border-width: 1px;
+        border-color: Theme.cover-edge;
+    }
+}
+
+component CoverArtCached inherits CoverArtBody {
+    cache-rendering-hint: true;
+}
+
 export component Cover inherits Rectangle {
     in property <image> source;
     in property <length> radius: Theme.r-m;
@@ -32,14 +75,33 @@ export component Cover inherits Rectangle {
     // frame ~6 ms more than none (`tests/app/scroll_frames.rs`).
     in property <bool> layer-at-size: false;
     // The art underneath while a crossfade runs, the art last shown, and whether the top
-    // layer has settled.
+    // layer has settled. `empty` stays blank so `under` can drop its old image once faded out.
+    property <image> empty;
     property <image> under;
     property <image> last;
     property <bool> settled: true;
+    // A plain cover fades its art in as a whole; a crossfade fades `top` over `under` in it.
+    // Clipped off-page covers (`!root.layered`) snap instantaneously so refilling them after a
+    // restore cannot drive continuous 240 Hz redraws while completely off-screen.
+    // Animated on `Cover` so swapping between uncached and cached `if` branches preserves the
+    // continuous 0 -> 1 fade-in and crossfade opacity.
+    property <float> art-opacity: root.crossfade || root.source.width > 0 ? 1 : 0;
+    animate art-opacity {
+        duration: root.layered ? Theme.t-fast : 0ms;
+        easing: Curves.ease-hover;
+    }
+    property <float> top-opacity: !root.crossfade || (root.source.width > 0 && root.settled) ? 1 : 0;
+    animate top-opacity {
+        duration: root.settled ? Theme.t-cover : 0ms;
+        easing: Curves.ease-hover;
+    }
+    // `layered` last: a cover without art never depends on it, so a change to it repaints nothing.
+    property <bool> want-layer: root.source.width > 0 && (root.layer-at-size || abs(root.source.width * 1phx - root.width) > 0.01px) && root.layered;
     border-radius: root.round ? self.width / 2 : root.radius;
     // The empty tile, until the art covers it: opaque art over it would only cost a rounded
-    // fill per cover per frame.
-    background: root.source.width > 0 && root.settled && art.opacity >= 1 && top.opacity >= 1 ? transparent : Theme.cover-empty;
+    // fill per cover per frame. Off-page (`!root.layered`) covers snap instead of animating, so
+    // skip reading `art-opacity` there to avoid keeping `has_active_animations()` alive off-screen.
+    background: root.source.width > 0 && root.settled && (!root.layered || root.art-opacity >= 1) && root.top-opacity >= 1 ? transparent : Theme.cover-empty;
     // Only a crossfade needs the art last shown: kept in any other cover, it would hold its
     // first image for as long as the cover lives, after the app has let it go.
     init => {
@@ -49,11 +111,20 @@ export component Cover inherits Rectangle {
     }
     changed source => {
         if root.crossfade {
-            // The art that was showing stays below; the new one starts clear and fades in.
-            root.under = root.last;
-            root.last = root.source;
-            root.settled = false;
-            settle.running = true;
+            if root.source.width == 0 {
+                settle.running = false;
+                release-under.running = false;
+                root.under = root.empty;
+                root.last = root.empty;
+                root.settled = true;
+            } else {
+                // The art that was showing stays below; the new one starts clear and fades in.
+                root.under = root.last;
+                root.last = root.source;
+                root.settled = false;
+                release-under.running = false;
+                settle.running = true;
+            }
         }
     }
     // One tick later, so the snap to clear lands before the fade starts.
@@ -63,6 +134,20 @@ export component Cover inherits Rectangle {
         triggered => {
             self.running = false;
             root.settled = true;
+            if root.under.width > 0 {
+                release-under.restart();
+            }
+        }
+    }
+    // Drops `under` once the top image's crossfade has finished so old covers don't stay pinned.
+    release-under := Timer {
+        interval: Theme.t-cover + 20ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if root.settled {
+                root.under = root.empty;
+            }
         }
     }
     if root.placeholder && root.source.width == 0 && root.under.width == 0: Icon {
@@ -75,46 +160,32 @@ export component Cover inherits Rectangle {
     }
     // The empty tile's edge, until the art's own covers it.
     Rectangle {
-        visible: art.opacity < 1;
+        visible: root.layered ? root.art-opacity < 1 : (!root.crossfade && root.source.width == 0);
         border-radius: parent.border-radius;
         border-width: 1px;
         border-color: Theme.cover-edge;
     }
-    art := Rectangle {
+    if root.want-layer: CoverArtCached {
         width: parent.width;
         height: parent.height;
-        border-radius: parent.border-radius;
-        clip: true;
-        // `layered` last: a cover without art never depends on it, so a change to it repaints nothing.
-        cache-rendering-hint: root.source.width > 0 && (root.layer-at-size || abs(root.source.width * 1phx - root.width) > 0.01px) && root.layered;
-        // A plain cover fades its art in as a whole; a crossfade fades `top` over `under` in it.
-        opacity: root.crossfade || root.source.width > 0 ? 1 : 0;
-        animate opacity { duration: Theme.t-fast; easing: Curves.ease-hover; }
-        // Under the new art only while that fades in. Left there after, it was drawn in every
-        // frame the cover repaints, hidden by the art over it, and resampled when the two were
-        // decoded at different sizes: ~3 ms of a 4K frame of the lyrics toggle.
-        if root.crossfade && root.under.width > 0 && root.source.width > 0 && !(root.settled && top.opacity >= 1): Image {
-            width: parent.width;
-            height: parent.height;
-            source: root.under;
-            image-fit: cover;
-        }
-        top := Image {
-            width: parent.width;
-            height: parent.height;
-            source: root.source;
-            image-fit: cover;
-            opacity: !root.crossfade || (root.source.width > 0 && root.settled) ? 1 : 0;
-            animate opacity {
-                duration: root.settled ? Theme.t-cover : 0ms;
-                easing: Curves.ease-hover;
-            }
-        }
-        Rectangle {
-            border-radius: parent.border-radius;
-            border-width: 1px;
-            border-color: Theme.cover-edge;
-        }
+        radius: parent.border-radius;
+        opacity: root.art-opacity;
+        source: root.source;
+        under: root.under;
+        crossfade: root.crossfade;
+        settled: root.settled;
+        top-opacity: root.top-opacity;
+    }
+    if !root.want-layer && (root.source.width > 0 || (root.crossfade && root.under.width > 0)): CoverArtBody {
+        width: parent.width;
+        height: parent.height;
+        radius: parent.border-radius;
+        opacity: root.art-opacity;
+        source: root.source;
+        under: root.under;
+        crossfade: root.crossfade;
+        settled: root.settled;
+        top-opacity: root.top-opacity;
     }
 }
 

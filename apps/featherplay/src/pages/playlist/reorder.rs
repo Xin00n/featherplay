@@ -18,7 +18,7 @@ use featherplay_core::model::PlaylistId;
 use featherplay_core::tr;
 use featherplay_ytm::ApiError;
 use featherplay_ytm::convert::bare_playlist_id;
-use slint::{ComponentHandle, Model};
+use slint::ComponentHandle;
 
 use super::{OPENED, with_list};
 use crate::app::Ctx;
@@ -97,20 +97,15 @@ pub fn key_target(picked: &[usize], key: ReorderKey) -> Option<usize> {
 
 /// The places of the rows picked.
 fn picked_rows(l: &TrackList) -> Vec<usize> {
-    (0..l.rows.row_count())
-        .filter(|&i| l.rows.row_data(i).is_some_and(|r| r.selected))
-        .collect()
+    (0..l.rows.len()).filter(|&i| l.rows.selected(i)).collect()
 }
 
 /// Shows `now` as the rows picked; only the rows that change are set. Whether any did.
 fn show_picked(l: &TrackList, now: impl Fn(usize) -> bool) -> bool {
     let mut any = false;
-    for i in 0..l.rows.row_count() {
-        if let Some(mut row) = l.rows.row_data(i)
-            && row.selected != now(i)
-        {
-            row.selected = !row.selected;
-            l.rows.set_row_data(i, row);
+    for i in 0..l.rows.len() {
+        if l.rows.selected(i) != now(i) {
+            l.rows.set_selected(i, now(i));
             any = true;
         }
     }
@@ -144,7 +139,7 @@ pub fn pick(ctx: &Ctx, i: usize, ctrl: bool, shift: bool) {
         if !l.editable {
             return None;
         }
-        let picked: Vec<bool> = l.rows.iter().map(|r| r.selected).collect();
+        let picked: Vec<bool> = (0..l.rows.len()).map(|k| l.rows.selected(k)).collect();
         let (now, anchor) = clicked(&picked, ANCHOR.get(), i, ctrl, shift);
         ANCHOR.set(anchor);
         show_picked(l, |k| now[k]);
@@ -163,7 +158,7 @@ pub fn pick_all(ctx: &Ctx) {
     let n = with_list(|l| {
         l.editable.then(|| {
             show_picked(l, |_| true);
-            l.rows.row_count()
+            l.rows.len()
         })
     });
     if let Some(n) = n.flatten() {
@@ -184,7 +179,7 @@ pub fn unpick(ctx: &Ctx) -> bool {
 /// A drag starts on row `i`: a picked row takes the rows picked with it; any other is
 /// picked alone, as a click would.
 pub fn drag_start(ctx: &Ctx, i: usize) {
-    let picked = with_list(|l| l.rows.row_data(i).is_some_and(|r| r.selected));
+    let picked = with_list(|l| l.rows.selected(i));
     if picked == Some(false) {
         pick(ctx, i, false, false);
     }
@@ -192,7 +187,7 @@ pub fn drag_start(ctx: &Ctx, i: usize) {
 
 /// The rows dragged are dropped before row `slot`, or past the last at the end.
 pub fn drop_picked(ctx: &Rc<Ctx>, slot: usize) {
-    let Some((picked, n)) = with_list(|l| (picked_rows(l), l.tracks.len())) else {
+    let Some((picked, n)) = with_list(|l| (picked_rows(l), l.rows.len())) else {
         return;
     };
     if !picked.is_empty() {
@@ -229,7 +224,7 @@ pub fn move_rows(ctx: &Rc<Ctx>, picked: &[usize], before: Option<usize>) -> Opti
     let (moved, now) = with_list(|l| {
         // While later pages still arrive, the end shown isn't the playlist's: nothing goes
         // there yet.
-        let n = l.tracks.len();
+        let n = l.rows.len();
         let to_end = before.is_none_or(|b| (b..n).all(|k| picked.binary_search(&k).is_ok()));
         if !l.editable || (l.arriving.is_some() && to_end) {
             return None;

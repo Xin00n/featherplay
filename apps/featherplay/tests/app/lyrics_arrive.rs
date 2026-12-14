@@ -25,12 +25,12 @@ fn arrive(scene: &featherplay::snapshot::Scene, track: usize) -> (f64, usize) {
     let (mut worst, mut frames) = (0.0f64, 0);
     for _ in 0..600 {
         let f = step(scene);
+        let ms = f.cpu();
         frames += 1;
-        worst = worst.max(f.cpu);
-        if std::env::var_os("LYRICS_ARRIVE_FRAMES").is_some() && f.cpu > 3.0 {
+        worst = worst.max(ms);
+        if std::env::var_os("LYRICS_ARRIVE_FRAMES").is_some() && ms > 3.0 {
             println!(
-                "  frame {frames}: {:.2} ms, {} px, {} lines, {:?}",
-                f.cpu,
+                "  frame {frames}: {ms:.2} ms, {} px, {} lines, {:?}",
                 f.damaged,
                 data.get_lines().row_count(),
                 data.get_state()
@@ -49,6 +49,7 @@ fn arrive(scene: &featherplay::snapshot::Scene, track: usize) -> (f64, usize) {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a release-build ceiling")]
 fn a_new_songs_lyrics_arrive_without_a_long_frame() {
     let scene = scene();
     let np = scene.ui.global::<NowPlayingData>();

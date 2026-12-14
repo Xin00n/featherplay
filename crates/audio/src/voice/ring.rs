@@ -124,12 +124,11 @@ impl VoiceShared {
     }
 }
 
+/// A voice went (`VoiceShared`'s drop): its ring with it.
 #[cfg(test)]
-impl Drop for VoiceShared {
-    fn drop(&mut self) {
-        if self.slots.get().is_some() {
-            RINGS.fetch_sub(1, Ordering::SeqCst);
-        }
+pub(super) fn dropped(v: &VoiceShared) {
+    if v.slots.get().is_some() {
+        RINGS.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

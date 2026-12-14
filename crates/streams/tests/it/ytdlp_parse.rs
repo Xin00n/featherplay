@@ -4,6 +4,26 @@ use featherplay_streams::{ResolveError, classify_failure, parse_ytdlp_json};
 
 const FIXTURE_140: &str = include_str!("../fixtures/ytdlp_140.json");
 const UNAVAILABLE_STDERR: &str = include_str!("../fixtures/unavailable.stderr.txt");
+/// yt-dlp 2026.12.06's `-J` for `_ArzSEWJVcE`, an English podcast with automatic dubs (issue
+/// #37), cut to two of its 251 tracks: each track's format is `251-<n>`, and the one selected
+/// is the original's.
+const FIXTURE_DUBBED: &str = include_str!("../fixtures/ytdlp_dubbed.json");
+
+/// A format of one of several audio tracks (`251-12`) reads as its itag.
+#[test]
+fn parse_reads_a_tracks_format_as_its_itag() {
+    let now = UNIX_EPOCH + Duration::from_secs(1_796_923_000);
+    let s = parse_ytdlp_json(FIXTURE_DUBBED, now).expect("fixture parses");
+    assert_eq!((s.itag, s.mime.as_str()), (251, "audio/webm"));
+    assert!(
+        s.url.contains("xtags=acont%3Doriginal"),
+        "the original track's URL"
+    );
+    let mut v: serde_json::Value = serde_json::from_str(FIXTURE_DUBBED).unwrap();
+    v["url"] = "https://media.example.invalid/videoplayback?expire=1".into();
+    let s = parse_ytdlp_json(&v.to_string(), now).expect("parses");
+    assert_eq!(s.itag, 251, "from the format id alone");
+}
 
 #[test]
 fn parse_picks_requested_format() {
@@ -59,7 +79,7 @@ fn parse_unavailable_maps_error() {
     ));
 }
 
-/// `-f 251/140` picked Opus: the mime is WebM's, from the URL or else from the extension.
+/// High quality picked Opus: the mime is WebM's, from the URL or else from the extension.
 #[test]
 fn parse_reports_webm_for_format_251() {
     let now = SystemTime::now();

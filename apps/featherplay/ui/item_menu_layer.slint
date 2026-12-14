@@ -1,6 +1,7 @@
 // The panel of `ItemMenu` (item_menu.slint), in the song menu's style (song_menu.slint: the
 // same panel, rows, motion, placement and dismissal): a head with the item's cover, title and
-// line; Play, Shuffle, Play next, Add to queue; then Pin or Unpin. From a Shortcuts tile, a
+// line; Play, Shuffle, Play next, Add to queue; then Pin or Unpin, and Copy link. From a
+// Shortcuts tile, a
 // pin also gets Move left and Move right (only the moves that can happen) and a suggestion
 // Remove from Shortcuts. Liked songs gets Play and Shuffle only.
 import { Theme, Icons } from "theme.slint";
@@ -18,22 +19,22 @@ export component ItemMenuLayer inherits Rectangle {
     property <bool> liked: ItemMenu.item.id == "LM" || ItemMenu.item.id == "VLLM";
     property <length> w: 288px;
     property <bool> moves: ItemMenu.shortcut && ItemMenu.pinned;
-    // Play and Shuffle; for the rest Play next and Add to queue, a divider, Pin or Unpin, and
-    // from Shortcuts the moves that can happen or Remove.
-    property <int> rows: root.liked ? 2 : 5 + (root.moves ? (ItemMenu.can-left ? 1 : 0) + (ItemMenu.can-right ? 1 : 0) : (ItemMenu.shortcut ? 1 : 0));
+    // Play and Shuffle; for the rest Play next and Add to queue, a divider, Pin or Unpin, Copy
+    // link, and from Shortcuts the moves that can happen or Remove.
+    property <int> rows: root.liked ? 2 : 6 + (root.moves ? (ItemMenu.can-left ? 1 : 0) + (ItemMenu.can-right ? 1 : 0) : (ItemMenu.shortcut ? 1 : 0));
     property <int> dividers: root.liked ? 0 : 1;
     property <length> actions-h: root.rows * 36px + root.dividers * 9px;
     property <length> h: 2 * Theme.s2 + root.head-h + 9px + root.actions-h;
 
     // The panel stays instantiated so it can fold away (`MenuPanel`).
     property <bool> open: ItemMenu.open;
-    // Closed by Escape: keyboard actions don't animate.
-    property <bool> snap: false;
+    // Closed by Escape: it folds quicker (`MenuPanel.quick`).
+    property <bool> quick: false;
     property <bool> left: ItemMenu.anchor-x + root.w + 8px > root.width;
     property <bool> up: ItemMenu.anchor-y + root.h + 8px > root.bottom-limit;
     changed open => {
         if root.open {
-            root.snap = false;
+            root.quick = false;
             keys.focus();
         }
     }
@@ -60,7 +61,7 @@ export component ItemMenuLayer inherits Rectangle {
     panel := MenuPanel {
         open: root.open;
         up: root.up;
-        snap: root.snap;
+        quick: root.quick;
         full-h: root.h;
         x: root.left ? max(8px, ItemMenu.anchor-x - root.w) : ItemMenu.anchor-x;
         y: root.up ? max(8px, ItemMenu.anchor-top - self.height) : ItemMenu.anchor-y;
@@ -74,7 +75,7 @@ export component ItemMenuLayer inherits Rectangle {
             enabled: root.open;
             key-pressed(e) => {
                 if e.text == Key.Escape {
-                    root.snap = true;
+                    root.quick = true;
                     root.close();
                     return accept;
                 }
@@ -114,12 +115,15 @@ export component ItemMenuLayer inherits Rectangle {
             width: parent.width - self.x - Theme.s4;
             height: root.head-h;
             alignment: center;
-            spacing: 1px;
+            // No line, no gap: the title alone in the middle. Not an `if`: each is code of its own.
+            spacing: ItemMenu.item.subtitle != "" ? 1px : 0px;
             Body {
                 text: ItemMenu.item.title;
                 font-weight: 600;
             }
-            if ItemMenu.item.subtitle != "": Body {
+            Body {
+                visible: ItemMenu.item.subtitle != "";
+                height: ItemMenu.item.subtitle != "" ? self.preferred-height : 0px;
                 text: ItemMenu.item.subtitle;
                 font-size: Theme.t-meta;
                 color: Theme.text2;
@@ -189,6 +193,17 @@ export component ItemMenuLayer inherits Rectangle {
                 label: ItemMenu.pinned ? @tr("Unpin") : @tr("Pin");
                 clicked => {
                     ItemMenu.pin(ItemMenu.item);
+                    root.close();
+                }
+            }
+            MenuItem {
+                visible: !root.liked;
+                height: self.visible ? 36px : 0px;
+                enabled: root.open;
+                icon: MenuIcons.link;
+                label: @tr("Copy link");
+                clicked => {
+                    ItemMenu.copy-link(ItemMenu.item);
                     root.close();
                 }
             }

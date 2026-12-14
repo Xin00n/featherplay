@@ -21,6 +21,7 @@ const glyph = {
   minus: "M7 12 H17",
   plus: "M7 12 H17 M12 7 V17",
   strip: "M3.5 6.5 H20.5 V17.5 H3.5 Z M7 10.5 H17 M9 13.5 H15",
+  glow: "M12 3.5 L14 9.5 L20.5 12 L14 14.5 L12 20.5 L10 14.5 L3.5 12 L10 9.5 Z",
 };
 // The three A's, each at its own size (the app's 12, 15 and 19 px).
 const sizes = [
@@ -52,7 +53,7 @@ const sizes = [
     <div class="lyr-head">
       <h2 id="lyrics-title" class="t-title">Lyrics, up close</h2>
       <p class="t-lede ink2">
-        Synced lines that follow the song, in its cover’s colour. Click a line to jump there. Make them larger, nudge a song’s timing,
+        Synced lines that follow the song, in its cover’s colour; the line being sung glows softly. Click a line to jump there. Make them larger, nudge a song’s timing,
         pick other lyrics when the match is wrong, or keep the line in a strip above your other apps. Turn lyrics off and featherplay
         never looks them up.
       </p>
@@ -123,6 +124,14 @@ const sizes = [
           </span>
         </div>
         <div class="lo-div" aria-hidden="true"></div>
+        <div class="lo-row">
+          <svg class="lo-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d={glyph.glow}></path></svg>
+          <span class="lo-text">
+            <span class="lo-label" id="lo-glow">Lyrics glow and depth</span>
+            <span class="lo-detail">Soft glow on sung words and blurred background lines</span>
+          </span>
+          <button class="lo-switch" type="button" role="switch" aria-checked="true" aria-labelledby="lo-glow" data-lo-glow></button>
+        </div>
         <div class="lo-row">
           <svg class="lo-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d={glyph.strip}></path></svg>
           <span class="lo-text">
@@ -513,58 +522,63 @@ const sizes = [
     text-decoration-color: var(--text);
   }
 
-  /* The switch (settings/rows.slint Switch): an outlined track with a small knob; on, the
-     solid with a larger one (never the accent); a soft halo under the pointer. */
+  /* The switch (settings/rows.slint Switch): a 42×24 px quiet pill with a recessed off-track,
+     a calm neutral on-track (never the accent), and a 12→14 px knob with symmetric 5 px insets. */
   .lo-switch {
     position: relative;
-    width: 2.5rem;
-    height: 1.375rem;
+    width: 2.625rem;
+    height: 1.5rem;
     margin-right: var(--s1);
     padding: 0;
-    border: 1.5px solid var(--ink2);
+    border: 1px solid color-mix(in srgb, var(--text) 16%, transparent);
     border-radius: var(--r-pill);
-    background: transparent;
+    background: color-mix(in srgb, var(--text) 6%, transparent);
     cursor: pointer;
     transition:
       background-color var(--t-hover) ease,
-      border-color var(--t-hover) ease;
+      border-color var(--t-hover) ease,
+      scale var(--t-release) var(--spring-release);
   }
-  .lo-switch::before {
-    content: "";
-    position: absolute;
-    inset: -5.5px;
-    border-radius: inherit;
-    transition: background-color var(--t-hover) ease;
+  .lo-switch:hover {
+    border-color: color-mix(in srgb, var(--text) 28%, transparent);
+    background: color-mix(in srgb, var(--text) 10%, transparent);
   }
-  .lo-switch:hover::before {
-    background: var(--hover);
-  }
-  .lo-switch:active::before {
-    background: var(--pressed);
+  .lo-switch:active {
+    scale: var(--press-scale);
+    transition:
+      background-color var(--t-hover) ease,
+      border-color var(--t-hover) ease,
+      scale var(--t-press) var(--ease-out);
   }
   .lo-switch::after {
     content: "";
     position: absolute;
     top: 50%;
-    left: 3.5px;
+    left: 4px;
     width: 12px;
     height: 12px;
     border-radius: 50%;
     background: var(--ink2);
     translate: 0 -50%;
     transition:
-      translate var(--t-medium) var(--ease-out),
-      scale var(--t-medium) var(--ease-out),
+      translate var(--t-fast) var(--ease-out),
+      scale var(--t-fast) var(--ease-out),
       background-color var(--t-hover) ease;
   }
+  .lo-switch:hover::after {
+    background: var(--text);
+  }
   .lo-switch[aria-checked="true"] {
-    border-color: var(--solid);
+    border-color: transparent;
+    background: color-mix(in srgb, var(--solid) 90%, var(--bg));
+  }
+  .lo-switch[aria-checked="true"]:hover {
     background: var(--solid);
   }
   .lo-switch[aria-checked="true"]::after {
     background: var(--on-solid);
-    scale: 1.3333;
-    translate: calc(2.5rem - 3px - 12px - 7px) -50%;
+    scale: 1.1667;
+    translate: calc(2.625rem - 2px - 12px - 10px) -50%;
   }
   @media (forced-colors: active) {
     .lo-switch[aria-checked="true"] {

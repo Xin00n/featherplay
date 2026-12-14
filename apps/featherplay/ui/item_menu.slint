@@ -35,6 +35,8 @@ export global ItemMenu {
     callback move(CardItem, bool);
     // Remove from Shortcuts, until it's played again.
     callback remove(CardItem);
+    // Copy link: the item's link on the clipboard (`src/share.rs`).
+    callback copy-link(CardItem);
 
     public function show(it: CardItem, shortcut: bool, x: length, y: length, top: length) {
         if it.kind == ItemKind.song {

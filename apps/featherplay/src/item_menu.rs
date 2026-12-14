@@ -1,6 +1,6 @@
 //! The menu of a playlist, album or artist (ui/item_menu.slint): a tile's right-click
 //! anywhere, or the playlist and artist pages' ⋯. Play, Shuffle, Play next and Add to queue;
-//! Pin or Unpin; from Shortcuts also Remove from Shortcuts on a suggestion, Move left and Move
+//! Pin or Unpin; Copy link (`share`); from Shortcuts also Remove from Shortcuts on a suggestion, Move left and Move
 //! right on a pin. Liked songs gets Play and Shuffle. A song's card opens the song menu.
 //!
 //! Play and Shuffle start as the tile's own play button does (a playlist streams all its
@@ -99,6 +99,8 @@ pub fn init(ctx: &Rc<Ctx>) {
     menu.on_move(move |item, later| sidebar::move_pin(&c, kind_of(&item), pin_id(&item), later));
     let c = ctx.clone();
     menu.on_remove(move |item| remove(&c, &item));
+    let c = ctx.clone();
+    menu.on_copy_link(move |item| crate::share::copy(&c, &crate::share::item(item.kind, &item.id)));
 }
 
 /// Plays the tile's album, playlist or artist from the start (Liked songs too).

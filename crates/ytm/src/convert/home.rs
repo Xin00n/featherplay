@@ -164,6 +164,11 @@ pub(super) fn home_section(v: &Value) -> Option<&Value> {
 }
 
 pub(super) fn home_shelf(shelf: &Value) -> Option<HomeShelf> {
+    shelf_of(shelf, home_item)
+}
+
+/// `home_shelf` with each card read by `item`.
+pub(super) fn shelf_of(shelf: &Value, item: fn(&Value) -> Option<HomeItem>) -> Option<HomeShelf> {
     let r = shelf
         .get("musicCarouselShelfRenderer")
         .or_else(|| shelf.get("musicImmersiveCarouselShelfRenderer"))?;
@@ -174,7 +179,7 @@ pub(super) fn home_shelf(shelf: &Value) -> Option<HomeShelf> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(home_item)
+        .filter_map(item)
         .collect();
     if items.is_empty() {
         return None;
@@ -188,13 +193,23 @@ pub(super) fn home_shelf(shelf: &Value) -> Option<HomeShelf> {
 
 pub(super) fn home_item(item: &Value) -> Option<HomeItem> {
     if let Some(r) = item.get("musicTwoRowItemRenderer") {
-        return two_row_item(item, r);
+        return two_row_item(item, r, false);
     }
     list_item(item.get("musicResponsiveListItemRenderer")?)
 }
 
-/// A card: a video (watch endpoint), or an album, playlist or artist page.
-fn two_row_item(item: &Value, r: &Value) -> Option<HomeItem> {
+/// `home_item`, and a podcast show's card (`MPSP…`) as a playlist of its episodes: a
+/// channel's page lists its shows so.
+pub(super) fn channel_item(item: &Value) -> Option<HomeItem> {
+    match item.get("musicTwoRowItemRenderer") {
+        Some(r) => two_row_item(item, r, true),
+        None => home_item(item),
+    }
+}
+
+/// A card: a video (watch endpoint), or an album, playlist or artist page; with `shows`, a
+/// podcast show's page too, as a playlist.
+fn two_row_item(item: &Value, r: &Value, shows: bool) -> Option<HomeItem> {
     let thumbnail =
         best_raw(r.pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail/thumbnails"));
     let title = text(r.get("title")).unwrap_or_default();
@@ -209,6 +224,10 @@ fn two_row_item(item: &Value, r: &Value) -> Option<HomeItem> {
         return watch_track(w, title, artists, album, thumbnail).map(HomeItem::Track);
     }
     let (id, page) = browse_target(r)?;
+    let page = match page {
+        "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE" if shows => "MUSIC_PAGE_TYPE_PLAYLIST",
+        page => page,
+    };
     match page {
         "MUSIC_PAGE_TYPE_ALBUM" | "MUSIC_PAGE_TYPE_AUDIOBOOK" => {
             library_album(item).map(HomeItem::Album)
@@ -306,6 +325,7 @@ pub(super) fn watch_track(
         thumbnail,
         like: LikeStatus::Indifferent,
         counterpart: None,
+        library: None,
     })
 }
 

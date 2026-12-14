@@ -2,7 +2,7 @@
 // each device's adapter under its name in the menu). Its Custom… chip opens the
 // Equalizer dialog (`equalizer.slint`).
 import { SettingId, SettingKey, SettingsData } from "data.slint";
-import { Group, DropdownRow, RowChips, SettingRow, Topic, ToggleRow } from "rows.slint";
+import { Group, DropdownRow, Segmented, SettingRow, Topic, ToggleRow } from "rows.slint";
 
 export component SoundSection inherits Group {
     title: @tr("Sound");
@@ -15,7 +15,7 @@ export component SoundSection inherits Group {
             label: @tr("Equalizer");
             search: SettingId.equalizer;
             detail: @tr("Shapes the sound of every song. Custom… lets you set each band.");
-            RowChips {
+            Segmented {
                 labels: [@tr("Off"), @tr("Bass"), @tr("Treble"), @tr("Vocal"), @tr("Custom…")];
                 active: SettingsData.equalizer;
                 selected(i) => { SettingsData.pick-equalizer(i); }
@@ -25,7 +25,7 @@ export component SoundSection inherits Group {
             label: @tr("Even out loudness");
             search: SettingId.loudness;
             detail: @tr("Brings quiet parts up and loud parts down, for low volume or a noisy room. Strong flattens a lot.");
-            RowChips {
+            Segmented {
                 labels: [@tr("Off"), @tr("Light"), @tr("Strong")];
                 active: SettingsData.loudness;
                 selected(i) => { SettingsData.pick-loudness(i); }
@@ -47,7 +47,7 @@ export component SoundSection inherits Group {
             label: @tr("Streaming quality");
             search: SettingId.streaming-quality;
             detail: @tr("High plays Opus, which sounds better than AAC at about the same data use. Standard always plays AAC at 128 kbps. Songs already loaded keep their quality.");
-            RowChips {
+            Segmented {
                 labels: [@tr("High"), @tr("Standard")];
                 active: SettingsData.streaming-quality;
                 selected(i) => { SettingsData.pick-streaming-quality(i); }

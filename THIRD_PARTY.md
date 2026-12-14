@@ -81,14 +81,16 @@ Royalty-free Desktop, Mobile, and Web Applications License 2.0, or the Slint Sof
 License 3.0. featherplay uses them under the **Royalty-free License 2.0**
 (https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md),
 which is why the About page shows the "Made with Slint" badge. `i-slint-renderer-skia` is
-built from a modified copy in `vendor/i-slint-renderer-skia/` that leaves out its wgpu
-support; that licence allows modified copies, and the copy keeps its `LICENSES/`.
+built from a modified copy in `vendor/i-slint-renderer-skia/` (see its `VENDORED.md`):
+Windows release builds enable its wgpu Direct3D 12 renderer (`--features gpu`), while Linux
+and software-only builds omit wgpu; that licence allows modified copies, and the copy keeps
+its `LICENSES/`.
 
 ## Skia
 
 The window is drawn by Skia, a C++ library linked into the binary through the `skia-bindings`
-crate, from rust-skia's prebuilt binaries: skia-bindings 0.153.3, Skia commit
-`61e7ca4e99062cdd0ab69445d5963fb3365778f6` (github.com/rust-skia/skia), built with the
+crate, from rust-skia's prebuilt binaries: skia-bindings 0.157.0, Skia commit
+`6a8fe80eadfac737c12e64229a1b9530bc78f3d1` (m157.2, github.com/rust-skia/skia), built with the
 features `d3d`, `ganesh`, `gl`, `jpeg` and `pdf` for Windows, and `ganesh`, `gl`, `jpeg`,
 `pdf` and `vulkan` for Linux. The crate itself is MIT; Skia is under the BSD 3-Clause License:
 
@@ -131,20 +133,24 @@ Skia's build compiles these libraries into the same binary. The versions are the
 
 | Library | Version | Licence | Used for |
 |---|---|---|---|
-| zlib (Chromium's copy) | 1.3.0.1 | Zlib | compression in PNG and PDF |
-| libpng | 1.6.56 | PNG Reference Library License version 2 | PNG images |
+| zlib (Chromium's copy) | 1.3.2.1 | Zlib | compression in PNG and PDF |
+| libpng | 1.6.58 | PNG Reference Library License version 2 | PNG images |
 | libjpeg-turbo | 3.1.0 | IJG License, BSD 3-Clause, Zlib | JPEG images |
-| Wuffs | 0.3.3 | Apache License 2.0 | GIF images |
-| Expat | 2.7.4 | MIT License | XML |
+| Wuffs | 0.3.5 | Apache License 2.0 | GIF images |
+| Expat | 2.10.0 | MIT License | XML |
+| D3D12MemoryAllocator | 2.0.0-development (`169895d5`) | MIT License | Direct3D 12 memory allocation (Windows `--features gpu`) |
+| SPIRV-Cross | commit `b8fcf307` | Apache License 2.0 / MIT | SkSL-to-HLSL shader translation (Windows `--features gpu`) |
 
 This software is based in part on the work of the Independent JPEG Group.
 
 HarfBuzz, ICU and FreeType are not in featherplay.exe: the prebuilt Skia includes them only
-with the `textlayout` feature, or on platforms other than Windows. D3D12MemoryAllocator and
-SPIRV-Cross are in the prebuilt library, but nothing featherplay calls reaches them, so the
-linker leaves them out. (Checked on 2026-11-01 against the object files in the prebuilt
-`skia.lib` and the strings in a release `featherplay.exe`. Check again when skia-bindings
-changes version or features.)
+with the `textlayout` feature, or on platforms other than Windows. Windows release builds
+(`--features gpu`) link Skia's Ganesh Direct3D 12 backend — including D3D12MemoryAllocator and
+SPIRV-Cross — together with wgpu (listed under Crates below). Builds without `--features gpu`
+(Linux builds and software-only Windows builds) leave Ganesh, D3D12MemoryAllocator,
+SPIRV-Cross and wgpu out, because nothing they call reaches them. (Updated for skia-bindings
+0.157.0 on 2026-11-29 against Skia's `DEPS`, `skia.lib` object files and Ganesh D3D12
+sources; check again when skia-bindings changes version or features.)
 
 On Linux, Skia draws text with the system's FreeType and Fontconfig, shared libraries that
 every Linux desktop has; featherplay links to them and doesn't ship them. HarfBuzz and ICU
@@ -157,9 +163,9 @@ Their notices stay here, as the Windows builds need them.
 #### zlib
 
 ```
-version 1.3.0.1, August xxth, 2023
+version 1.3.2.1, February xxth, 2026
 
-Copyright (C) 1995-2023 Jean-loup Gailly and Mark Adler
+Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
 
 This software is provided 'as-is', without any express or implied
 warranty.  In no event will the authors be held liable for any damages
@@ -437,6 +443,36 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+#### D3D12MemoryAllocator
+
+```
+Copyright (c) 2019-2020 Advanced Micro Devices, Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+#### SPIRV-Cross
+
+Copyright 2015-2021 Arm Limited, 2016-2021 Robert Konrad and contributors. Licensed under the
+Apache License, Version 2.0 (or MIT); the full Apache 2.0 text is under
+[Licence texts](#licence-texts) below.
 
 ## Opus decoder
 
@@ -1308,7 +1344,7 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 
 | Crate | Version | Licence | Builds |
 |---|---|---|---|
-| ab_glyph | 0.2.32 | Apache-2.0 | Linux |
+| ab_glyph | 0.2.33 | Apache-2.0 | Linux |
 | ab_glyph_rasterizer | 0.1.10 | Apache-2.0 | Linux |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | all |
 | aes | 0.9.4 | MIT OR Apache-2.0 | Linux |
@@ -1338,6 +1374,8 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | aws-lc-rs | 1.19.0 | ISC AND (Apache-2.0 OR ISC) | Linux |
 | aws-lc-sys | 0.47.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | Linux |
 | base64 | 0.23.1 | MIT OR Apache-2.0 | all |
+| bit-set | 0.10.0 | Apache-2.0 OR MIT | Windows |
+| bit-vec | 0.9.1 | Apache-2.0 OR MIT | Windows |
 | bitflags | 1.3.2 | MIT OR Apache-2.0 | all |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | all |
 | block-buffer | 0.12.1 | MIT OR Apache-2.0 | all |
@@ -1361,6 +1399,7 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | clipboard-win | 5.4.3 | BSL-1.0 | Windows |
 | clru | 0.6.3 | MIT | all |
 | cmov | 0.5.4 | Apache-2.0 OR MIT | Linux |
+| codespan-reporting | 0.13.1 | Apache-2.0 | Windows |
 | compression-codecs | 0.4.46 | MIT OR Apache-2.0 | all |
 | compression-core | 0.4.34 | MIT OR Apache-2.0 | all |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT | Linux |
@@ -1392,6 +1431,7 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | discord-rich-presence | 1.1.0 | MIT | all |
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 | all |
 | dlib | 0.5.3 | MIT | Linux |
+| document-features | 0.2.12 | MIT OR Apache-2.0 | Windows |
 | downcast-rs | 1.2.1 | MIT OR Apache-2.0 | Linux |
 | dpi | 0.1.2 | Apache-2.0 AND MIT | all |
 | either | 1.19.0 | MIT OR Apache-2.0 | all |
@@ -1409,19 +1449,19 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | fallible-streaming-iterator | 0.1.9 | MIT OR Apache-2.0 | Linux |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT | all |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 | all |
-| featherplay | 0.8.0 | MIT | all |
-| featherplay-audio | 0.8.0 | MIT | all |
-| featherplay-controller | 0.8.0 | MIT | all |
-| featherplay-core | 0.8.0 | MIT | all |
-| featherplay-integrations | 0.8.0 | MIT | all |
-| featherplay-lastfm | 0.8.0 | MIT | all |
-| featherplay-listenbrainz | 0.8.0 | MIT | all |
-| featherplay-lyrics | 0.8.0 | MIT | all |
-| featherplay-platform | 0.8.0 | MIT | all |
-| featherplay-proxy | 0.8.0 | MIT | all |
-| featherplay-store | 0.8.0 | MIT | all |
-| featherplay-streams | 0.8.0 | MIT | all |
-| featherplay-ytm | 0.8.0 | MIT | all |
+| featherplay | 0.10.1 | MIT | all |
+| featherplay-audio | 0.10.1 | MIT | all |
+| featherplay-controller | 0.10.1 | MIT | all |
+| featherplay-core | 0.10.1 | MIT | all |
+| featherplay-integrations | 0.10.1 | MIT | all |
+| featherplay-lastfm | 0.10.1 | MIT | all |
+| featherplay-listenbrainz | 0.10.1 | MIT | all |
+| featherplay-lyrics | 0.10.1 | MIT | all |
+| featherplay-platform | 0.10.1 | MIT | all |
+| featherplay-proxy | 0.10.1 | MIT | all |
+| featherplay-store | 0.10.1 | MIT | all |
+| featherplay-streams | 0.10.1 | MIT | all |
+| featherplay-ytm | 0.10.1 | MIT | all |
 | field-offset | 0.3.6 | MIT OR Apache-2.0 | all |
 | fixed_decimal | 0.7.3 | Unicode-3.0 | all |
 | fixedbitset | 0.5.7 | MIT OR Apache-2.0 | Linux |
@@ -1452,7 +1492,9 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | glutin_egl_sys | 0.7.1 | Apache-2.0 | all |
 | glutin_glx_sys | 0.6.1 | Apache-2.0 | Linux |
 | glutin_wgl_sys | 0.6.1 | Apache-2.0 | Windows |
+| gpu-allocator | 0.28.0 | MIT OR Apache-2.0 | Windows |
 | h2 | 0.4.20 | MIT | all |
+| half | 2.7.1 | MIT OR Apache-2.0 | Windows |
 | harfrust | 0.12.0 | MIT | all |
 | hashbrown | 0.14.5 | MIT OR Apache-2.0 | all |
 | hashbrown | 0.15.5 | MIT OR Apache-2.0 | Linux |
@@ -1519,7 +1561,8 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | linux-raw-sys | 0.4.15 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux |
 | litemap | 0.8.3 | Unicode-3.0 | all |
-| lock_api | 0.4.14 | MIT OR Apache-2.0 | Linux |
+| litrs | 1.1.0 | MIT OR Apache-2.0 | Windows |
+| lock_api | 0.4.14 | MIT OR Apache-2.0 | all |
 | log | 0.4.34 | MIT OR Apache-2.0 | all |
 | lyon_algorithms | 1.0.22 | MIT OR Apache-2.0 | all |
 | lyon_extra | 1.1.0 | MIT OR Apache-2.0 | all |
@@ -1537,6 +1580,8 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 | all |
 | muda | 0.21.2 | Apache-2.0 OR MIT | Windows |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT | all |
+| naga | 30.0.2 | MIT OR Apache-2.0 | Windows |
+| naga-types | 30.0.2 | MIT OR Apache-2.0 | Windows |
 | native-tls | 0.2.18 | MIT OR Apache-2.0 | Windows |
 | nom | 8.0.0 | MIT | Linux |
 | num | 0.4.3 | MIT OR Apache-2.0 | Linux |
@@ -1551,12 +1596,13 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | all |
 | openssl-probe | 0.2.1 | MIT OR Apache-2.0 | Linux |
 | opus-decoder | 0.1.1 | MIT OR Apache-2.0 | all |
+| ordered-float | 5.5.1 | MIT | Windows |
 | ordered-stream | 0.2.0 | MIT OR Apache-2.0 | Linux |
 | os_pipe | 1.2.3 | MIT | Linux |
-| owned_ttf_parser | 0.25.1 | Apache-2.0 | Linux |
+| owned_ttf_parser | 0.25.3 | Apache-2.0 | Linux |
 | parking | 2.2.1 | Apache-2.0 OR MIT | Linux |
-| parking_lot | 0.12.5 | MIT OR Apache-2.0 | Linux |
-| parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | Linux |
+| parking_lot | 0.12.5 | MIT OR Apache-2.0 | all |
+| parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | all |
 | parlance | 0.1.1 | Apache-2.0 OR MIT | all |
 | parley | 0.12.0 | Apache-2.0 OR MIT | all |
 | parley_data | 0.12.0 | Apache-2.0 OR MIT | all |
@@ -1567,7 +1613,7 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | petgraph | 0.8.3 | MIT OR Apache-2.0 | Linux |
 | pin-project | 1.1.13 | Apache-2.0 OR MIT | all |
 | pin-project-internal | 1.1.13 | Apache-2.0 OR MIT | all |
-| pin-project-lite | 0.2.17 | Apache-2.0 OR MIT | all |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | all |
 | pin-utils | 0.1.1 | MIT OR Apache-2.0 | all |
 | pin-weak | 1.1.0 | MIT | all |
 | piper | 0.2.5 | MIT OR Apache-2.0 | Linux |
@@ -1575,9 +1621,11 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | polling | 3.11.0 | Apache-2.0 OR MIT | Linux |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT | all |
 | potential_utf | 0.1.6 | Unicode-3.0 | all |
+| presser | 0.3.1 | MIT OR Apache-2.0 | Windows |
 | primal-check | 0.3.4 | MIT OR Apache-2.0 | all |
 | proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 | all |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | all |
+| profiling | 1.0.18 | MIT OR Apache-2.0 | Windows |
 | pulldown-cmark | 0.13.6 | MIT | all |
 | pxfm | 0.1.30 | BSD-3-Clause OR Apache-2.0 | all |
 | quick-error | 2.0.1 | MIT OR Apache-2.0 | all |
@@ -1585,8 +1633,10 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | quote | 1.0.47 | MIT OR Apache-2.0 | all |
 | rand | 0.10.3 | MIT OR Apache-2.0 | all |
 | rand_core | 0.10.1 | MIT OR Apache-2.0 | all |
+| range-alloc | 0.1.5 | MIT OR Apache-2.0 | Windows |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | all |
 | read-fonts | 0.41.0 | MIT OR Apache-2.0 | all |
+| renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 | Windows |
 | reqwest | 0.13.5 | MIT OR Apache-2.0 | all |
 | rgb | 0.8.53 | MIT | all |
 | rodio | 0.23.0 | MIT OR Apache-2.0 | all |
@@ -1613,10 +1663,10 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | all |
 | sctk-adwaita | 0.10.1 | MIT | Linux |
 | secret-service | 5.2.0 | MIT OR Apache-2.0 | Linux |
-| serde | 1.0.229 | MIT OR Apache-2.0 | all |
-| serde_core | 1.0.229 | MIT OR Apache-2.0 | all |
-| serde_derive | 1.0.229 | MIT OR Apache-2.0 | all |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 | all |
+| serde | 1.0.230 | MIT OR Apache-2.0 | all |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | all |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 | all |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | all |
 | serde_repr | 0.1.21 | MIT OR Apache-2.0 | all |
 | serde_spanned | 1.1.2 | MIT OR Apache-2.0 | all |
 | serde_urlencoded | 0.7.1 | MIT OR Apache-2.0 | all |
@@ -1643,6 +1693,7 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | souvlaki | 0.9.3 | MIT | Windows |
 | spin_on | 0.1.1 | Apache-2.0 OR MIT | all |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | all |
+| static_assertions | 1.1.0 | MIT OR Apache-2.0 | Windows |
 | strength_reduce | 0.2.4 | MIT OR Apache-2.0 | all |
 | strict-num | 0.1.1 | MIT | Linux |
 | strum | 0.28.0 | MIT | all |
@@ -1729,6 +1780,12 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | webview2-com | 0.39.1 | MIT | Windows |
 | webview2-com-macros | 0.8.1 | MIT | Windows |
 | webview2-com-sys | 0.39.1 | MIT | Windows |
+| wgpu | 30.0.2 | MIT OR Apache-2.0 | Windows |
+| wgpu-core | 30.0.2 | MIT OR Apache-2.0 | Windows |
+| wgpu-core-deps-windows-linux-android | 30.0.2 | MIT OR Apache-2.0 | Windows |
+| wgpu-hal | 30.0.2 | MIT OR Apache-2.0 | Windows |
+| wgpu-naga-bridge | 30.0.2 | MIT OR Apache-2.0 | Windows |
+| wgpu-types | 30.0.2 | MIT OR Apache-2.0 | Windows |
 | windows | 0.62.2 | MIT OR Apache-2.0 | Windows |
 | windows-collections | 0.3.2 | MIT OR Apache-2.0 | Windows |
 | windows-core | 0.62.2 | MIT OR Apache-2.0 | Windows |
@@ -1768,7 +1825,8 @@ Builds says which builds compile the crate in: all four, Windows (x64 and ARM64)
 | zbus_macros | 5.19.0 | MIT | Linux |
 | zbus_names | 4.3.5 | MIT | Linux |
 | zcheapstr | 1.1.0 | MIT | Linux |
-| zerocopy | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | Linux |
+| zerocopy | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | all |
+| zerocopy-derive | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | Windows |
 | zerofrom | 0.1.8 | Unicode-3.0 | all |
 | zerofrom-derive | 0.1.8 | Unicode-3.0 | all |
 | zeroize | 1.9.1 | Apache-2.0 OR MIT | all |
@@ -1998,7 +2056,7 @@ Used by: moxcms 0.8.1, pxfm 0.1.30
 
 ### Apache License 2.0
 
-Used by: cpal 0.18.2, unicode-linebreak 0.1.5
+Used by: codespan-reporting 0.13.1, cpal 0.18.2, unicode-linebreak 0.1.5
 
 ```
                                  Apache License
@@ -2624,7 +2682,7 @@ Apache License
 
 ### Apache License 2.0
 
-Used by: ab_glyph 0.2.32, ab_glyph_rasterizer 0.1.10, aws-lc-sys 0.47.0, owned_ttf_parser 0.25.1, ryu 1.0.23, sync_wrapper 1.0.2
+Used by: ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, aws-lc-sys 0.47.0, owned_ttf_parser 0.25.3, ryu 1.0.23, sync_wrapper 1.0.2
 
 ```
 Apache License
@@ -4315,6 +4373,39 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
+Used by: ordered-float 5.5.1
+
+```
+Copyright (c) 2015 Jonathan Reem
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+```
+
+### MIT License
+
 Used by: tempfile 3.27.0
 
 ```
@@ -4633,6 +4724,39 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+```
+
+### MIT License
+
+Used by: lock_api 0.4.14, parking_lot 0.12.5, parking_lot_core 0.9.12
+
+```
+Copyright (c) 2016 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ```
 
@@ -5561,6 +5685,39 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
+Used by: presser 0.3.1
+
+```
+Copyright (c) 2019 Embark Studios
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+```
+
+### MIT License
+
 Used by: font-types 0.12.7, read-fonts 0.41.0, skrifa 0.44.0
 
 ```
@@ -5825,7 +5982,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Used by: pin-weak 1.1.0
+Used by: document-features 0.2.12, pin-weak 1.1.0
 
 ```
 Copyright (c) 2020 Olivier Goffart <ogoffart@sixtyfps.io>
@@ -5847,6 +6004,39 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+```
+
+### MIT License
+
+Used by: litrs 1.1.0
+
+```
+Copyright (c) 2020 Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ```
 
@@ -5946,10 +6136,57 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
+Used by: gpu-allocator 0.28.0
+
+```
+Copyright (c) 2021 Traverse Research B.V.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### MIT License
+
 Used by: crypto-common 0.2.2
 
 ```
 Copyright (c) 2021-2026 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+```
+
+### MIT License
+
+Used by: renderdoc-sys 1.1.0
+
+```
+Copyright (c) 2022 Eyal Kalderon
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -6138,6 +6375,39 @@ SOFTWARE.
 
 ### MIT License
 
+Used by: bit-vec 0.9.1
+
+```
+Copyright (c) 2023 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+```
+
+### MIT License
+
 Used by: hyper-util 0.1.21
 
 ```
@@ -6160,6 +6430,39 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+```
+
+### MIT License
+
+Used by: bit-set 0.10.0
+
+```
+Copyright (c) 2026 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ```
 
@@ -6484,6 +6787,40 @@ SOFTWARE.
 
 ### MIT License
 
+Used by: zerocopy 0.8.63, zerocopy-derive 0.8.63
+
+```
+Copyright 2023 The Fuchsia Authors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+```
+
+### MIT License
+
 Used by: fontique 0.12.0
 
 ```
@@ -6589,6 +6926,35 @@ Used by: field-offset 0.3.6
 MIT License
 
 Copyright (c) 2016-2021 Diggory Blake, and other contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
+
+### MIT License
+
+Used by: static_assertions 1.1.0
+
+```
+MIT License
+
+Copyright (c) 2017 Nikolai Vazquez
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -6921,6 +7287,64 @@ SOFTWARE.
 
 ### MIT License
 
+Used by: range-alloc 0.1.5
+
+```
+MIT License
+
+Copyright (c) 2023 The gfx-rs developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
+
+### MIT License
+
+Used by: naga 30.0.2, naga-types 30.0.2, wgpu 30.0.2, wgpu-core 30.0.2, wgpu-core-deps-windows-linux-android 30.0.2, wgpu-hal 30.0.2, wgpu-naga-bridge 30.0.2, wgpu-types 30.0.2
+
+```
+MIT License
+
+Copyright (c) 2025 The gfx-rs developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
+
+### MIT License
+
 Used by: convert_case 0.10.0
 
 ```
@@ -6949,7 +7373,7 @@ SOFTWARE.
 
 ### MIT License
 
-Used by: chrono 0.4.45, dasp_sample 0.11.0, dpi 0.1.2, featherplay 0.8.0, featherplay-audio 0.8.0, featherplay-controller 0.8.0, featherplay-core 0.8.0, featherplay-integrations 0.8.0, featherplay-lastfm 0.8.0, featherplay-listenbrainz 0.8.0, featherplay-lyrics 0.8.0, featherplay-platform 0.8.0, featherplay-proxy 0.8.0, featherplay-store 0.8.0, featherplay-streams 0.8.0, featherplay-ytm 0.8.0, json-crawler 0.1.0, libm 0.2.16, lyon_algorithms 1.0.22, lyon_extra 1.1.0, lyon_geom 1.0.20, lyon_path 1.0.19, minisign-verify 0.3.0, opus-decoder 0.1.1, rquickjs-core 0.14.0, skia-bindings 0.157.0, skia-safe 0.157.0, taffy 0.15.1, tauri-winrt-notification 0.8.1, webview2-com 0.39.1, webview2-com-macros 0.8.1, webview2-com-sys 0.39.1, windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.6.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.52.0, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_aarch64_msvc 0.52.6, windows_x86_64_msvc 0.52.6, ytmapi-rs 0.3.3
+Used by: chrono 0.4.45, dasp_sample 0.11.0, dpi 0.1.2, featherplay 0.10.1, featherplay-audio 0.10.1, featherplay-controller 0.10.1, featherplay-core 0.10.1, featherplay-integrations 0.10.1, featherplay-lastfm 0.10.1, featherplay-listenbrainz 0.10.1, featherplay-lyrics 0.10.1, featherplay-platform 0.10.1, featherplay-proxy 0.10.1, featherplay-store 0.10.1, featherplay-streams 0.10.1, featherplay-ytm 0.10.1, json-crawler 0.1.0, libm 0.2.16, lyon_algorithms 1.0.22, lyon_extra 1.1.0, lyon_geom 1.0.20, lyon_path 1.0.19, minisign-verify 0.3.0, opus-decoder 0.1.1, profiling 1.0.18, rquickjs-core 0.14.0, skia-bindings 0.157.0, skia-safe 0.157.0, taffy 0.15.1, tauri-winrt-notification 0.8.1, webview2-com 0.39.1, webview2-com-macros 0.8.1, webview2-com-sys 0.39.1, windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.6.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.52.0, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_aarch64_msvc 0.52.6, windows_x86_64_msvc 0.52.6, ytmapi-rs 0.3.3
 
 ```
 MIT License
@@ -7203,7 +7627,7 @@ SOFTWARE.
 
 ### MIT License
 
-Used by: linebender_resource_handle 0.1.1
+Used by: half 2.7.1, linebender_resource_handle 0.1.1
 
 ```
 MIT License
@@ -7324,7 +7748,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Used by: adler2 2.0.1, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.4.2, async-process 2.5.0, async-signal 0.2.14, async-task 4.7.1, async-trait 0.1.92, atomic-waker 1.1.2, blocking 1.7.0, concurrent-queue 2.5.0, countme 3.0.1, displaydoc 0.2.7, endi 1.1.1, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.6.1, itoa 1.0.18, lazy_static 1.5.1, linux-raw-sys 0.4.15, linux-raw-sys 0.12.1, num_enum 0.7.6, num_enum_derive 0.7.6, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, pastey 0.2.3, pin-project 1.1.13, pin-project-internal 1.1.13, pin-project-lite 0.2.17, piper 0.2.5, polling 3.11.0, portable-atomic 1.15.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, rowan 0.17.0, rustc-hash 1.1.0, rustix 0.38.44, rustix 1.1.6, rustversion 1.0.23, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.154, serde_repr 0.1.21, smol_str 0.2.2, smol_str 0.3.7, spin_on 0.1.1, syn 2.0.119, syn 3.0.9, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, typed-path 0.13.0, unicode-ident 1.0.27, x11-dl 2.21.0, zmij 1.0.23, zvariant_utils 4.2.0
+Used by: adler2 2.0.1, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.4.2, async-process 2.5.0, async-signal 0.2.14, async-task 4.7.1, async-trait 0.1.92, atomic-waker 1.1.2, blocking 1.7.0, concurrent-queue 2.5.0, countme 3.0.1, displaydoc 0.2.7, endi 1.1.1, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.6.1, itoa 1.0.18, lazy_static 1.5.1, linux-raw-sys 0.4.15, linux-raw-sys 0.12.1, num_enum 0.7.6, num_enum_derive 0.7.6, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, pastey 0.2.3, pin-project 1.1.13, pin-project-internal 1.1.13, pin-project-lite 0.2.19, piper 0.2.5, polling 3.11.0, portable-atomic 1.15.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, rowan 0.17.0, rustc-hash 1.1.0, rustix 0.38.44, rustix 1.1.6, rustversion 1.0.23, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_repr 0.1.21, smol_str 0.2.2, smol_str 0.3.7, spin_on 0.1.1, syn 2.0.119, syn 3.0.9, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, typed-path 0.13.0, unicode-ident 1.0.27, x11-dl 2.21.0, zmij 1.0.23, zvariant_utils 4.2.0
 
 ```
 Permission is hereby granted, free of charge, to any
@@ -8106,39 +8530,6 @@ Used by: hyper-rustls 0.27.10, rustls 0.23.46, rustls-native-certs 0.8.5
 
 ```
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
-### MIT License
-
-Used by: lock_api 0.4.14, parking_lot 0.12.5, parking_lot_core 0.9.12
-
-```
-Copyright (c) 2016 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -9108,40 +9499,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-```
-
-### MIT License
-
-Used by: zerocopy 0.8.63
-
-```
-Copyright 2023 The Fuchsia Authors
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
 
 ```
 

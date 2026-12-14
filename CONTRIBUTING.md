@@ -28,12 +28,12 @@ A Cargo workspace. The app is `apps/featherplay`; the rest are libraries it uses
 | `crates/streams` | Stream URLs for tracks: one InnerTube request of its own, else the yt-dlp sidecar. Also downloads and checks the yt-dlp and Deno sidecars. |
 | `crates/audio` | The audio engine on its own thread: 1 MiB `Range` downloads into a temp file, AAC/MP4 decoding with Symphonia and Opus/WebM with opus-decoder, the sound processing (`dsp/`: equalizer, compressor, limiter; crossfade, speed and silence skipping beside it), output through rodio and cpal. |
 | `crates/store` | What's kept on disk and in the OS: paths, settings, the saved session, the lyrics chosen per song, secrets (Credential Manager on Windows, the Secret Service on Linux), the Library's cache and where songs are silent. |
-| `crates/proxy` | Which proxy a request goes through: the environment, else Windows' auto-detection, proxy script or manual proxy, looked up in the background (on Linux, the environment only). Every HTTP client is built from its `client()`, with its TLS. Also the check whether the DNS sends YouTube's hosts away from Google (`dns`), and the DNS over HTTPS lookup behind "Look up YouTube directly" (`doh`). |
+| `crates/proxy` | Which proxy a request goes through: a custom proxy from Settings (`http://`, `https://`, `socks4://`, `socks4a://`, `socks5://`, `socks5h://`), else the environment, else Windows' auto-detection, proxy script or manual proxy, looked up in the background (on Linux, custom proxy or the environment). Every HTTP client is built from its `client()` or `shared_api_client()`, with its TLS. Also the check whether the DNS sends YouTube's hosts away from Google (`dns`), and the DNS over HTTPS lookup behind "Look up YouTube directly" (`doh`). |
 | `crates/lyrics` | The LRC format, the LRCLIB lookup and its text search, the Lyrictified and Unison lookups and the TTML and enhanced LRC parsers they share (lyrics timed by the word), and the batched Google Translate client for optional translation and romanization. No disk cache, no retries. |
 | `crates/lastfm` | The Last.fm client: request signing, the desktop auth flow, scrobbling and the offline queue. |
 | `crates/listenbrainz` | The ListenBrainz client: `submit-listens` (now playing, single listens, the offline queue) and `validate-token`. |
 | `crates/integrations` | The services and the commands: global hotkeys (with the quick search's), SponsorBlock, Discord presence, the local API and Amuse endpoint, and `UiCommand` and `NowPlaying`, which turn the OS parts' events into commands and the playing song into what they show. |
-| `crates/platform` | Everything that talks to the operating system, behind plain functions and types: the tray, media controls (SMTC, MPRIS), taskbar buttons, notifications, the credential store, the browsers for the sign-in, windows, the single-instance guard, the entry that starts featherplay at sign-in, fonts, the clipboard, threads and memory. One module per OS (`windows`, `linux`), picked at compile time; `supports()` says which features an OS lacks. |
+| `crates/platform` | Everything that talks to the operating system, behind plain functions and types: the tray, media controls (SMTC, MPRIS), taskbar buttons, notifications, the credential store, the browsers for the sign-in, windows, the single-instance guard, the entry that starts featherplay at sign-in, fonts, the clipboard, threads and memory. One module per OS (`windows`, `linux`, `macos`), picked at compile time; `supports()` says which features an OS lacks. |
 | `crates/controller` | Everything the app does without a window: the controller that ties the crates together, scrobbling, Discord presence, the data source the pages share (and its `--fixtures`), the log and Copy diagnostics, the update check. Its tests need no window: `cargo nextest run -p featherplay-controller`. |
 | `apps/featherplay` | The app: the Slint UI (`ui/`), the pages and the window, startup, and the offscreen snapshot mode. `apps/featherplay/ui/README.md` explains how the UI is laid out. |
 
@@ -69,7 +69,8 @@ packagers who provide their own helpers use it.
 The build keys are optional. Official builds compile in a Last.fm API key and secret and a
 Discord application ID from `LASTFM_API_KEY`, `LASTFM_API_SECRET` and `DISCORD_CLIENT_ID`.
 Without them everything builds and the tests pass; Last.fm then needs your own API key
-(Settings > Scrobbling > API settings), and Discord status is unavailable.
+(Settings > Scrobbling > API settings), and Discord status needs your own **Custom app ID**
+(Settings > Discord).
 
 The installer needs [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7 or later.
 `packaging/windows/build-installer.sh` builds the release exe and then
@@ -102,6 +103,24 @@ machine, and its copy of the binary finds them through its RUNPATH. Releases are
 Ubuntu 22.04, so the binary needs glibc 2.35 or newer. A build on a newer distribution needs that one's glibc;
 `MAX_GLIBC=2.35` makes the script refuse such a binary.
 
+### macOS
+
+The macOS build is experimental, for Apple silicon and Intel Macs, macOS 11 or later. You
+need the Xcode command line tools (`xcode-select --install`); then the same `cargo`
+commands build it, with nothing else to install. Without `FEATHERPLAY_HOME`, settings go in
+`~/Library/Application Support/featherplay`, the cache in `~/Library/Caches/featherplay`
+and the log in `~/Library/Logs/featherplay`. There's no app bundle or release yet: run the
+binary from `target/`. `docs/macos.md` lists what macOS does its own way. Run the tests as on
+Linux, with `--profile ci` and `FEATHERPLAY_PIXELS=unchecked`, as CI's `macos` job does.
+
+Without a Mac, run the **macOS look** workflow by hand (Actions › macOS look › Run workflow,
+or `gh workflow run macos-look.yml`). It draws the main pages with `--snapshot --fixtures`,
+dark and light, at 1100, 1568 and 2560 px wide and once at Retina scale, starts the app for
+a few seconds and captures the runner's screen. The images and the app's log are the run's
+`macos-look` artifact (`gh run download <run> -n macos-look`). Its `debug` input opens a
+tmate shell on the runner when a step fails, open only to the SSH keys on your GitHub
+profile; CI's `macos` job keeps the window tests' images as `test-shots-macos`.
+
 `scripts/linux-check.sh` runs `cargo check` and clippy for `x86_64-unknown-linux-gnu`, on
 Linux or in WSL: a quick check before a push.
 
@@ -109,13 +128,12 @@ Linux or in WSL: a quick check before a push.
 
 ```
 RUSTFLAGS="--cfg ci" cargo nextest run --workspace
-RUSTFLAGS="--cfg ci" cargo test --workspace --doc
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p featherplay --features gpu --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
-CI runs the same four, on one Windows x64 job (`.github/workflows/ci.yml`): format, clippy
-(which builds every target), then the tests and the doctests, with four of the runner's cores.
+CI runs the same checks, plus `cargo deny check bans licenses sources` against `deny.toml`.
 The advisories (known vulnerabilities, unmaintained and yanked crates) change with the
 RustSec database, not with the code, so `.github/workflows/advisories.yml` checks them on
 the changes that touch a `Cargo.toml`, `Cargo.lock` or `deny.toml`, and every day, when a
@@ -135,13 +153,11 @@ an otherwise idle Windows machine; it is one of the release checks in `RELEASING
 
 The tests need [cargo-nextest](https://nexte.st), because it runs each test in its own
 process: Slint allows one platform per process, and most app tests install the offscreen
-one, so plain `cargo test` fails them. nextest skips doctests, hence the second line.
-`--cfg ci` skips the tests that open an audio device (`RELEASING.md` runs those by hand).
-Some tests write files under `FEATHERPLAY_HOME` and skip, saying so, when it isn't set. The
-tests in
-`apps/featherplay/tests/app/` don't use yours: each starts in a fresh, empty home of its own
-under `target/tmp`, so the settings of a home you ran the app in can't fail them. That home
-is removed when the test ends; a failed test's stays.
+one, so plain `cargo test` fails them. `--cfg ci` skips the tests that open an audio device
+(`RELEASING.md` runs those by hand). Tests that write files isolate themselves in a fresh,
+empty folder of their own under `target/tmp` (cleaned up on pass; a failed app test's stays),
+so they neither skip when `FEATHERPLAY_HOME` is unset nor read settings from a home you ran
+the app in.
 
 Each crate's integration tests are one program: `apps/featherplay/tests/app/` and
 `crates/*/tests/it/`. Add a new test file as a module of that program. The timing tests
@@ -181,9 +197,9 @@ that runs GNOME Keyring, each call to the keyring waits 25 s for an answer that 
 and one sign-in test takes over a minute. Linux has no Segoe UI Variable, so the pixel checks that measure text in the body
 font would fail: `FEATHERPLAY_PIXELS=unchecked` makes them save their images (to
 `FEATHERPLAY_TEST_SHOTS`) and skip those checks. The tests of Windows-only parts (the
-installer script, the single-instance mutex, the registry's browser policies, the tray's
-mini player placement, case-insensitive install folders, the exclusive open of temp files,
-thread cycle counts) are left out of the Linux build or ignored there, with the reason.
+single-instance mutex, the registry's browser policies, the tray's mini player placement,
+case-insensitive install folders, the exclusive open of temp files, thread cycle counts) are
+left out of the Linux build or ignored there, with the reason.
 
 ### Live tests
 
@@ -232,7 +248,12 @@ listed in `PAGES` in `apps/featherplay/src/snapshot/table.rs`, and the other fla
 usage line of `apps/featherplay/src/main.rs`; `apps/featherplay/ui/README.md` explains them.
 The window lays out down to 480 px wide, so check a layout change at a narrow `--size` too
 (below 952 px Up next is a sheet, below 560 the sidebar a drawer). For a UI change, attach a
-before and after in dark and light to the pull request.
+before and after in dark and light to the pull request. A change to colours also gets a small
+theme matrix: `--palette catppuccin-latte` and `--palette nord` (a light and a dark theme)
+next to the Default in dark and light, on `home` and `settings-window-themes` (the Theme
+row's gallery open); one to the player bar also `--visualizer blocks` and `--visualizer
+line`. The offscreen renderer draws no blur, so Frosted glass under a theme needs a look
+in a real window drawn by the graphics card.
 
 Recorded fixtures must be scrubbed before they're committed: no account name, email, channel
 ID or personal playlist titles.
@@ -252,8 +273,8 @@ CI in the middle of other work. Moving is its own small change, never part of a 
    `gh workflow run ci.yml --ref <branch>`): a manual run has every job, the ARM64 one and
    the three Linux rigs included.
 4. Run a release dry run on the branch (`gh workflow run release.yml --ref <branch>`). It
-   runs the whole x64 suite and builds every release file, failing an exe over 38 MB or a
-   Linux binary over 34 MB; compare the sizes in its log with the last release's, and look
+   runs the whole x64 suite and builds every release file, failing an exe over 40 MB or a
+   Linux binary over 37 MB; compare the sizes in its log with the last release's, and look
    into a jump of more than a few hundred KB before merging.
 5. Merge it as `build: Rust X.Y.Z`, when no release is being prepared.
 
@@ -261,8 +282,8 @@ CI in the middle of other work. Moving is its own small change, never part of a 
 
 featherplay exists to be light, so these limits hold for every change:
 
-- The release `featherplay.exe` (with the `gpu` feature) is at most 38 MB, and the Linux
-  binary at most 34 MB.
+- The release `featherplay.exe` (with the `gpu` feature) is at most 40 MB, and the Linux
+  binary at most 37 MB.
   `release.yml` fails a release over either.
 - Paused, stopped, minimised or hidden, it uses at most 0.012 % of the machine's CPU, so
   nothing may run a timer or an animation then (`apps/featherplay/tests/app/paused_idle.rs`).
@@ -294,7 +315,7 @@ plain words.
 
 ## Translations
 
-featherplay ships in English. Every string it shows, in the window and from the Rust side
+featherplay ships in English and Português (Brasil). Every string it shows, in the window and from the Rust side
 (toasts, errors, the tray menu), is in one gettext catalogue, so a language is one `.po`
 file. Translations are made by people, never by a machine.
 
@@ -325,8 +346,9 @@ featherplay picks the language by itself at start-up: the first of the system's 
 it has (Windows' display languages in their order; on Linux `LANGUAGE`, then `LC_ALL`,
 `LC_MESSAGES` or `LANG`), by its full tag, a shorter form of it (`pt-BR` finds `pt`) or its
 language alone (`pt` finds `pt-BR`), but never in another script (`zh-TW` and `zh-Hant`
-don't take `zh-Hans`, nor `zh`, which is Simplified), and English otherwise, or when English
-comes first.
+don't take `zh-Hans`, nor `zh`, which is Simplified) or the other Portuguese standard
+(`pt-PT`, `pt-AO` and Portugal's other regions don't take `pt-BR` or `pt`, which is
+Brazilian), and English otherwise, or when English comes first.
 Once a language besides English is bundled, Settings > Window shows a Language row:
 "System (…)", naming the language that picks, English, and each language by its name. A pick
 applies on the spot. A string Rust already put on screen (a toast, the thumb buttons'
@@ -344,7 +366,7 @@ string shows in English.
 When you add or change a string in the code, mark it (`@tr("…")` in `.slint`, `tr!("…")` or
 `trn!("…" | "…" % n)` in Rust) and run `apps/featherplay/po/update.sh`. It regenerates the
 template and the test language with `slint-tr-extractor`
-(`cargo install slint-tr-extractor --version 1.18.1`) and merges the languages with
+(`cargo install slint-tr-extractor --version 1.19.1`) and merges the languages with
 `msgmerge` when GNU gettext is installed; without it, update each `.po` from the template in
 your tool (Poedit: Translation > Update from POT File). The `translations` tests fail while
 the template is out of date, or while a string in `ui/` isn't marked.

@@ -16,11 +16,15 @@ use crate::follow;
 use crate::pages::content::ROW_COVER;
 use crate::pages::now_playing;
 use crate::song_menu;
-use crate::ui::{AppWindow, Frame, HomeData, TrackRow};
+use crate::ui::{AppWindow, Frame, HomeData, PageKind, TrackRow};
 use crate::ui_bridge::{home_card, home_thumbnail, model, to_rows};
 
 /// The card's cover, in logical pixels: its art, edge to edge (`BandSizes.height`).
 const HERO_COVER: u32 = 224;
+/// Slot name for `HomeData.hero_cover` in `Covers::single`.
+const HERO_COVER_SLOT: &str = "home hero cover";
+/// Cap on cached artist photo URLs for the session.
+const PHOTOS_CAP: usize = 512;
 /// Rows in the card's Up next column (`Band`: one column of three; its "Next" line shows the
 /// first).
 const HERO_NEXT: usize = 3;
@@ -279,38 +283,59 @@ fn set_track(ctx: &Ctx, mut row: TrackRow) {
 
 fn set_hero_cover(ctx: &Ctx, url: Option<&str>) {
     let Some(ui) = ctx.window() else { return };
+    let url = url.filter(|u| !u.is_empty());
     if STATE.with(|s| s.borrow().hero_url.as_deref() == url) {
         return;
     }
     STATE.with(|s| s.borrow_mut().hero_url = url.map(str::to_string));
-    ui.global::<HomeData>().set_hero_cover(Default::default());
-    if let Some(url) = url {
-        load_hero_cover(ctx, &ui, url);
+    match url {
+        Some(url) => load_hero_cover(ctx, &ui, url),
+        None => {
+            ctx.covers
+                .single(PageKind::Home, HERO_COVER_SLOT, "", HERO_COVER, |_| {});
+            let data = ui.global::<HomeData>();
+            data.set_hero_cover(Default::default());
+            let mut track = data.get_track();
+            if track.cover.size().width > 0 {
+                track.cover = Default::default();
+                data.set_track(track);
+            }
+        }
     }
 }
 
-/// A new scale (`Ctx::set_scale`): the card's cover is asked for at it, the one shown kept
-/// until it comes.
-pub fn cover_again(ctx: &Ctx) {
-    let url = STATE.with(|s| s.borrow().hero_url.clone());
-    if let (Some(ui), Some(url)) = (ctx.window(), url) {
-        load_hero_cover(ctx, &ui, &url);
+/// Prefetches `url` at the card's cover size so the next track hits memory at once.
+pub fn prefetch_cover(ctx: &Ctx, url: &str) {
+    if !url.is_empty() {
+        ctx.covers.load(url, HERO_COVER, |_| {});
     }
 }
+
+/// A new scale (`Ctx::set_scale`): `HomeData.hero_cover` is held via `Covers::single`, so
+/// `Covers::set_scale` and `Covers::lost` re-decode it automatically without going blank.
+pub fn cover_again(_ctx: &Ctx) {}
 
 fn load_hero_cover(ctx: &Ctx, ui: &AppWindow, url: &str) {
     let weak = ui.as_weak();
     let wanted = url.to_string();
-    ctx.covers.load(url, HERO_COVER, move |img| {
-        let still = STATE.with(|s| s.borrow().hero_url.as_deref() == Some(wanted.as_str()));
-        if still && let Some(ui) = weak.upgrade() {
-            let data = ui.global::<HomeData>();
-            data.set_hero_cover(img.clone());
-            let mut track = data.get_track();
-            track.cover = img;
-            data.set_track(track);
-        }
-    });
+    ctx.covers.single(
+        PageKind::Home,
+        HERO_COVER_SLOT,
+        url,
+        HERO_COVER,
+        move |img| {
+            let still = STATE.with(|s| s.borrow().hero_url.as_deref() == Some(wanted.as_str()));
+            if still && let Some(ui) = weak.upgrade() {
+                let data = ui.global::<HomeData>();
+                data.set_hero_cover(img.clone());
+                let mut track = data.get_track();
+                if track.cover != img {
+                    track.cover = img;
+                    data.set_track(track);
+                }
+            }
+        },
+    );
 }
 
 /// The first artist's round photo for the card (`HomeData.artist-photo`), and its initial
@@ -346,7 +371,14 @@ fn show_artist_photo(ctx: &Rc<Ctx>, track: Option<&Track>) {
         // Asked for already: it comes, or there's none.
         Some(None) => {}
         None => {
-            PHOTOS.with(|p| p.borrow_mut().insert(id.clone(), None));
+            PHOTOS.with(|p| {
+                let mut p = p.borrow_mut();
+                if p.len() >= PHOTOS_CAP {
+                    p.clear();
+                    p.shrink_to_fit();
+                }
+                p.insert(id.clone(), None);
+            });
             let asked = id.clone();
             ctx.load(
                 move |source| async move { source.artist(&asked).await },
@@ -358,7 +390,14 @@ fn show_artist_photo(ctx: &Rc<Ctx>, track: Option<&Track>) {
                             None
                         }
                     };
-                    PHOTOS.with(|p| p.borrow_mut().insert(id.clone(), url.clone()));
+                    PHOTOS.with(|p| {
+                        let mut p = p.borrow_mut();
+                        if !p.contains_key(&id) && p.len() >= PHOTOS_CAP {
+                            p.clear();
+                            p.shrink_to_fit();
+                        }
+                        p.insert(id.clone(), url.clone());
+                    });
                     if let Some(url) = url {
                         load_artist_photo(ctx, &id, &url);
                     }
@@ -404,8 +443,8 @@ fn show_ink(ctx: &Rc<Ctx>, url: Option<String>) {
         if !current(&wanted) {
             return;
         }
-        let paint = c.clone();
-        follow::cover_seed(&c, &img, move |seed| {
+        let (paint, cover) = (c.clone(), wanted.clone());
+        follow::cover_seed(&c, &cover, &img, move |seed| {
             if current(&wanted) {
                 paint_ink(&paint, follow::lyric_inks_for(Some(seed), None));
             }

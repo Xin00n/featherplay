@@ -87,84 +87,22 @@ fn shown(scene: &Scene) -> bool {
 const MS: Duration = Duration::from_millis(1);
 
 #[test]
-fn with_animations_the_hide_waits_for_the_minimise() {
+fn with_animations_the_hide_waits_restores_and_cancels_on_interrupt() {
     let (scene, window) = scene(true);
+
+    // Close minimises first, then hides once the minimise animation has had its time.
     request_close(&scene);
     assert!(window.is_minimised(), "the close didn't minimise");
     assert!(shown(&scene), "hidden before the minimise animation ran");
-
     offscreen::advance(close::MINIMISE_WAIT - MS);
     assert!(shown(&scene), "hidden before the wait was over");
-
     offscreen::advance(2 * MS);
     assert!(hidden(&scene), "not hidden after the wait");
     assert!(window.is_minimised(), "hidden but no longer minimised");
-}
 
-#[test]
-fn closed_while_minimised_it_hides_at_once() {
-    let (scene, window) = scene(true);
-    // Minimised already, then closed from its taskbar button: no animation to wait for.
-    window.minimise();
-    request_close(&scene);
-    assert!(hidden(&scene), "a minimised window waited to hide");
-    assert!(window.is_minimised());
-}
-
-#[test]
-fn without_animations_the_hide_is_immediate() {
-    let (scene, window) = scene(false);
-    request_close(&scene);
-    assert!(hidden(&scene), "animations off, the hide waited");
-    assert!(window.is_minimised(), "hidden without being minimised");
-}
-
-#[test]
-fn a_show_during_the_wait_keeps_the_window() {
-    let (scene, window) = scene(true);
-    request_close(&scene);
-    offscreen::advance(close::MINIMISE_WAIT / 2);
-    app::show_window(&scene.ctx);
-    assert_eq!(window.forwarded.get(), 1, "the show didn't restore it");
-
-    offscreen::advance(close::MINIMISE_WAIT * 2);
-    assert!(shown(&scene), "the hide went ahead after the show");
-}
-
-#[test]
-fn a_restore_from_the_taskbar_during_the_wait_keeps_the_window() {
-    let (scene, window) = scene(true);
-    request_close(&scene);
-    // The user clicks the taskbar button while it's still there.
-    window.minimised.set(false);
-
-    offscreen::advance(close::MINIMISE_WAIT * 2);
-    assert!(
-        shown(&scene),
-        "a window restored from the taskbar was hidden"
-    );
-}
-
-#[test]
-fn a_quit_during_the_wait_doesnt_hide() {
-    let (scene, _window) = scene(true);
-    request_close(&scene);
-    scene.ctx.quit();
-
-    offscreen::advance(close::MINIMISE_WAIT * 2);
-    assert!(shown(&scene), "the window hid to the tray while quitting");
-}
-
-#[test]
-fn back_from_the_tray_the_show_takes_the_animated_restore() {
-    let (scene, window) = scene(true);
-    request_close(&scene);
-    offscreen::advance(close::MINIMISE_WAIT * 2);
-    assert!(hidden(&scene));
-
+    // Back from the tray: the show waits on the taskbar for its button before restoring.
     app::show_window(&scene.ctx);
     assert!(shown(&scene), "the show didn't show the window");
-    // Animated: it waits on the taskbar for its button before restoring.
     assert_eq!(
         window.forwarded.get(),
         0,
@@ -173,11 +111,35 @@ fn back_from_the_tray_the_show_takes_the_animated_restore() {
     offscreen::advance(app::BUTTON_WAIT + MS);
     assert_eq!(window.forwarded.get(), 1, "not restored after the wait");
     assert!(!window.is_minimised());
-}
 
-#[test]
-fn the_dialogs_keep_playing_waits_for_the_minimise_too() {
-    let (scene, window) = scene(true);
+    // A show during the wait keeps the window.
+    request_close(&scene);
+    offscreen::advance(close::MINIMISE_WAIT / 2);
+    app::show_window(&scene.ctx);
+    assert_eq!(window.forwarded.get(), 2, "the show didn't restore it");
+    offscreen::advance(close::MINIMISE_WAIT * 2);
+    assert!(shown(&scene), "the hide went ahead after the show");
+
+    // A restore from the taskbar during the wait keeps the window.
+    request_close(&scene);
+    window.minimised.set(false);
+    offscreen::advance(close::MINIMISE_WAIT * 2);
+    assert!(
+        shown(&scene),
+        "a window restored from the taskbar was hidden"
+    );
+
+    // Minimised already, then closed from its taskbar button: no animation to wait for.
+    window.minimise();
+    request_close(&scene);
+    assert!(hidden(&scene), "a minimised window waited to hide");
+    assert!(window.is_minimised());
+    app::show_window(&scene.ctx);
+    offscreen::advance(app::BUTTON_WAIT + MS);
+    assert!(shown(&scene));
+    assert!(!window.is_minimised());
+
+    // The close-choice dialog's "Keep playing" waits for the minimise too.
     scene
         .ui
         .global::<SettingsData>()
@@ -188,7 +150,26 @@ fn the_dialogs_keep_playing_waits_for_the_minimise_too() {
     choice.invoke_keep_playing();
     assert!(window.is_minimised(), "Keep playing didn't minimise");
     assert!(shown(&scene), "hidden before the minimise animation ran");
-
     offscreen::advance(close::MINIMISE_WAIT * 2);
     assert!(hidden(&scene), "not hidden after the wait");
+
+    // Restore, switch back to Tray, and verify a quit during the wait doesn't hide.
+    app::show_window(&scene.ctx);
+    offscreen::advance(app::BUTTON_WAIT + MS);
+    scene
+        .ui
+        .global::<SettingsData>()
+        .invoke_pick_close_action(2);
+    request_close(&scene);
+    scene.ctx.quit();
+    offscreen::advance(close::MINIMISE_WAIT * 2);
+    assert!(shown(&scene), "the window hid to the tray while quitting");
+}
+
+#[test]
+fn without_animations_the_hide_is_immediate() {
+    let (scene, window) = scene(false);
+    request_close(&scene);
+    assert!(hidden(&scene), "animations off, the hide waited");
+    assert!(window.is_minimised(), "hidden without being minimised");
 }

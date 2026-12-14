@@ -156,9 +156,7 @@ mod tests {
 
     #[test]
     fn only_the_newest_five_are_kept() {
-        let Some(dir) = crate::test_home("crash-keep") else {
-            return;
-        };
+        let dir = crate::test_home("crash-keep");
         std::fs::write(dir.join("featherplay.log"), "the log stays").unwrap();
         for day in 1..=7 {
             write(&dir, &at(day, 0), "boom").unwrap();
@@ -173,9 +171,7 @@ mod tests {
 
     #[test]
     fn two_crashes_in_one_second_get_two_files() {
-        let Some(dir) = crate::test_home("crash-same-second") else {
-            return;
-        };
+        let dir = crate::test_home("crash-same-second");
         let first = write(&dir, &at(2, 5), "first").unwrap();
         let second = write(&dir, &at(2, 5), "second").unwrap();
         assert_ne!(first, second);

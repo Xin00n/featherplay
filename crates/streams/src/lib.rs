@@ -11,8 +11,10 @@
 mod chain;
 mod expiry;
 mod js;
+mod lenient;
 mod native;
 mod sidecars;
+mod task;
 mod ytdlp;
 
 use std::fmt;
@@ -37,8 +39,9 @@ pub fn js_engine() -> String {
 
 /// The signed-in account's own `player` request, as the music web player makes it
 /// (`YtDlpResolver::with_signed_player`): the raw answer for the video, asked with the
-/// player's `signatureTimestamp`. `None` while nobody is signed in. Used only for a song
-/// the anonymous clients refused for its age check; every other resolve stays anonymous.
+/// player's `signatureTimestamp`. `None` while nobody is signed in. Used for songs the
+/// anonymous clients refused for an age check or a network bot check; other resolves stay
+/// anonymous.
 pub type SignedPlayer = Box<
     dyn Fn(&str, u64) -> Pin<Box<dyn Future<Output = Option<Result<String, String>>> + Send>>
         + Send
@@ -64,23 +67,64 @@ pub enum Preprocessor {
 #[cfg(test)]
 pub(crate) type Stub = std::sync::Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
-/// A fresh, empty folder of a test's own: `{FEATHERPLAY_HOME}/test-streams/<name>-<pid>`.
-/// `None`, after saying so, when `FEATHERPLAY_HOME` isn't set: the test returns early and
-/// writes nothing anywhere else.
+/// A fresh, empty folder of a test's own: `{base}/test-streams/<name>-<pid>-<seq>` under
+/// `FEATHERPLAY_HOME` or the workspace's `target/tmp` (never on C:), removed on drop.
 #[cfg(test)]
-pub(crate) fn test_dir(name: &str) -> Option<PathBuf> {
-    let Some(base) = std::env::var_os("FEATHERPLAY_HOME").filter(|v| !v.is_empty()) else {
-        eprintln!(
-            "skipped: FEATHERPLAY_HOME is not set; point it at a scratch folder to run this test"
-        );
-        return None;
-    };
-    let dir = PathBuf::from(base)
+pub(crate) struct TestDir(PathBuf);
+
+#[cfg(test)]
+impl std::ops::Deref for TestDir {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_dir(name: &str) -> TestDir {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let base = std::env::var_os("FEATHERPLAY_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| option_env!("CARGO_TARGET_TMPDIR").map(PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("CARGO_TARGET_DIR")
+                .filter(|v| !v.is_empty())
+                .map(|d| PathBuf::from(d).join("tmp"))
+        })
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(|p| p.parent())
+                .expect("workspace root")
+                .join("target")
+                .join("tmp")
+        });
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = base
         .join("test-streams")
-        .join(format!("{name}-{}", std::process::id()));
+        .join(format!("{name}-{}-{seq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    Some(dir)
+    TestDir(dir)
 }
 
 /// The one argument of the process that preprocesses a player ([`Preprocessor::Child`]).
@@ -211,10 +255,17 @@ impl Quality {
         }
     }
 
-    /// The wanted formats as text, joined by `sep`: `251/140` is yt-dlp's `-f` for High.
-    pub(crate) fn formats(self, sep: &str) -> String {
-        let itags: Vec<String> = self.itags().iter().map(u32::to_string).collect();
-        itags.join(sep)
+    /// yt-dlp's `-f` for the wanted formats. A video with several audio tracks (its original
+    /// voices and dubs) has each format once per track, which yt-dlp names `251-0`, `251-1`
+    /// and so on (a plain `-f 251` then finds none, issue #37). Of those, its format sort puts
+    /// the original track first (`language_preference`: original, then default, then the
+    /// rest), ahead of bitrate and size. So each format is the best of `251` or `251-<n>`:
+    /// the one `251` of most videos, else the original track's; never a `251-drc`
+    /// (compressed loudness) one. Checked with yt-dlp 2026.12.06.
+    pub(crate) fn ytdlp_formats(self) -> String {
+        let one = |itag: &u32| format!("ba[format_id~='^{itag}(-[0-9]+)?$']");
+        let each: Vec<String> = self.itags().iter().map(one).collect();
+        each.join("/")
     }
 }
 
@@ -227,6 +278,10 @@ pub enum ResolveError {
     /// account. `signed_in`: an account was signed in and its own answer said no too (not
     /// age-verified); else nobody was. The service's words, for the log.
     AgeRestricted { signed_in: bool, message: String },
+    /// YouTube asked to sign in to confirm the viewer isn't a bot (common on a VPN or proxy
+    /// IP). `signed_in`: an account was signed in and its own request was still rejected;
+    /// else nobody was. The service's words, for the log.
+    BotCheck { signed_in: bool, message: String },
     /// The yt-dlp or deno sidecar isn't installed.
     ToolMissing,
     /// yt-dlp failed for another reason. Updating yt-dlp may fix it.
@@ -290,6 +345,14 @@ impl fmt::Display for ResolveError {
                     "signed out"
                 };
                 write!(f, "age-restricted ({who}): {message}")
+            }
+            ResolveError::BotCheck { signed_in, message } => {
+                let hint = if *signed_in {
+                    "signed-in request rejected; try changing VPN/proxy"
+                } else {
+                    "signed out; sign in or change VPN/proxy"
+                };
+                write!(f, "bot check ({hint}): {message}")
             }
             ResolveError::ToolMissing => f.write_str("yt-dlp or deno is missing"),
             ResolveError::ToolFailed { code, stderr_tail } => {

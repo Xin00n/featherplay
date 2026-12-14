@@ -89,6 +89,7 @@ pub fn open(
         room,
         profile,
         page,
+        featherplay_proxy::custom_browser_arg(),
         move |event| {
             events(match event {
                 page::Event::Source(src) => Event::Address(address(&src)),

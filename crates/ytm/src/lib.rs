@@ -19,12 +19,15 @@ pub use convert::PlaylistRest;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SearchFilter {
     Songs,
+    /// Videos, uploads that aren't catalog songs among them; read into `songs`.
+    Videos,
     Albums,
     Artists,
     Playlists,
 }
 
-/// Only the list matching the requested `SearchFilter` is filled.
+/// Only the list matching the requested `SearchFilter` is filled: `songs` for Songs and
+/// Videos alike.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SearchResults {
     pub songs: Vec<Track>,
@@ -103,6 +106,14 @@ pub struct PlaylistSummary {
 pub struct Album {
     pub summary: AlbumSummary,
     pub tracks: Vec<Track>,
+    /// In the account's library, as the header's save toggle says; `None` where the page has
+    /// no toggle (signed out).
+    #[serde(default)]
+    pub saved: Option<bool>,
+    /// The album's audio playlist (`OLAK5uy_…`): what a save rates, and the link YouTube
+    /// Music's own Share gives. `None` when the page doesn't name it.
+    #[serde(default)]
+    pub playlist: Option<PlaylistId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -121,6 +132,10 @@ pub struct Playlist {
     /// ones it collaborates on. Only these can have their songs moved.
     #[serde(default)]
     pub editable: bool,
+    /// In the account's library, as the header's save toggle says; `None` where the page has
+    /// no toggle (the account's own playlists, Liked songs, signed out).
+    #[serde(default)]
+    pub saved: Option<bool>,
 }
 
 /// One song's entry in a playlist (`playlistSetVideoId`). A playlist that has a song twice
@@ -188,6 +203,29 @@ pub struct Artist {
     /// Videos' "More": the artist's videos playlist, as `songs_all`.
     #[serde(default)]
     pub videos_all: Option<PlaylistId>,
+    /// The channel the page's header names, when it isn't the page's id: 0.8.0 and earlier
+    /// knew the artist by it, so records kept then may name it so.
+    #[serde(default)]
+    pub channel: Option<ArtistId>,
+    /// The account subscribes to the artist (the header's subscribe button).
+    #[serde(default)]
+    pub subscribed: bool,
+    /// The count as the button words it ("7.2M subscribers"), if it says one.
+    #[serde(default)]
+    pub subscribers: Option<String>,
+    /// A podcast channel's page: its top songs are its latest episodes.
+    #[serde(default)]
+    pub podcast: bool,
+    /// The page offers no Subscribe: a channel's page without the button.
+    #[serde(default)]
+    pub no_subscribe: bool,
+}
+
+impl Artist {
+    /// The channel a subscribe names: the header's (`channel`), else the page's id.
+    pub fn subscribe_to(&self) -> &ArtistId {
+        self.channel.as_ref().unwrap_or(&self.summary.id)
+    }
 }
 
 /// A browse page and its params, as the page that links to it gives them: where an

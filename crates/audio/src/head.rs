@@ -110,6 +110,12 @@ impl Heads {
 pub(crate) struct HeadCache(Arc<Mutex<Heads>>);
 
 impl HeadCache {
+    /// Drops all cached stream heads (~2 MiB at most). In-flight prefetches stay in
+    /// `pending` so any load claiming them still completes cleanly.
+    pub fn clear(&self) {
+        self.0.lock_or_recover().done.clear();
+    }
+
     /// The head of `url`, if it's in memory.
     pub fn get(&self, url: &str) -> Option<Arc<Head>> {
         self.0.lock_or_recover().get(url)
@@ -163,7 +169,7 @@ pub(crate) fn prefetch(
         rx
     };
     let (cache, client) = (cache.clone(), client.clone());
-    rt.spawn(async move {
+    crate::task::spawn_boxed(rt, async move {
         match fetch(&client, &url, claim).await {
             Fetched::Whole(head, claim) => {
                 let head = Arc::new(head);

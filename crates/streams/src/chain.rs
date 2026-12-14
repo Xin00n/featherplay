@@ -17,6 +17,10 @@ use crate::{Ahead, ResolveError, ResolvedStream, Via};
 const EMBEDDED_CLIENT: &str = "WEB_EMBEDDED_PLAYER";
 /// How long the embedded client stays off once it really fails (`Embedded::off_until`).
 const EMBEDDED_OFF: Duration = Duration::from_secs(30 * 60);
+/// How long resolves go straight to the signed-in account after an anonymous client hits a
+/// bot-check `LOGIN_REQUIRED` and the signed-in resolve succeeds (`Chain::bot_checked_until`).
+/// Cleared at once when the route changes (`Chain::route_changed`).
+const BOT_CHECKED_FOR: Duration = Duration::from_secs(30 * 60);
 /// How long the embedded client's URLs are checked after one was refused. On 2026-11-05
 /// YouTube refused 6 of 12, and the one right after a refusal 3 times in 3, while 313
 /// before had all played: the refusals come in spells. On 2026-11-06 about half of each
@@ -65,13 +69,19 @@ pub(crate) enum Check {
 
 /// The steps of a resolve, each on its own. A URL a step gives may be refused until its
 /// `available_at` (the ads before the song): the chain waits that out.
-pub(crate) trait Steps {
+pub(crate) trait Steps: Sync {
     /// The embedded client asked from Rust. `None` when there's no such step (no HTTP
     /// client, or cookies, which it doesn't take).
-    async fn native(&self, id: &TrackId) -> Option<Result<ResolvedStream, NativeError>>;
+    fn native(
+        &self,
+        id: &TrackId,
+    ) -> impl Future<Output = Option<Result<ResolvedStream, NativeError>>> + Send;
     /// The native step once more, from a fresh embed page (a new visitor, as each yt-dlp
     /// run is), kept for this one answer. `None` as for `native`.
-    async fn native_fresh(&self, id: &TrackId) -> Option<Result<ResolvedStream, NativeError>>;
+    fn native_fresh(
+        &self,
+        id: &TrackId,
+    ) -> impl Future<Output = Option<Result<ResolvedStream, NativeError>>> + Send;
     /// The native step once more after its request got no answer: as `native`, but its
     /// failure doesn't count towards turning the step off. `None` as for `native`.
     async fn native_again(&self, id: &TrackId) -> Option<Result<ResolvedStream, NativeError>>;
@@ -89,7 +99,7 @@ pub(crate) trait Steps {
     /// `yt-dlp -U` after a failure: true when trying again may help.
     async fn update(&self) -> bool;
     /// Asks for the first byte of `url`.
-    async fn check(&self, url: &str) -> Check;
+    fn check(&self, url: &str) -> impl Future<Output = Check> + Send;
     /// A resolve ahead of a click for `id` starts to wait out its native URL's ad gate.
     fn waits_at_gate(&self, _id: &TrackId) {}
     /// The native step as the signed-in account, for an age-restricted song. `None` while
@@ -112,6 +122,9 @@ pub(crate) struct Chain {
     /// Age-restricted songs, until when: their next resolve asks as the signed-in account
     /// at once (`signed_step`).
     age_gated: Mutex<VecDeque<(TrackId, Instant)>>,
+    /// Until when resolves skip anonymous steps and go straight to `Steps::signed` because
+    /// this route's IP hit a bot-check `LOGIN_REQUIRED` and the signed-in fallback worked.
+    bot_checked_until: Mutex<Option<Instant>>,
     /// Held by a resolve ahead while it runs yt-dlp, so they run one at a time.
     ahead: Semaphore,
 }
@@ -124,6 +137,7 @@ impl Default for Chain {
             native_refused: Mutex::default(),
             refused_once: Mutex::default(),
             age_gated: Mutex::default(),
+            bot_checked_until: Mutex::default(),
             ahead: Semaphore::new(1),
         }
     }
@@ -174,6 +188,9 @@ enum One {
     /// The client refused the video for its age check, in these words: only the signed-in
     /// account may play it (`Chain::signed_step`).
     AgeGated(String),
+    /// The client asked to sign in to confirm the viewer isn't a bot, in these words: fall
+    /// back to the signed-in account (`Chain::bot_check_step`), skipping anonymous yt-dlp.
+    BotChecked(String),
 }
 
 /// How step 2 (the embedded client through yt-dlp) ended.
@@ -237,6 +254,40 @@ impl Chain {
         f.remove(i).map(|(_, why)| why)
     }
 
+    /// The route to YouTube changed (DoH, proxy, VPN): drop per-route state (bot-check
+    /// fallback, embedded-client backoff and refusals) so the next resolve starts fresh from
+    /// the anonymous native step.
+    pub fn route_changed(&self) {
+        *self.bot_checked_until.lock_or_recover() = None;
+        {
+            let mut e = self.embedded.lock_or_recover();
+            e.doubt_until = None;
+            e.off_until = None;
+        }
+        self.native_refused.lock_or_recover().clear();
+        self.refused_once.lock_or_recover().clear();
+        self.age_gated.lock_or_recover().clear();
+    }
+
+    fn is_bot_checked(&self) -> bool {
+        let now = Instant::now();
+        let mut until = self.bot_checked_until.lock_or_recover();
+        if until.is_some_and(|t| now < t) {
+            true
+        } else {
+            *until = None;
+            false
+        }
+    }
+
+    fn mark_bot_checked(&self) {
+        let now = Instant::now();
+        let mut until = self.bot_checked_until.lock_or_recover();
+        if until.is_none_or(|t| now >= t) {
+            *until = Some(now + BOT_CHECKED_FOR);
+        }
+    }
+
     /// Whether the embedded client is on, and whether its URLs are in doubt.
     fn embedded(&self) -> (bool, bool) {
         let e = self.embedded.lock_or_recover();
@@ -264,7 +315,7 @@ impl Chain {
         s: &impl Steps,
         id: &TrackId,
     ) -> Result<ResolvedStream, ResolveError> {
-        routed(self.run(s, id, None).await)
+        routed(crate::js::for_player(true, self.run(s, id, None)).await)
     }
 
     /// A resolve ahead of a click: see `run`. `urgent` is notified when the player asks
@@ -276,7 +327,8 @@ impl Chain {
         urgent: &Notify,
         ahead: Ahead,
     ) -> Result<ResolvedStream, ResolveError> {
-        routed(self.run(s, id, Some((urgent, ahead))).await)
+        let run = self.run(s, id, Some((urgent, ahead)));
+        routed(crate::js::for_player(false, run).await)
     }
 
     /// In order:
@@ -334,6 +386,17 @@ impl Chain {
             let anon = "refused for its age check a moment ago".to_string();
             return self.signed_step(s, id, maybe, anon).await;
         }
+        if self.is_bot_checked() {
+            if maybe {
+                log::info!("resolve {}: bot-checked route, left for a click", id.0);
+                return Err(ResolveError::Deferred);
+            }
+            if let Some(result) = self.try_signed_for_bot_check(s, id).await {
+                return result;
+            }
+            // Nobody is signed in any more: clear the per-route mark and try anonymously.
+            *self.bot_checked_until.lock_or_recover() = None;
+        }
         let (mut embedded, doubt) = self.embedded();
         let native = embedded && !self.skips_native(id);
         // Its URLs were refused before: a refused step 2 URL sends only it to step 3.
@@ -347,10 +410,8 @@ impl Chain {
         let one = if !native {
             None
         } else if doubt && ahead.is_none() {
-            match self
-                .race(s, id, self.native_step(s, id, true), true, by_song)
-                .await
-            {
+            let native = std::pin::pin!(self.native_step(s, id, true));
+            match self.race(s, id, native, true, by_song).await {
                 Some(r) => return r,
                 None => Some(One::NotEmbeddable),
             }
@@ -371,9 +432,10 @@ impl Chain {
                             tokio::pin!(rest);
                             match until_asked(&mut rest, urgent).await {
                                 Some(one) => Ok(one),
-                                None => Err(self
-                                    .race(s, id, async { Some(rest.await) }, doubt, by_song)
-                                    .await),
+                                None => {
+                                    let rest = std::pin::pin!(async { Some(rest.await) });
+                                    Err(self.race(s, id, rest, doubt, by_song).await)
+                                }
                             }
                         }
                         _ => {
@@ -385,9 +447,9 @@ impl Chain {
                             match waited {
                                 Some(one) => Ok(one),
                                 None => {
-                                    let rest = async {
+                                    let rest = std::pin::pin!(async {
                                         Some(self.gated_for_player(s, id, wait, doubt).await)
-                                    };
+                                    });
                                     Err(self.race(s, id, rest, doubt, by_song).await)
                                 }
                             }
@@ -415,6 +477,11 @@ impl Chain {
             Some(One::Ends(e)) => return Err(e),
             Some(One::AgeGated(m)) => {
                 return self.signed_step(s, id, maybe && ahead.is_some(), m).await;
+            }
+            Some(One::BotChecked(m)) => {
+                return self
+                    .bot_check_step(s, id, maybe && ahead.is_some(), m)
+                    .await;
             }
             Some(One::NotEmbeddable) => embedded = false,
             Some(One::Next | One::Offline) | None => {}
@@ -465,6 +532,14 @@ impl Chain {
         if let Err(e) = &result {
             log::warn!("{}", stage_failed(id, Stage::Default, e));
         }
+        if let Some(m) = result.as_ref().err().and_then(ytdlp_age_check) {
+            drop(turn);
+            return self.signed_step(s, id, false, m).await;
+        }
+        if let Some(m) = result.as_ref().err().and_then(ytdlp_bot_check) {
+            drop(turn);
+            return self.bot_check_step(s, id, false, m).await;
+        }
         if matches!(result, Err(ResolveError::ToolFailed { .. })) && s.update().await {
             // The retry is worth it even if the update fails (a transient error).
             t = Instant::now();
@@ -476,6 +551,9 @@ impl Chain {
         drop(turn);
         if let Some(m) = result.as_ref().err().and_then(ytdlp_age_check) {
             return self.signed_step(s, id, false, m).await;
+        }
+        if let Some(m) = result.as_ref().err().and_then(ytdlp_bot_check) {
+            return self.bot_check_step(s, id, false, m).await;
         }
         if let Ok(stream) = &result {
             let took = stage_took(id, Stage::Default, t.elapsed(), gate_left(stream));
@@ -564,12 +642,12 @@ impl Chain {
         &self,
         s: &impl Steps,
         id: &TrackId,
-        native: impl Future<Output = Option<One>>,
+        mut native: std::pin::Pin<&mut (dyn Future<Output = Option<One>> + Send)>,
         doubt: bool,
         by_song: bool,
     ) -> Option<Result<ResolvedStream, ResolveError>> {
         let ytdlp = self.embedded_step(s, id, doubt);
-        tokio::pin!(native, ytdlp);
+        tokio::pin!(ytdlp);
         let first = if s.helpers_ready() {
             // The native step first when both are ready: it has no process to wait for.
             tokio::select! {
@@ -601,6 +679,7 @@ impl Chain {
             Some(One::Plays(stream)) => Some(Ok(stream)),
             Some(One::Ends(e)) => Some(Err(e)),
             Some(One::AgeGated(m)) => Some(self.signed_step(s, id, false, m).await),
+            Some(One::BotChecked(m)) => Some(self.bot_check_step(s, id, false, m).await),
             // yt-dlp's embedded run would be refused too.
             Some(One::NotEmbeddable) => None,
             Some(One::Next | One::Offline) | None => {
@@ -701,6 +780,10 @@ impl Chain {
                 if let Some(m) = age_check(&e) {
                     log::info!("resolve {} [native]: age-restricted", id.0);
                     return Answer::Done(One::AgeGated(m.to_string()));
+                }
+                if let Some(m) = bot_check(&e) {
+                    log::info!("resolve {} [native]: bot check", id.0);
+                    return Answer::Done(One::BotChecked(m.to_string()));
                 }
                 if let NativeError::NotAvailable(m) = &e {
                     // Both native clients refused the song. Since 2026-11-11 yt-dlp's default
@@ -805,8 +888,9 @@ impl Chain {
         }
     }
 
-    /// `after_embedded`, but a video step 2 refused for its age check (the native step was
-    /// off) goes to the signed-in account instead of step 3, which would refuse it too.
+    /// `after_embedded`, but a video step 2 refused for its age check or a network bot check
+    /// (the native step was off) goes to the signed-in account instead of step 3, which
+    /// would refuse it too.
     async fn after_two(
         &self,
         s: &impl Steps,
@@ -814,11 +898,15 @@ impl Chain {
         two: Two,
         by_song: bool,
     ) -> Option<Result<ResolvedStream, ResolveError>> {
-        if let Two::Failed(e) = &two
-            && let Some(m) = ytdlp_age_check(e)
-        {
-            log::info!("resolve {} [embedded]: age-restricted", id.0);
-            return Some(self.signed_step(s, id, false, m).await);
+        if let Two::Failed(e) = &two {
+            if let Some(m) = ytdlp_age_check(e) {
+                log::info!("resolve {} [embedded]: age-restricted", id.0);
+                return Some(self.signed_step(s, id, false, m).await);
+            }
+            if let Some(m) = ytdlp_bot_check(e) {
+                log::info!("resolve {} [embedded]: bot check", id.0);
+                return Some(self.bot_check_step(s, id, false, m).await);
+            }
         }
         self.after_embedded(id, two, by_song)
     }
@@ -873,6 +961,92 @@ impl Chain {
                 Err(ResolveError::Unavailable(format!(
                     "age-restricted, and signed in: {e}"
                 )))
+            }
+        }
+    }
+
+    /// Tries `Steps::signed` for a bot-checked route. Returns `None` while nobody is signed
+    /// in; otherwise `Some(result)` and, on success, remembers the route as bot-checked so
+    /// subsequent tracks skip anonymous steps until `BOT_CHECKED_FOR` or `route_changed`.
+    async fn try_signed_for_bot_check(
+        &self,
+        s: &impl Steps,
+        id: &TrackId,
+    ) -> Option<Result<ResolvedStream, ResolveError>> {
+        let result = s.signed(id).await?;
+        Some(match result {
+            Ok(stream) => {
+                self.mark_bot_checked();
+                self.take_fallback_reason(id);
+                log::info!("resolve {}: bot check, resolved signed in", id.0);
+                wait_gate(&stream).await;
+                Ok(stream)
+            }
+            Err(NativeError::Skip(m)) if age_words(&m) => {
+                remember(&self.age_gated, id);
+                log::info!(
+                    "resolve {}: bot check, and the account may not play this age-restricted song",
+                    id.0
+                );
+                Err(ResolveError::AgeRestricted {
+                    signed_in: true,
+                    message: m,
+                })
+            }
+            Err(NativeError::Skip(m))
+                if bot_words(&m) || m.to_ascii_lowercase().starts_with("login_required") =>
+            {
+                log::warn!(
+                    "resolve {}: bot check, and the signed-in request was rejected too",
+                    id.0
+                );
+                Err(ResolveError::BotCheck {
+                    signed_in: true,
+                    message: m,
+                })
+            }
+            Err(NativeError::Skip(m)) => {
+                log::info!(
+                    "resolve {}: bot check, signed-in resolve unavailable: {m}",
+                    id.0
+                );
+                Err(ResolveError::Unavailable(m))
+            }
+            Err(e) => {
+                log::warn!(
+                    "resolve {}: bot check, the signed-in resolve failed: {e}",
+                    id.0
+                );
+                Err(ResolveError::Unavailable(format!(
+                    "bot check, and signed in: {e}"
+                )))
+            }
+        })
+    }
+
+    /// An anonymous step hit a bot-check `LOGIN_REQUIRED` (`anon`: its words): fall back to
+    /// the signed-in account natively (`Steps::signed`), skipping remaining anonymous steps.
+    /// `deferred`: a row that may not be clicked (`Ahead::Maybe`), left for the click.
+    async fn bot_check_step(
+        &self,
+        s: &impl Steps,
+        id: &TrackId,
+        deferred: bool,
+        anon: String,
+    ) -> Result<ResolvedStream, ResolveError> {
+        if deferred {
+            log::info!("resolve {}: bot check, left for a click", id.0);
+            return Err(ResolveError::Deferred);
+        }
+        match self.try_signed_for_bot_check(s, id).await {
+            Some(r) => r,
+            None => {
+                self.take_fallback_reason(id);
+                log::info!("resolve {}: bot check, and nobody is signed in", id.0);
+                Err(ResolveError::BotCheck {
+                    signed_in: false,
+                    message: anon,
+                })
             }
         }
     }
@@ -949,7 +1123,10 @@ async fn until_asked<F: Future + Unpin>(f: &mut F, urgent: &Notify) -> Option<F:
     tokio::select! {
         biased;
         out = f => Some(out),
-        () = urgent.notified() => None,
+        () = urgent.notified() => {
+            crate::js::player_waits_now();
+            None
+        }
     }
 }
 
@@ -1015,6 +1192,42 @@ fn ytdlp_age_check(e: &ResolveError) -> Option<String> {
 fn age_words(m: &str) -> bool {
     let low = m.to_ascii_lowercase();
     low.starts_with("age_") || low.contains("age-restricted") || low.contains("confirm your age")
+}
+
+/// The embedded client asked to sign in to confirm the viewer isn't a bot (common on VPN
+/// or proxy IPs): anonymous yt-dlp clients hit the same IP bot check, so fall back to the
+/// signed-in account instead. The client's message, if so.
+fn bot_check(e: &NativeError) -> Option<&str> {
+    let NativeError::Skip(m) = e else {
+        return None;
+    };
+    bot_words(m).then_some(m.as_str())
+}
+
+/// A yt-dlp step's bot check: "Sign in to confirm you're not a bot" (with straight or curly
+/// apostrophe). Its words, if so.
+fn ytdlp_bot_check(e: &ResolveError) -> Option<String> {
+    let (ResolveError::Unavailable(m)
+    | ResolveError::ToolFailed { stderr_tail: m, .. }
+    | ResolveError::BotCheck { message: m, .. }) = e
+    else {
+        return None;
+    };
+    bot_words(m).then(|| m.clone())
+}
+
+/// YouTube's words for a bot-check `LOGIN_REQUIRED` (distinct from `age_words`), handling
+/// straight (`'`) and curly (`’` / `‘`) apostrophes case-insensitively.
+pub(crate) fn bot_words(m: &str) -> bool {
+    if age_words(m) {
+        return false;
+    }
+    let low = m
+        .replace(['\u{2019}', '\u{2018}'], "'")
+        .to_ascii_lowercase();
+    low.contains("confirm you're not a bot")
+        || low.contains("confirm you are not a bot")
+        || low.contains("not a bot")
 }
 
 /// The steps of `Chain::resolve`, as the log names them.

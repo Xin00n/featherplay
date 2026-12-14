@@ -133,8 +133,8 @@ pub fn selected() -> &'static str {
 /// most preferred first; `_` is read as `-`), case aside: for the first preferred tag that
 /// has one, the available tag equal to it or to a shorter form of it (`zh-Hant-TW` finds
 /// `zh-Hant`, `pt-BR` finds `pt`), else one of the same language (`pt` finds `pt-BR`).
-/// Never across scripts ([`script`]): `zh-TW` doesn't find `zh-Hans` or `zh`, and goes on to
-/// the next preferred tag. `available` should hold the source language too (`"en"`), so a
+/// Never across scripts or Portuguese's two standards ([`variety`]): `zh-TW` doesn't find
+/// `zh-Hans` or `zh`, nor `pt-PT` `pt-BR`, and each goes on to the next preferred tag. `available` should hold the source language too (`"en"`), so a
 /// user who puts English first gets English rather than their second language.
 pub fn best_match<'a>(preferred: &[String], available: &[&'a str]) -> Option<&'a str> {
     fn language(tag: &str) -> &str {
@@ -142,7 +142,7 @@ pub fn best_match<'a>(preferred: &[String], available: &[&'a str]) -> Option<&'a
     }
     preferred.iter().find_map(|want| {
         let want = want.trim().replace('_', "-");
-        let fits = |a: &&&str| match (script(a), script(&want)) {
+        let fits = |a: &&&str| match (variety(a), variety(&want)) {
             (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
             _ => true,
         };
@@ -171,6 +171,28 @@ pub fn best_match<'a>(preferred: &[String], available: &[&'a str]) -> Option<&'a
             .flatten()
             .copied()
     })
+}
+
+/// What two tags of one language must share to stand for each other in [`best_match`]: the
+/// script ([`script`]), and for Portuguese the standard, as CLDR's parent locales have it:
+/// Brazilian for `pt` and `pt-BR`, European for every other region (`pt-PT`, `pt-AO`, …),
+/// whose spelling and words differ enough that a Brazilian translation isn't offered for
+/// them. `None` when any fits.
+pub fn variety(tag: &str) -> Option<&str> {
+    let mut parts = tag.split(['-', '_']);
+    if !parts.next().is_some_and(|l| l.eq_ignore_ascii_case("pt")) {
+        return script(tag);
+    }
+    // The region: two letters or three digits, after an optional script.
+    let region = parts.find(|p| {
+        (p.len() == 2 && p.chars().all(|c| c.is_ascii_alphabetic()))
+            || (p.len() == 3 && p.chars().all(|c| c.is_ascii_digit()))
+    });
+    match region {
+        None => Some("BR"),
+        Some(r) if r.eq_ignore_ascii_case("BR") => Some("BR"),
+        Some(_) => Some("PT"),
+    }
 }
 
 /// The script `tag` is written in: its script subtag (`zh-Hant`), else the one its language

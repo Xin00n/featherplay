@@ -26,7 +26,7 @@ pub fn init(ctx: &Rc<Ctx>) {
     let c = ctx.clone();
     data.on_play(move |i| with_list(|l| l.play(&c, i.max(0) as usize, false)));
     let c = ctx.clone();
-    data.on_like(move |i| with_list(|l| l.toggle_like(&c, i.max(0) as usize)));
+    data.on_like(move |i| LIST.with(|l| content::toggle_like_cell(l, &c, i)));
     let c = ctx.clone();
     data.on_cover_needed(move |i| with_list(|l| l.need_cover(&c.covers, i.max(0) as usize)));
     let c = ctx.clone();
@@ -42,6 +42,26 @@ fn with_list(f: impl FnOnce(&mut TrackList)) {
             f(list);
         }
     });
+}
+
+/// Drops decoded row covers held by History when leaving the page.
+pub fn release_covers() {
+    with_list(|l| l.release_covers());
+}
+
+/// Drops off-GPU decoded row covers while the window is hidden (`memory::let_go_of_kept`).
+pub fn release_off_gpu_covers() {
+    with_list(|l| l.release_off_gpu_covers());
+}
+
+/// Reloads row covers released during hide when the window shows again.
+pub fn restore_covers(covers: &crate::covers::Covers) {
+    with_list(|l| l.restore_covers(covers));
+}
+
+/// Updates `liked` on `rows` matching `id` without cloning non-matching `TrackRow`s.
+pub fn set_liked(rows: &slint::ModelRc<crate::ui::TrackRow>, id: &str, liked: bool) {
+    LIST.with(|l| content::set_liked_cell(l, rows, id, liked));
 }
 
 /// The rows in order, and each row's day heading: the day's title over its first row, ""
@@ -77,9 +97,10 @@ pub fn open(ctx: &Rc<Ctx>) {
                     let (tracks, heads) = flatten(days);
                     let heads: Vec<SharedString> = heads.into_iter().map(Into::into).collect();
                     data.set_days(ModelRc::new(VecModel::from(heads)));
+                    let tracks = crate::song_menu::share(tracks);
                     if let Some(tracks) = LIST.with_borrow_mut(|l| content::refill(l, tracks, ctx))
                     {
-                        let (mut list, rows) = TrackList::new(tracks, ctx);
+                        let (mut list, rows) = TrackList::new_shared(tracks, ctx);
                         list.from = PlayingFrom::on_page(tr!("History"), Place::History);
                         data.set_tracks(rows);
                         LIST.with_borrow_mut(|l| *l = Some(list));

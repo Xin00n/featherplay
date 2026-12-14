@@ -19,11 +19,13 @@ pub mod grid;
 pub mod history;
 pub mod home;
 pub mod library;
+pub mod list_rows;
 pub mod now_playing;
 pub mod playlist;
 pub mod search;
 pub mod settings;
 pub mod sign_in;
+pub mod stats;
 
 pub fn init(ctx: &Rc<Ctx>) {
     ahead::init(ctx);
@@ -41,6 +43,7 @@ pub fn init(ctx: &Rc<Ctx>) {
     settings::init(ctx);
     about::init(ctx);
     sign_in::init(ctx);
+    stats::init(ctx);
 }
 
 pub fn open(ctx: &Rc<Ctx>, page: &Page) {
@@ -50,10 +53,14 @@ pub fn open(ctx: &Rc<Ctx>, page: &Page) {
         home::closed();
     }
     match page {
-        Page::Home => home::open(ctx),
+        Page::Home => {
+            home::open(ctx);
+            crate::bar::prefetch_next_for_page(ctx);
+        }
         Page::Explore { tab } => explore::open(ctx, *tab),
         Page::Mood { params, title } => explore::open_mood(ctx, params, title),
         Page::History => history::open(ctx),
+        Page::Stats => stats::open(ctx),
         Page::Library { tab } => library::open(ctx, *tab),
         Page::Album { id } => album::open(ctx, id),
         Page::Playlist { id } => playlist::open(ctx, id),
@@ -63,7 +70,10 @@ pub fn open(ctx: &Rc<Ctx>, page: &Page) {
         }
         Page::Discography(d) => discography::open(ctx, d),
         Page::Search { query } => search::open(ctx, query),
-        Page::NowPlaying => now_playing::open(ctx),
+        Page::NowPlaying => {
+            now_playing::open(ctx);
+            crate::bar::prefetch_next_for_page(ctx);
+        }
         Page::Settings => settings::open(ctx),
         Page::About => about::open(ctx),
         Page::SignIn => sign_in::open(ctx),
@@ -74,6 +84,7 @@ pub fn player_changed(ctx: &Rc<Ctx>, state: &PlayerState) {
     home::player_changed(ctx, state);
     explore::player_changed(ctx, state);
     history::player_changed(ctx, state);
+    stats::player_changed(ctx, state);
     library::player_changed(ctx, state);
     album::player_changed(ctx, state);
     playlist::player_changed(ctx, state);

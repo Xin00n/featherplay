@@ -21,11 +21,20 @@ use std::sync::atomic::Ordering;
 use i_slint_renderer_skia::software_surface::PRESENTED_PIXELS;
 use std::time::{Duration, Instant};
 
+fn drawn_pixels() -> u64 {
+    let sw = PRESENTED_PIXELS.load(Ordering::Relaxed);
+    #[cfg(feature = "gpu")]
+    let gpu = i_slint_renderer_skia::wgpu_30_surface::GPU_DRAWN_PIXELS.load(Ordering::Relaxed);
+    #[cfg(not(feature = "gpu"))]
+    let gpu = 0;
+    sw.saturating_add(gpu)
+}
+
 /// Frames further apart than this start a new run (the window went idle in between).
 const RUN_GAP: Duration = Duration::from_millis(100);
 
 /// A moment on this thread: the clock, its user and kernel time so far (100 ns units), and
-/// the pixels presented so far.
+/// the pixels presented/drawn so far.
 #[derive(Clone, Copy)]
 struct Mark {
     at: Instant,
@@ -44,7 +53,7 @@ impl Mark {
             at: Instant::now(),
             user,
             kernel,
-            pixels: PRESENTED_PIXELS.load(Ordering::Relaxed),
+            pixels: drawn_pixels(),
         }
     }
 }

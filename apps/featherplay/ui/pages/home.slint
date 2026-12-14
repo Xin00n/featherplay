@@ -19,7 +19,7 @@
 // `HomeData` is in `home/data.slint`; this file lays out the page and its shelves.
 import { ListView } from "../list_view.slint";
 import { Theme, Curves, Icons } from "../theme.slint";
-import { Frame } from "../nav.slint";
+import { Frame, PageTop } from "../nav.slint";
 import { CardItem, ItemKind, Body, Display, Card, Cover, Icon, Pill, PlayingMark, SongRow, Rail, RowsShown, SongList, PageIntent } from "../parts.slint";
 import { Skeleton, SkeletonBlock, SkeletonCard, ErrorState, EmptyState, Open } from "content.slint";
 import { SongMenu } from "../song_menu.slint";
@@ -180,6 +180,13 @@ component TileShelf inherits Rectangle {
     in property <length> bleed;
     // Some of it shows: the warming starts then.
     in property <bool> in-sight: true;
+    // Its index in `HomeData.shelves`, its row's top below the view's top and height, and the
+    // view's height, for `HomeData.shelf-near` (-1: a shelf not on Home).
+    in property <int> index: -1;
+    in property <length> row-top;
+    in property <length> row-h;
+    in property <length> view;
+    in property <bool> panel-sliding: false;
     property <ShelfShape> shape: root.shelf.shape;
     property <int> per-row: Rails.per-row(root.shape, root.width);
     property <length> tile-w: Rails.tile-w(root.shape, root.width);
@@ -188,18 +195,53 @@ component TileShelf inherits Rectangle {
     // Cards whose covers may take their layer: one more each tick after the shelf comes in sight,
     // not all in the frame it enters (each layer is ~0.7 ms at 4K, a row of them a frame's
     // worth). Until then a cover draws directly, where little of it shows yet. Once the first
-    // page's cards have theirs the shelf is warm for good and the timer stops: a resize or a
-    // page turn later doesn't start it again.
+    // page's cards have theirs the shelf is warm for good: a resize or a page turn later
+    // doesn't warm it again.
     property <int> warm: 0;
     property <bool> warmed: false;
-    warming := Timer {
-        interval: 8ms;
-        running: !root.warmed && root.in-sight;
-        triggered => {
-            root.warm += 1;
-            root.warmed = root.warm >= max(1, root.in-view);
+    // Cards made: as far as a page has shown (`need`), then, once the shelf is in sight, the
+    // rest two a tick. A Home opening made every card of every shelf it showed in its first
+    // frame, a third of them past the page's edge; they come in the frames after, before a
+    // page turn wants them. Never fewer: a page back keeps what was made.
+    property <int> need: rail.first + root.in-view + 1;
+    property <int> made: root.need;
+    changed need => {
+        if self.need > self.made {
+            self.made = self.need;
         }
     }
+    warming := Timer {
+        interval: 8ms;
+        running: root.in-sight && (!root.warmed || root.made < root.shelf.items.length);
+        triggered => {
+            if !root.warmed {
+                root.warm += 1;
+                root.warmed = root.warm >= max(1, root.in-view);
+            }
+            if root.made < root.shelf.items.length {
+                root.made = min(root.shelf.items.length, root.made + 2);
+            }
+        }
+    }
+    // The cards a page either side of the rail's page, told as they change (the cards are
+    // made two a tick past the page, but their covers come as they come near).
+    property <int> near-first: max(0, floor(rail.at) - root.per-row);
+    property <int> near-last: min(root.shelf.items.length - 1, ceil(rail.at) + 2 * root.per-row - 1);
+    function tell-near() {
+        if root.index >= 0 && !root.panel-sliding && root.near-last >= root.near-first {
+            HomeData.shelf-near(root.index, root.near-first, root.near-last, root.per-row, root.row-top, root.row-h, root.view);
+        }
+    }
+    // Where its row is, in quarters of the view: told as it moves a quarter (a row is placed
+    // after it's made, so its first word may be from before), so the shelves ahead come a
+    // screen before they show however the page is scrolled.
+    property <int> place: root.view > 0 ? floor(root.row-top * 4 / root.view) : 0;
+    init => { root.tell-near(); }
+    changed index => { root.tell-near(); }
+    changed place => { root.tell-near(); }
+    changed near-first => { root.tell-near(); }
+    changed near-last => { root.tell-near(); }
+    changed panel-sliding => { root.tell-near(); }
     height: Rails.height(root.shape, root.width);
     rail := Rail {
         count: root.shelf.items.length;
@@ -229,7 +271,7 @@ component TileShelf inherits Rectangle {
                 height: parent.height - Rails.head-h;
                 // Shown, or partly shown while paging (the others draw nothing), and warm.
                 property <bool> on-page: i + 1 > rail.at && i < rail.at + root.in-view && (root.warmed || i - rail.first < root.warm);
-                Card {
+                if i < max(root.made, root.need): Card {
                     size: root.tile-w;
                     art-h: Rails.art-h(root.shape, root.width);
                     subtitle: root.shape != ShelfShape.artists;
@@ -239,28 +281,30 @@ component TileShelf inherits Rectangle {
                     layer-at-size: true;
                     clicked => { Tiles.open(it); }
                     play => { Tiles.play(it); }
-                    // The creator's photo, over the collage's bottom-left corner (the play button
-                    // takes the bottom-right). A ring of the ground keeps it apart from the art.
-                    if i < root.shelf.badges.length && root.shelf.badges[i].width > 0: Rectangle {
-                        x: Theme.s2;
-                        y: Rails.art-h(root.shape, root.width) - self.height - Theme.s2;
-                        width: Rails.badge;
-                        height: Rails.badge;
+                }
+                // The creator's photo, over the collage's bottom-left corner (the play button
+                // takes the bottom-right). A ring of the ground keeps it apart from the art.
+                // After the card rather than in it (a card given children is compiled as a
+                // copy of its own here); the card fills this slot, so the corner is the same.
+                if i < max(root.made, root.need) && i < root.shelf.badges.length && root.shelf.badges[i].width > 0: Rectangle {
+                    x: Theme.s2;
+                    y: Rails.art-h(root.shape, root.width) - self.height - Theme.s2;
+                    width: Rails.badge;
+                    height: Rails.badge;
+                    border-radius: self.width / 2;
+                    background: Theme.solid-ground;
+                    Rectangle {
+                        x: 2px;
+                        y: 2px;
+                        width: parent.width - 4px;
+                        height: parent.height - 4px;
                         border-radius: self.width / 2;
-                        background: Theme.ground;
-                        Rectangle {
-                            x: 2px;
-                            y: 2px;
-                            width: parent.width - 4px;
-                            height: parent.height - 4px;
-                            border-radius: self.width / 2;
-                            clip: true;
-                            Image {
-                                width: parent.width;
-                                height: parent.height;
-                                source: root.shelf.badges[i];
-                                image-fit: cover;
-                            }
+                        clip: true;
+                        Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.shelf.badges[i];
+                            image-fit: cover;
                         }
                     }
                 }
@@ -282,6 +326,20 @@ component SongGrid inherits Rectangle {
     property <length> col-w: Rails.grid-col-w(root.width);
     // The first column shown (`FeedShelf` reads it).
     out property <int> first: rail.first;
+    // Columns made, as `TileShelf` makes its cards: as far as a page has shown (the whole
+    // ones, the one cut off and the one a glide brings in), then the rest one a tick.
+    property <int> need: rail.first + root.per-page + 2;
+    property <int> made: root.need;
+    changed need => {
+        if self.need > self.made {
+            self.made = self.need;
+        }
+    }
+    Timer {
+        interval: 8ms;
+        running: root.made < root.columns;
+        triggered => { root.made += 1; }
+    }
     height: Rails.height(ShelfShape.songs, root.width);
     rail := Rail {
         count: root.columns;
@@ -302,17 +360,19 @@ component SongGrid inherits Rectangle {
                 lead: root.shelf.lead;
                 title: root.shelf.title;
             }
-            for t[i] in root.shelf.songs: SongRow {
-                x: (floor(i / root.rows) - rail.at) * (root.col-w + Theme.card-gap);
-                y: Rails.head-h + mod(i, root.rows) * Theme.row-h;
-                width: root.col-w + 16px;
-                height: Theme.row-h;
-                track: t;
-                show-duration: false;
-                menu: true;
-                clicked => { HomeData.play-song(t.id); }
-                play => { HomeData.play-song(t.id); }
-                menu-requested(x, y, top) => { SongMenu.show(t, x, y, top); }
+            for t[i] in root.shelf.songs: Rectangle {
+                if floor(i / root.rows) < max(root.made, root.need): SongRow {
+                    x: (floor(i / root.rows) - rail.at) * (root.col-w + Theme.card-gap);
+                    y: Rails.head-h + mod(i, root.rows) * Theme.row-h;
+                    width: root.col-w + 16px;
+                    height: Theme.row-h;
+                    track: t;
+                    show-duration: false;
+                    menu: true;
+                    clicked => { HomeData.play-song(t.id); }
+                    play => { HomeData.play-song(t.id); }
+                    menu-requested(x, y, top) => { SongMenu.show(t, x, y, top); }
+                }
             }
         }
     }
@@ -346,6 +406,21 @@ global ShortcutSizes {
     }
     public pure function fold-height(n: int, w: length) -> length {
         return ShortcutSizes.fold-rows(n, w) * 64px + (ShortcutSizes.fold-rows(n, w) - 1) * root.fold-gap;
+    }
+    // Column width for a grid of width `w` in `beside` or folded mode, shared between the
+    // live layout and the settled slide endpoint (`ShortcutGrid.target-col-w`).
+    public pure function col-w-for(beside: bool, w: length, count: int, hint-wanted: bool) -> length {
+        let gap = beside ? root.gap : root.fold-gap;
+        let fit = beside ? ShortcutSizes.fit(w) : ShortcutSizes.fold-cols(w);
+        let rows = beside ? root.rows : ShortcutSizes.fold-rows(count, w);
+        let over = count > rows * fit;
+        let shown = over ? rows * fit - 1 : count;
+        let n = shown + (over ? 1 : 0);
+        let least = beside ? min(fit, ceil(n / rows)) : fit;
+        let wider = least + 1;
+        let hint-ok = hint-wanted && !over;
+        let cols = beside && hint-ok && rows * least == n && least < fit && ceil(n / wider) + (mod(n, wider) == 0 ? 1 : 0) == rows ? wider : least;
+        return floor(min(beside ? root.col-max : 100000px, (w - (cols - 1) * gap) / cols) / 1px) * 1px;
     }
 }
 
@@ -449,7 +524,7 @@ component TileGround inherits Rectangle {
     in property <bool> hovered;
     in property <bool> pressed;
     // Animated as a private property: a root animating a public one is copied into each use.
-    property <color> ground: root.pressed ? Theme.card.mix(Theme.text1, 0.86) : (root.hovered ? Theme.card.mix(Theme.text1, 0.92) : Theme.card);
+    property <color> ground: root.pressed ? Theme.page-card.mix(Theme.text1, 0.86) : (root.hovered ? Theme.page-card.mix(Theme.text1, 0.92) : Theme.page-card);
     animate ground { duration: Theme.t-hover; }
     background: root.ground;
     border-radius: Theme.r-m;
@@ -463,6 +538,8 @@ component ShortcutTile inherits TileGround {
     in property <CardItem> item;
     in property <bool> pinned;
     in property <length> size: 64px;
+    in property <bool> sliding: false;
+    in property <length> layout-w: root.width;
     property <bool> current: HomeData.playing-id != "" && HomeData.playing-id == root.item.id && HomeData.playing-kind == root.item.kind;
     property <bool> menu-open: ItemMenu.open && ItemMenu.shortcut && ItemMenu.item.id == root.item.id && ItemMenu.item.kind == root.item.kind;
     hovered: ta.has-hover || cover.has-hover || root.menu-open;
@@ -489,37 +566,46 @@ component ShortcutTile inherits TileGround {
             }
         }
     }
-    VerticalLayout {
+    // Frozen to the slide's settled width inside a live clip while Up next slides so
+    // shortcut labels never re-elide character-by-character mid-slide.
+    Rectangle {
         x: root.size + round((root.size * 0.15 + 2px) / 1px) * 1px;
-        width: root.width - self.x - Theme.s4;
-        alignment: center;
-        Body {
-            text: root.item.title;
-            font-size: root.size >= 104px ? Theme.t-body-l : Theme.t-body;
-            font-weight: 600;
-            height: 22px;
-            vertical-alignment: center;
-        }
-        HorizontalLayout {
-            height: 17px;
-            spacing: Theme.s1;
-            if root.pinned: VerticalLayout {
-                alignment: center;
-                Icon {
-                    width: 13px;
-                    height: 13px;
-                    commands: ShortcutIcons.pin;
-                    stroke: Theme.text2;
-                    stroke-width: 1.8px;
-                    accessible-role: image;
-                    accessible-label: @tr("Pinned");
-                }
-            }
+        width: max(0px, root.width - self.x - Theme.s4);
+        height: root.height;
+        clip: root.sliding;
+        VerticalLayout {
+            x: 0;
+            width: max(0px, (root.sliding ? root.layout-w : root.width) - parent.x - Theme.s4);
+            height: parent.height;
+            alignment: center;
             Body {
-                text: root.item.subtitle;
-                font-size: Theme.t-meta;
-                color: Theme.text2;
+                text: root.item.title;
+                font-size: root.size >= 104px ? Theme.t-body-l : Theme.t-body;
+                font-weight: 600;
+                height: 22px;
                 vertical-alignment: center;
+            }
+            HorizontalLayout {
+                height: 17px;
+                spacing: Theme.s1;
+                if root.pinned: VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        width: 13px;
+                        height: 13px;
+                        commands: ShortcutIcons.pin;
+                        stroke: Theme.text2;
+                        stroke-width: 1.8px;
+                        accessible-role: image;
+                        accessible-label: @tr("Pinned");
+                    }
+                }
+                Body {
+                    text: root.item.subtitle;
+                    font-size: Theme.t-meta;
+                    color: Theme.text2;
+                    vertical-alignment: center;
+                }
             }
         }
     }
@@ -554,6 +640,8 @@ component ShortcutTile inherits TileGround {
 component ShortcutMoreTile inherits TileGround {
     in property <int> from;
     in property <length> size;
+    in property <bool> sliding: false;
+    in property <length> layout-w: root.width;
     property <int> rest: HomeData.shortcuts.length - root.from;
     property <bool> big: root.size >= 104px;
     property <int> k: min(3, root.rest);
@@ -600,25 +688,32 @@ component ShortcutMoreTile inherits TileGround {
             source: parent.it.cover;
         }
     }
-    VerticalLayout {
+    Rectangle {
         x: root.size + round((root.size * 0.15 + 2px) / 1px) * 1px;
-        width: root.width - self.x - 40px;
-        alignment: center;
-        Body {
-            text: @tr("{} more", root.rest);
-            font-size: root.big ? Theme.t-body-l : Theme.t-body;
-            font-weight: 600;
-            height: 22px;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-        Body {
-            text: root.names;
-            font-size: Theme.t-meta;
-            color: Theme.text2;
-            height: 17px;
-            vertical-alignment: center;
-            accessible-role: none;
+        width: max(0px, root.width - self.x - 40px);
+        height: root.height;
+        clip: root.sliding;
+        VerticalLayout {
+            x: 0;
+            width: max(0px, (root.sliding ? root.layout-w : root.width) - parent.x - 40px);
+            height: parent.height;
+            alignment: center;
+            Body {
+                text: @tr("{} more", root.rest);
+                font-size: root.big ? Theme.t-body-l : Theme.t-body;
+                font-weight: 600;
+                height: 22px;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            Body {
+                text: root.names;
+                font-size: Theme.t-meta;
+                color: Theme.text2;
+                height: 17px;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
         }
     }
     Icon {
@@ -676,6 +771,8 @@ component ShortcutHint inherits Rectangle {
 // column where that ends the grid as a full rectangle), never a row of its own.
 component ShortcutGrid inherits Rectangle {
     in property <bool> beside;
+    in property <bool> panel-sliding: false;
+    in property <length> target-w: root.width;
     property <int> count: HomeData.shortcuts.length;
     property <length> size: root.beside ? ShortcutSizes.tile : 64px;
     property <length> gap: root.beside ? ShortcutSizes.gap : ShortcutSizes.fold-gap;
@@ -693,9 +790,16 @@ component ShortcutGrid inherits Rectangle {
     property <bool> hint: root.hint-ok && root.left > 0;
     property <int> span: root.beside ? min(root.left, root.cols - mod(root.n, root.cols)) : 1;
     property <length> col-w: floor(min(root.beside ? ShortcutSizes.col-max : 100000px, (root.width - (root.cols - 1) * root.gap) / root.cols) / 1px) * 1px;
+    property <length> target-col-w: root.panel-sliding ? ShortcutSizes.col-w-for(root.beside, root.target-w, root.count, HomeData.shortcut-hint) : root.col-w;
     height: root.beside ? BandSizes.height : ShortcutSizes.fold-height(root.count, root.width);
-    init => { HomeData.shortcut-tile(root.size); }
-    changed size => { HomeData.shortcut-tile(self.size); }
+    function tell-size() {
+        if !root.panel-sliding {
+            HomeData.shortcut-tile(root.size);
+        }
+    }
+    init => { root.tell-size(); }
+    changed size => { root.tell-size(); }
+    changed panel-sliding => { root.tell-size(); }
     accessible-role: list;
     accessible-label: @tr("Shortcuts");
     for it[i] in HomeData.shortcuts: ShortcutTile {
@@ -704,6 +808,8 @@ component ShortcutGrid inherits Rectangle {
         y: floor(i / root.cols) * (root.size + root.gap);
         width: root.col-w;
         size: root.size;
+        sliding: root.panel-sliding;
+        layout-w: root.target-col-w;
         item: it;
         pinned: i < HomeData.shortcut-pins.length && HomeData.shortcut-pins[i];
     }
@@ -713,6 +819,8 @@ component ShortcutGrid inherits Rectangle {
         y: floor(root.shown / root.cols) * (root.size + root.gap);
         width: root.col-w;
         size: root.size;
+        sliding: root.panel-sliding;
+        layout-w: root.target-col-w;
         from: root.shown;
     }
     ShortcutHint {
@@ -747,11 +855,21 @@ component CardSkeleton inherits Skeleton {
         sweep: root.sweep;
         fade: root.fade;
     }
-    for b[i] in [{ y: 26px, w: 360px, h: 32px }, { y: 76px, w: 260px, h: 14px }]: SkeletonBlock {
+    // The title's and the line's, written out (a `for` over the two is a component of its own).
+    SkeletonBlock {
         x: root.text-x;
-        y: root.slim ? b.y * 0.7 : b.y;
-        width: min(b.w, root.text-w);
-        height: root.slim ? b.h * 0.75 : b.h;
+        y: root.slim ? 26px * 0.7 : 26px;
+        width: min(360px, root.text-w);
+        height: root.slim ? 32px * 0.75 : 32px;
+        border-radius: Theme.r-s;
+        sweep: root.sweep;
+        fade: root.fade;
+    }
+    SkeletonBlock {
+        x: root.text-x;
+        y: root.slim ? 76px * 0.7 : 76px;
+        width: min(260px, root.text-w);
+        height: root.slim ? 14px * 0.75 : 14px;
         border-radius: Theme.r-s;
         sweep: root.sweep;
         fade: root.fade;
@@ -849,6 +967,12 @@ component FeedShelf inherits Rectangle {
     in property <bool> in-sight: true;
     // A song grid's first column shown (the feed's row reports its songs, `RowsShown`).
     in-out property <int> grid-first;
+    // As `TileShelf` has them, for `HomeData.shelf-near`.
+    in property <int> index: -1;
+    in property <length> row-top;
+    in property <length> row-h;
+    in property <length> view;
+    in property <bool> panel-sliding: false;
     height: Rails.height(root.shelf.shape, root.width);
     if root.shelf.shape == ShelfShape.songs: SongGrid {
         width: parent.width;
@@ -862,6 +986,11 @@ component FeedShelf inherits Rectangle {
         shelf: root.shelf;
         bleed: root.bleed;
         in-sight: root.in-sight;
+        index: root.index;
+        row-top: root.row-top;
+        row-h: root.row-h;
+        view: root.view;
+        panel-sliding: root.panel-sliding;
     }
 }
 
@@ -872,26 +1001,27 @@ component FeedShelf inherits Rectangle {
 // off, signed out) the card is alone, at most `BandSizes.most` wide, the rest of the row empty.
 component HomeTop inherits VerticalLayout {
     in property <length> inner;
+    in property <length> inner-closed: self.inner;
+    in property <length> inner-open: self.inner;
     in property <length> bleed;
+    in property <bool> panel-sliding: false;
+    in property <float> panel-k: 0;
     property <bool> band: HomeData.resume || HomeData.has-featured;
     property <bool> waiting: HomeData.loading && HomeData.shelves.length == 0;
     property <bool> card: root.band || root.waiting;
     property <bool> tiles: HomeData.shortcuts-shown;
     property <bool> beside: root.card && root.tiles && root.inner >= BandSizes.row-min;
-    // The Up next panel or sheet shows the queue, as the row knows it: closing, at once (the
-    // page widens in the same frame); opening, once the page has narrowed for it, so the
-    // card's column goes in the frame the whole page is laid out again anyway, not one before.
-    property <bool> panel;
-    property <bool> tabs-open: Frame.tabs-open;
-    init => { self.panel = Frame.tabs-open; }
-    changed tabs-open => {
-        if !self.tabs-open {
-            self.panel = false;
-        }
-    }
-    changed inner => { self.panel = Frame.tabs-open; }
-    property <length> card-w: BandSizes.card-w(root.inner, root.tiles, HomeData.resume && !root.panel);
+    // The Up next panel or sheet shows the queue. `card-w` is a continuous function of
+    // `panel-k` (0 closed -> 1 open), so opening and closing glide smoothly between the closed
+    // and open layouts with zero Frame-0/Frame-1 snap.
+    property <bool> panel: Frame.sheet-open || root.panel-k >= 0.999;
+    property <length> card-w-closed: BandSizes.card-w(root.inner-closed, root.tiles, HomeData.resume && !Frame.sheet-open);
+    property <length> card-w-open: BandSizes.card-w(root.inner-open, root.tiles, false);
+    property <length> card-w: round((root.card-w-closed + (root.card-w-open - root.card-w-closed) * root.panel-k) / 1px) * 1px;
     property <length> card-h: root.card ? BandSizes.height-for(root.card-w) : 0px;
+    property <bool> target-open: Frame.tabs-open && !Frame.sheet-open;
+    property <length> grid-w-closed: root.card && root.tiles && root.inner-closed >= BandSizes.row-min ? root.inner-closed - root.card-w-closed - BandSizes.gap : root.inner-closed;
+    property <length> grid-w-open: root.card && root.tiles && root.inner-open >= BandSizes.row-min ? root.inner-open - root.card-w-open - BandSizes.gap : root.inner-open;
     spacing: Rails.gap;
     if root.card || root.tiles: Rectangle {
         height: root.beside ? BandSizes.height : root.card-h + (root.card && root.tiles ? BandSizes.gap : 0px) + (root.tiles ? ShortcutSizes.fold-height(HomeData.shortcuts.length, root.inner) : 0px);
@@ -900,6 +1030,10 @@ component HomeTop inherits VerticalLayout {
             y: 0;
             width: root.card-w;
             panel: root.panel;
+            panel-sliding: root.panel-sliding;
+            panel-k: root.panel-k;
+            closed-w: root.card-w-closed;
+            open-w: root.card-w-open;
         }
         if !root.band && root.waiting: CardSkeleton {
             x: 0;
@@ -908,6 +1042,8 @@ component HomeTop inherits VerticalLayout {
         }
         if root.tiles: ShortcutGrid {
             beside: root.beside;
+            panel-sliding: root.panel-sliding;
+            target-w: root.target-open ? root.grid-w-open : root.grid-w-closed;
             x: root.beside ? root.card-w + BandSizes.gap : 0px;
             y: root.beside || !root.card ? 0px : root.card-h + BandSizes.gap;
             width: root.beside ? root.inner - root.card-w - BandSizes.gap : root.inner;
@@ -930,8 +1066,14 @@ component HomeTop inherits VerticalLayout {
 }
 
 export component HomePage inherits Rectangle {
+    in property <bool> panel-sliding: false;
+    in property <float> panel-k: 0;
+    in property <length> page-w-closed: self.width;
+    in property <length> page-w-open: self.width;
     property <length> pad: Theme.pad-for(self.width);
     property <length> inner: self.width - 2 * self.pad;
+    property <length> inner-closed: self.page-w-closed - 2 * Theme.pad-for(self.page-w-closed);
+    property <length> inner-open: self.page-w-open - 2 * Theme.pad-for(self.page-w-open);
     property <int> count: HomeData.shelves.length;
     // Rows: the top, the shelves, then the next page's row while it loads or failed.
     property <int> rows: HomeData.row-count;
@@ -946,7 +1088,11 @@ export component HomePage inherits Rectangle {
     init => {
         HomeData.sync-rows(root.rows);
         HomeData.band-in-sight = root.band-in-sight;
+        PageTop.scrolled = root.scrolled;
     }
+    // How far the page has scrolled under the row at the window's top (`PageTop`).
+    property <length> scrolled: -list.content-y;
+    changed scrolled => { PageTop.scrolled = root.scrolled; }
     changed rows => { HomeData.sync-rows(root.rows); }
     // The card's bottom (row 0's top padding, then the card) below the view's top. Coming
     // into view, a field it lacks is made in that frame.
@@ -1000,13 +1146,22 @@ export component HomePage inherits Rectangle {
                 padding-bottom: i == HomeData.rows.length - 1 ? Theme.page-end : 0px;
                 if i == 0: HomeTop {
                     inner: root.inner;
+                    inner-closed: root.inner-closed;
+                    inner-open: root.inner-open;
                     bleed: root.pad;
+                    panel-sliding: root.panel-sliding;
+                    panel-k: root.panel-k;
                 }
                 if i > 0 && i <= root.count: FeedShelf {
                     shelf: HomeData.shelves[i - 1];
                     bleed: root.pad;
                     in-sight: feed-row.in-sight;
                     grid-first <=> feed-row.grid-first;
+                    index: i - 1;
+                    row-top: feed-row.y + list.content-y;
+                    row-h: feed-row.height;
+                    view: list.visible-height;
+                    panel-sliding: root.panel-sliding;
                 }
                 if i > root.count && HomeData.more == MoreState.loading: MoreSkeleton { }
                 if i > root.count && HomeData.more == MoreState.failed: MoreFailed { }

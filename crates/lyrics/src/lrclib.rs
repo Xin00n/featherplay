@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::lrc::{self, Lyrics};
+use crate::title::GUEST;
 
 const BASE: &str = "https://lrclib.net/api/";
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -93,9 +94,7 @@ impl Record {
 
     /// Whether its lyrics are synced, as `lyrics` would give them.
     pub fn synced(&self) -> bool {
-        self.synced_lyrics
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
+        self.instrumental != Some(true) && self.synced_text().is_some()
     }
 }
 
@@ -204,36 +203,52 @@ fn normalise(name: &str) -> String {
     out
 }
 
-/// How a guest artist is introduced, after a space or an opening bracket.
-const FEAT: [&str; 4] = ["feat.", "feat ", "ft.", "featuring "];
+/// `GUEST` without a bracket: "ft" without its dot is only taken in brackets, as a bare one
+/// is often a real word ("Six Ft Under").
+const BARE_FEAT: [&str; 4] = ["feat.", "feat ", "ft.", "featuring "];
 
-/// `lower` without its "feat." part: a bracketed one ("(feat. X)", "[ft. X]") is cut out,
-/// a bare one ("feat. X") runs to the end.
+/// `lower` without its "feat." part: bracketed ones ("(feat. X)", "[ft X]") are cut out first
+/// (so a title ending in a word like "2000 ft (feat. X)" keeps "2000 ft"), then a bare one
+/// ("feat. X") runs to the end.
 fn without_feat(lower: &str) -> String {
     let mut s = lower.to_string();
-    while let Some(at) = FEAT.iter().filter_map(|f| find_word(&s, f)).min() {
-        let before = s[..at].trim_end();
-        let close = match before.chars().last() {
-            Some('(') => Some(')'),
-            Some('[') => Some(']'),
-            _ => None,
+    loop {
+        let bracketed = GUEST
+            .iter()
+            .filter_map(|f| find_bracketed_word(&s, f))
+            .min();
+        let Some((open_at, at, close)) = bracketed else {
+            break;
         };
-        match close {
-            Some(close) => {
-                let end = s[at..].find(close).map_or(s.len(), |i| at + i + 1);
-                s.replace_range(before.len() - 1..end, " ");
-            }
-            None => s.truncate(at),
-        }
+        let end = s[at..].find(close).map_or(s.len(), |i| at + i + 1);
+        s.replace_range(open_at..end, " ");
+    }
+    if let Some(at) = BARE_FEAT.iter().filter_map(|f| find_word(&s, f)).min() {
+        s.truncate(at);
     }
     s
 }
 
-/// Where `word` starts a word of `s` past its first character (after a space or a bracket).
+/// Where `word` starts a bracketed guest credit ("(feat. X)", "[ft. X]"): returns
+/// `(open_bracket_idx, word_idx, closing_bracket)`.
+fn find_bracketed_word(s: &str, word: &str) -> Option<(usize, usize, char)> {
+    s.match_indices(word).find_map(|(i, _)| {
+        let before = s[..i].trim_end();
+        let close = match before.chars().last() {
+            Some('(') => ')',
+            Some('[') => ']',
+            _ => return None,
+        };
+        Some((before.len() - 1, i, close))
+    })
+}
+
+/// Where `word` starts a bare guest credit in `s` past its first character (after a space,
+/// followed by non-whitespace text).
 fn find_word(s: &str, word: &str) -> Option<usize> {
-    s.match_indices(word)
-        .map(|(i, _)| i)
-        .find(|&i| i > 0 && s[..i].ends_with([' ', '(', '[']))
+    s.match_indices(word).map(|(i, _)| i).find(|&i| {
+        i > 0 && s[..i].ends_with([' ', '(', '[']) && !s[i + word.len()..].trim().is_empty()
+    })
 }
 
 /// The base letter of a lower-case Latin letter with an accent.
@@ -306,7 +321,7 @@ impl fmt::Display for Lookup {
 /// The LRCLIB client. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct LrcLib {
-    client: reqwest::Client,
+    client: std::sync::Arc<featherplay_proxy::Fresh>,
     base: String,
 }
 
@@ -426,7 +441,104 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn ft_without_dot_should_strip_guest_without_hitting_real_words() {
+        assert!(same_title("Stay (ft Justin Bieber)", "Stay"));
+        assert!(same_title("Stay [ft Justin Bieber]", "Stay"));
+        assert!(same_title("Stay ft. Justin Bieber", "Stay"));
+        assert!(same_artist("Rihanna", "Rihanna ft. Jay-Z"));
+        assert!(!same_title("Left Alone", "Le"));
+        assert!(!same_title("Ft Worth", "Worth"));
+        // Bare, without its dot, "ft" is a word of the title.
+        assert!(!same_title("Six Ft Under", "Six"));
+        assert!(!same_title(
+            "Six Feet Under (2000 Ft Mix)",
+            "Six Feet Under"
+        ));
+    }
+
+    #[test]
+    fn untimed_synced_lyrics_should_not_count_as_synced_or_beat_real_synced() {
+        let untimed_with_plain = Record {
+            track_name: Some("Song".into()),
+            artist_name: Some("Artist".into()),
+            duration: Some(200.0),
+            synced_lyrics: Some("Just plain text\nwithout timestamps".into()),
+            plain_lyrics: Some("Fallback plain".into()),
+            ..Record::default()
+        };
+        assert!(!untimed_with_plain.synced());
+        assert_eq!(
+            untimed_with_plain.lyrics(),
+            Some(Lyrics::Plain("Fallback plain".into()))
+        );
+
+        let untimed_only = Record {
+            synced_lyrics: Some("Just plain text".into()),
+            ..Record::default()
+        };
+        assert!(!untimed_only.synced());
+        assert!(!untimed_only.has_lyrics());
+        assert_eq!(untimed_only.lyrics(), None);
+
+        let instrumental = Record {
+            instrumental: Some(true),
+            synced_lyrics: Some("[00:01.00]Line".into()),
+            ..Record::default()
+        };
+        assert!(!instrumental.synced());
+        assert_eq!(instrumental.lyrics(), None);
+
+        let real_synced = Record {
+            track_name: Some("Song".into()),
+            artist_name: Some("Artist".into()),
+            duration: Some(201.0),
+            synced_lyrics: Some("[00:01.00]Real line".into()),
+            ..Record::default()
+        };
+        let q = Query {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: None,
+            duration: Some(Duration::from_secs(200)),
+        };
+        let picked = best_match(vec![untimed_with_plain, real_synced], &q).expect("a match");
+        assert!(picked.synced());
+        assert!(matches!(picked.lyrics(), Some(Lyrics::Synced(_))));
+    }
+
     proptest! {
+        /// Every supported guest marker strips the guest credit so the titled song matches its
+        /// bare title, both ways; `ft ` without its dot only in brackets.
+        #[test]
+        fn guest_credits_in_title_should_match_the_bare_title(
+            base in "[A-Za-z][a-z]{1,6}( [A-Za-z][a-z]{1,6}){0,2}",
+            guest in "[A-Za-z][a-z]{1,6}",
+            marker in prop_oneof![
+                Just("feat."),
+                Just("feat "),
+                Just("ft."),
+                Just("ft "),
+                Just("featuring "),
+            ],
+            style in 0u8..3,
+        ) {
+            let with_guest = match style {
+                0 => format!("{base} ({marker}{guest})"),
+                1 => format!("{base} [{marker}{guest}]"),
+                _ => format!("{base} {marker}{guest}"),
+            };
+            // A bare trailing credit after a title already ending in a bare marker word ("aa Ft feat. X")
+            // is inherently ambiguous for any bare-marker stripper.
+            let base_has_marker_word = base
+                .split_whitespace()
+                .skip(1)
+                .any(|w| matches!(w.to_ascii_lowercase().as_str(), "ft" | "feat" | "featuring"));
+            prop_assume!(style < 2 || (marker != "ft " && !base_has_marker_word));
+            prop_assert!(same_title(&with_guest, &base), "{with_guest:?} vs {base:?}");
+            prop_assert!(same_title(&base, &with_guest), "{base:?} vs {with_guest:?}");
+        }
+
         /// `first_line` and `has_lyrics` read the text as `lyrics` would, without parsing it.
         #[test]
         fn the_quick_reads_agree_with_lyrics(
@@ -445,6 +557,7 @@ mod tests {
             };
             let lyrics = r.lyrics();
             prop_assert_eq!(r.has_lyrics(), lyrics.is_some());
+            prop_assert_eq!(r.synced(), matches!(lyrics, Some(Lyrics::Synced(_))));
             let first = lyrics.and_then(|l| match l {
                 Lyrics::Synced(lines) => lines.into_iter().map(|l| l.text).find(|t| !t.is_empty()),
                 Lyrics::Plain(text) => {

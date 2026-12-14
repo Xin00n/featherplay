@@ -42,19 +42,22 @@ fn cards_shown(ctx: &Ctx, first: usize, count: usize) {
     let wanted = CARDS.with_borrow_mut(|cards| {
         let c = cards.as_mut()?;
         let end = (first + count).min(c.urls.len());
-        let mut urls = vec![None; c.urls.len()];
+        if first >= end {
+            return None;
+        }
+        let mut items = Vec::new();
         for i in first..end {
-            if !std::mem::replace(&mut c.asked[i], true) {
-                urls[i] = c.urls[i].clone();
+            if !std::mem::replace(&mut c.asked[i], true)
+                && let Some(url) = &c.urls[i]
+            {
+                items.push((i, url.clone()));
             }
         }
-        urls.iter()
-            .any(Option::is_some)
-            .then(|| (c.model.clone(), urls))
+        (!items.is_empty()).then(|| (c.model.clone(), items))
     });
-    if let Some((model, urls)) = wanted {
+    if let Some((model, items)) = wanted {
         ctx.covers
-            .cards(PageKind::Discography, &model, urls, CARD_COVER);
+            .cards_indices(PageKind::Discography, &model, items, CARD_COVER);
     }
 }
 
@@ -150,7 +153,7 @@ pub fn open(ctx: &Rc<Ctx>, d: &Discography) {
         let wanted = data.get_artist_id();
         ctx.covers.single(
             PageKind::Discography,
-            "artist photo",
+            "discography artist photo",
             url,
             BACK_PHOTO,
             move |img| {

@@ -18,11 +18,11 @@ use crate::support::{self, idle, resize, scene_at, step};
 const W: u32 = 1600;
 const H: u32 = 1000;
 
-/// The slice of the ground a frame shows: the stage's left edge, clear of the header row, the
-/// cover's block and the bar.
+/// The slice of the ground a frame shows: the stage's left part, clear of the header row, the
+/// cover's block and the bar, and of the sidebar's place (it fades out as the page opens).
 fn ground(scene: &Scene) -> RgbaImage {
-    let shown = support::frame(scene);
-    image::imageops::crop_imm(&shown, 0, 120, 48, 640).to_image()
+    let shown = support::shown(scene);
+    image::imageops::crop_imm(&shown, 244, 120, 32, 640).to_image()
 }
 
 /// How far two slices are apart: the mean and the largest difference of a channel, levels.
@@ -88,8 +88,7 @@ fn motions(scene: &Scene) -> Vec<(&'static str, Vec<(RgbaImage, bool)>)> {
 }
 
 #[test]
-#[ignore]
-#[allow(clippy::print_stdout)]
+#[ignore = "writes debug frame strips when FEATHERPLAY_FRAME_STRIPS is set"]
 fn frame_strips() {
     let Some(dir) = std::env::var_os("FEATHERPLAY_FRAME_STRIPS") else {
         return;
@@ -154,7 +153,7 @@ fn now_playing_never_swaps_the_bands_for_its_field() {
 
 /// A grey cover and a blue one, as the fixtures' art: a track whose art is one or the other.
 fn grey_and_blue() {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("field-swap-covers");
+    let dir = support::own_home().join("field-swap-covers");
     std::fs::create_dir_all(&dir).expect("covers dir");
     for (name, [r, g, b]) in [("grey", [0x80, 0x80, 0x84]), ("blue", [0x2A, 0x3E, 0xA8])] {
         let img = image::RgbImage::from_fn(440, 440, |x, y| {
@@ -233,17 +232,17 @@ fn a_new_song_lands_around_its_cover_in_one_frame() {
                 Some(a.map_or(p, |a| if p.y > a.y { p } else { a }))
             })
             .expect("the title");
-        let old = edge(&support::frame(&scene), at);
+        let old = edge(&support::shown(&scene), at);
         scene.play_track(false, blue).expect("blue");
         let mut seen = Vec::new();
         for _ in 0..90 {
             std::thread::sleep(std::time::Duration::from_millis(4));
             step(&scene);
-            seen.push(edge(&support::frame(&scene), at));
+            seen.push(edge(&support::shown(&scene), at));
         }
         support::settle_in_frames(&scene);
         idle(&scene, 150);
-        let new = edge(&support::frame(&scene), at);
+        let new = edge(&support::shown(&scene), at);
         assert!(apart(&old, &new).0 > 4.0, "the covers look alike");
         // With `$FEATHERPLAY_FRAME_STRIPS`, the frames side by side.
         if let Some(dir) = std::env::var_os("FEATHERPLAY_FRAME_STRIPS") {

@@ -205,7 +205,7 @@ fn an_unknown_language_is_refused_and_keeps_the_current_one() {
 // Matching the user's languages to the bundled ones.
 
 mod best_match {
-    use featherplay_core::i18n::{best_match, script};
+    use featherplay_core::i18n::{best_match, variety};
     use proptest::prelude::*;
 
     fn tags(s: &str) -> Vec<String> {
@@ -290,6 +290,34 @@ mod best_match {
         }
     }
 
+    /// The languages featherplay bundles, with English: the system's Portuguese picks from
+    /// these (`language::resolve`).
+    const BUNDLED: &[&str] = &["en", "pt-BR"];
+
+    #[test]
+    fn brazilian_portuguese_follows_pt_br() {
+        assert_eq!(best_match(&tags("pt-BR"), BUNDLED), Some("pt-BR"));
+    }
+
+    #[test]
+    fn plain_portuguese_follows_pt_br() {
+        assert_eq!(best_match(&tags("pt"), BUNDLED), Some("pt-BR"));
+    }
+
+    #[test]
+    fn portugal_stays_in_english() {
+        assert_eq!(best_match(&tags("pt-PT"), BUNDLED), None);
+        // The next language in the list is still looked for.
+        assert_eq!(best_match(&tags("pt-PT en-GB"), BUNDLED), Some("en"));
+    }
+
+    #[test]
+    fn other_portuguese_regions_stay_in_english() {
+        for region in ["pt-AO", "pt-MZ", "pt_CV", "pt-Latn-PT", "pt-150"] {
+            assert_eq!(best_match(&tags(region), BUNDLED), None, "{region}");
+        }
+    }
+
     fn language(tag: &str) -> String {
         tag.split(['-', '_'])
             .next()
@@ -297,9 +325,9 @@ mod best_match {
             .to_ascii_lowercase()
     }
 
-    /// Whether `a` and `b` aren't in two different scripts.
+    /// Whether `a` and `b` aren't in two different scripts or Portuguese standards.
     fn fits(a: &str, b: &str) -> bool {
-        match (script(a), script(b)) {
+        match (variety(a), variety(b)) {
             (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
             _ => true,
         }

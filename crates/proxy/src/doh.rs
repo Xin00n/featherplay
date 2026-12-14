@@ -26,6 +26,7 @@
 //! Connections opened on the old route stay open after the setting changes, so the clients
 //! that keep them for long are made again then (`crate::Fresh`).
 
+use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
@@ -351,11 +352,19 @@ impl Doh {
         self.by_system(host).await
     }
 
+    /// On tokio's blocking pool, the job and its answer boxed as the other crates' blocking
+    /// jobs are (`controller::task::blocking`), so tokio's blocking-task code is compiled once
+    /// for all of them.
     async fn by_system(&self, host: String) -> io::Result<Vec<SocketAddr>> {
         let system = self.system.clone();
-        tokio::task::spawn_blocking(move || system(&host))
+        let job: Box<dyn FnOnce() -> Box<dyn Any + Send> + Send> =
+            Box::new(move || Box::new(system(&host)) as Box<dyn Any + Send>);
+        let answer = tokio::task::spawn_blocking(job)
             .await
-            .map_err(io::Error::other)?
+            .map_err(io::Error::other)?;
+        *answer
+            .downcast::<io::Result<Vec<SocketAddr>>>()
+            .expect("the job's own type")
     }
 }
 
@@ -418,9 +427,14 @@ pub fn set(on: bool) {
     }
 }
 
-/// How many times the setting changed this session.
+/// How many times the route changed this session (DoH or custom proxy).
 pub(crate) fn route() -> u64 {
     ROUTE.load(Ordering::Relaxed)
+}
+
+/// Marks a route change so every `crate::Fresh` client rebuilds on its next use.
+pub(crate) fn bump_route() {
+    ROUTE.fetch_add(1, Ordering::Relaxed);
 }
 
 /// A stream URL was resolved: by yt-dlp (`yt_dlp`), its host is looked up by the system

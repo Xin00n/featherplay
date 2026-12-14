@@ -173,12 +173,16 @@ component IdentityRow inherits Rectangle {
         x: 52px;
         width: parent.width - 52px - root.trail;
         alignment: center;
-        spacing: 1px;
+        // No second line: hidden at no height, and no spacing over it, so the name sits as it
+        // would alone; not an `if` (a component of its own in the exe).
+        spacing: root.item.detail != "" ? 1px : 0px;
         Body {
             text: root.item.name;
             font-weight: 600;
         }
-        if root.item.detail != "": Body {
+        Body {
+            visible: root.item.detail != "";
+            height: self.visible ? self.preferred-height : 0px;
             text: root.item.detail;
             font-size: Theme.t-meta;
             color: Theme.text3;
@@ -221,11 +225,11 @@ export component AccountMenuLayer inherits Rectangle {
     // The panel stays instantiated so it can fold away (`MenuPanel`). It unfolds upward from
     // the row.
     property <bool> open: AccountMenu.open;
-    // Closed by Escape: keyboard actions don't animate.
-    property <bool> snap: false;
+    // Closed by Escape: it folds quicker (`MenuPanel.quick`).
+    property <bool> quick: false;
     changed open => {
         if root.open {
-            root.snap = false;
+            root.quick = false;
             keys.focus();
         }
     }
@@ -252,7 +256,7 @@ export component AccountMenuLayer inherits Rectangle {
     panel := MenuPanel {
         open: root.open;
         up: true;
-        snap: root.snap;
+        quick: root.quick;
         full-h: root.h;
         x: max(8px, min(AccountMenu.anchor-x, root.width - root.w - 8px));
         y: max(8px, AccountMenu.anchor-top - 4px - self.height);
@@ -266,7 +270,7 @@ export component AccountMenuLayer inherits Rectangle {
             enabled: root.open;
             key-pressed(e) => {
                 if e.text == Key.Escape {
-                    root.snap = true;
+                    root.quick = true;
                     root.close();
                     return accept;
                 }
@@ -437,9 +441,10 @@ export component AccountPickerDialog inherits Rectangle {
             // A touch above the middle, as the sign-in block sits.
             y: max(Theme.s5, (root.room-h - self.height) * 0.45);
             border-radius: Theme.r-l;
-            background: Theme.panel;
+            backdrop-blur: Theme.glass-blur;
+            background: Theme.frosted ? Theme.glass-dialog : Theme.panel;
             border-width: 1px;
-            border-color: Theme.card-edge;
+            border-color: Theme.frosted ? Theme.glass-edge : Theme.card-edge;
             transform-scale: root.shown ? 1 : (Theme.moving ? 0.98 : 1);
             animate transform-scale { duration: Theme.t-menu; easing: Curves.ease-out; }
             drop-shadow-blur: 24px;
@@ -447,6 +452,16 @@ export component AccountPickerDialog inherits Rectangle {
             drop-shadow-color: Theme.cover-shadow;
             accessible-role: groupbox;
             accessible-label: @tr("Choose an account");
+            Rectangle {
+                visible: Theme.frosted;
+                x: 1px;
+                y: 1px;
+                width: max(0px, parent.width - 2px);
+                height: max(0px, parent.height - 2px);
+                border-radius: max(0px, parent.border-radius - 1px);
+                border-width: 1px;
+                border-color: Theme.glass-rim;
+            }
             // Clicks on the card don't reach the scrim.
             TouchArea { }
             lay := VerticalLayout {

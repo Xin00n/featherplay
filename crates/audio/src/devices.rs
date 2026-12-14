@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use rodio::cpal::{self, BufferSize, Device, FromSample, SampleFormat, SizedSample, StreamConfig};
+use rodio::cpal::{self, BufferSize, Device, SampleFormat, SizedSample, StreamConfig};
 use rodio::stream::supported_output_configs;
 
 use crate::dsp::Bus;
@@ -48,7 +48,7 @@ pub(crate) struct Output {
 enum Stream {
     Device(cpal::Stream),
     /// Tests: a thread that consumes the mix in real time, with no device.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Null(null::Null),
 }
 
@@ -74,7 +74,7 @@ impl Output {
             match &self.stream {
                 Stream::Device(s) => if on { s.play() } else { s.pause() }
                     .map_err(|e| format!("audio device: {e}"))?,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 Stream::Null(n) => n.set_playing(on),
             }
             self.playing = on;
@@ -191,14 +191,14 @@ where
     let bus = Bus::new(controls.clone(), channels.get(), rate.get());
     let g = controls.glitches.clone();
     let buffer = config.buffer_size;
-    let stream = match format {
-        SampleFormat::F32 => stream::<f32, E>(device, config, source, bus, on_error, clock, g),
-        SampleFormat::I16 => stream::<i16, E>(device, config, source, bus, on_error, clock, g),
-        SampleFormat::I32 => stream::<i32, E>(device, config, source, bus, on_error, clock, g),
-        SampleFormat::U16 => stream::<u16, E>(device, config, source, bus, on_error, clock, g),
-        f => return Err(format!("audio device: unsupported sample format {f}")),
+    if !matches!(
+        format,
+        SampleFormat::F32 | SampleFormat::I16 | SampleFormat::I32 | SampleFormat::U16
+    ) {
+        return Err(format!("audio device: unsupported sample format {format}"));
     }
-    .map_err(|e| format!("audio device: {e}"))?;
+    let stream = stream(device, config, format, source, bus, on_error, clock, g)
+        .map_err(|e| format!("audio device: {e}"))?;
     // A stream in another format than a track's resamples it, so the log says which.
     log::info!(
         "audio: output {} opened: {format}, {} Hz, {channels} channels, buffer {buffer:?}",
@@ -225,9 +225,15 @@ fn buffer_duration(config: &StreamConfig) -> Duration {
     Duration::from_secs_f64(f64::from(frames) / f64::from(config.sample_rate.max(1)))
 }
 
-fn stream<T, E>(
+/// The device's stream in `format` (one of the four `build` accepts). Built through cpal's
+/// untyped entry point with the format matched in the callback, so cpal's stream and its
+/// thread are compiled once rather than once for each sample type; a callback matches it
+/// again, once per buffer.
+#[allow(clippy::too_many_arguments)]
+fn stream<E>(
     device: &Device,
     config: StreamConfig,
+    format: SampleFormat,
     mut source: MixerSource,
     mut bus: Bus,
     on_error: E,
@@ -235,23 +241,35 @@ fn stream<T, E>(
     glitches: Arc<Glitches>,
 ) -> Result<cpal::Stream, cpal::Error>
 where
-    T: SizedSample + FromSample<rodio::Sample>,
     E: FnMut(cpal::Error) + Send + 'static,
 {
     let mut task: Option<Option<featherplay_platform::thread::ProAudio>> = None;
-    device.build_output_stream::<T, _, _>(
+    device.build_output_stream_raw(
         config,
-        move |data: &mut [T], _| {
+        format,
+        move |data: &mut cpal::Data, _| {
             // On the first callback: this is cpal's thread for the stream's whole life.
             if task.is_none() {
                 task = Some(featherplay_platform::thread::pro_audio());
             }
             clock.tick(&glitches, data.len());
-            bus.fill(|block| source.fill(block), data);
+            let mix = |block: &mut [f32]| source.fill(block);
+            match format {
+                SampleFormat::F32 => bus.fill(mix, samples::<f32>(data)),
+                SampleFormat::I16 => bus.fill(mix, samples::<i16>(data)),
+                SampleFormat::I32 => bus.fill(mix, samples::<i32>(data)),
+                _ => bus.fill(mix, samples::<u16>(data)),
+            }
         },
         on_error,
         None,
     )
+}
+
+/// A callback's buffer as samples of `T`, its format (as cpal's typed callback has it).
+fn samples<T: SizedSample>(data: &mut cpal::Data) -> &mut [T] {
+    data.as_slice_mut()
+        .expect("host supplied incorrect sample type")
 }
 
 /// The power of two nearest `n`, as rodio rounds its default buffer size.
@@ -273,7 +291,7 @@ pub(crate) fn is_device_lost(e: &cpal::Error) -> bool {
 
 /// A null output for tests: 44.1 kHz stereo through the master bus, consumed in real time
 /// in ~10 ms steps while playing.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn open_null(controls: &Arc<Controls>) -> Output {
     let (mixer, source) = mixer(NonZero::new(2).unwrap(), NonZero::new(44_100).unwrap());
     // The buffer `open_device` asks for at 44.1 kHz (2048 frames, 46 ms).
@@ -296,7 +314,7 @@ pub(crate) fn open_null(controls: &Arc<Controls>) -> Output {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod null {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};

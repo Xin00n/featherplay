@@ -12,6 +12,7 @@
 // under the same licence (GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR
 // LicenseRef-Slint-Software-3.0, Copyright © SixtyFPS GmbH).
 import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 
 // The fluent palette's values the bars use; `Palette.background` is #1C1C1C exactly when
 // the fluent style is dark.
@@ -33,6 +34,11 @@ component ScrollViewButton inherits TouchArea {
     in property <string> arrow;
     in property <bool> horizontal;
 
+    // The fluent style's 150 ms, as the app's own motion: no growing with reduced motion,
+    // and nothing eased in a snapshot.
+    property <duration> fade: Theme.fading ? 150ms : 0ms;
+    property <duration> grow: Theme.moving ? 150ms : 0ms;
+
     width: root.horizontal ? 6px : 8px;
     height: root.horizontal ? 8px : 6px;
 
@@ -48,8 +54,8 @@ component ScrollViewButton inherits TouchArea {
         commands: root.arrow;
         fill: Palette.border.transparentize(0.4558);
 
-        animate fill, opacity { duration: 150ms; }
-        animate width, height { duration: 150ms; easing: ease-out; }
+        animate fill, opacity { duration: root.fade; }
+        animate width, height { duration: root.grow; easing: ease-out; }
     }
 
     states [
@@ -78,6 +84,8 @@ component ScrollBar inherits Rectangle {
     property <length> size: 2px;
     property <length> track-size: root.horizontal ? root.width - 2 * root.offset : root.height - 2 * offset;
     property <length> step-size: 10px;
+    // As `ScrollViewButton`'s.
+    property <duration> grow: Theme.moving ? 150ms : 0ms;
 
     border-width: 1px;
     border-radius: 7px;
@@ -93,7 +101,7 @@ component ScrollBar inherits Rectangle {
         }
     ]
 
-    animate size { duration: 150ms; easing: ease-out; }
+    animate size { duration: root.grow; easing: ease-out; }
 
     thumb := Rectangle {
         width: !root.horizontal ? root.size : root.maximum <= 0phx ? 0phx : max(min(16px, root.width), root.track-size * root.page-size / (root.maximum + root.page-size));
@@ -103,7 +111,7 @@ component ScrollBar inherits Rectangle {
         border-radius: (root.horizontal ? self.height : self.width) / 2;
         background: Palette.border;
 
-        animate width, height { duration: 150ms; easing: ease-out; }
+        animate width, height { duration: root.grow; easing: ease-out; }
     }
 
     touch-area := TouchArea {

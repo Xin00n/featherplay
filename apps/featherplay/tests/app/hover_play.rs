@@ -1,7 +1,8 @@
 //! Play on hover, on the offscreen platform (no window is shown): hovering a song row's cover,
 //! or an album row's number, shows play, and clicking it plays the row as a double-click
 //! does; on the current track it pauses and resumes instead. `TrackListRow` on the album
-//! page, `SongListRow` on a playlist, `SongRow` as Up next's current track.
+//! page, `SongListRow` on a playlist, `SongRow` as Up next's current track. On the album
+//! page, the playing row's mark hides while its number is hovered, and stays made.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,7 +15,7 @@ use featherplay::ui::{
 use slint::platform::PointerEventButton;
 use slint::{ComponentHandle, LogicalPosition, ModelRc, VecModel};
 
-use crate::support::{click_with, point};
+use crate::support::{click_with, label, point};
 
 /// Three rows; `b` is the current track.
 fn rows() -> ModelRc<TrackRow> {
@@ -186,4 +187,53 @@ fn hover_play_plays_the_row() {
         1,
         "Up next: pause didn't toggle the player"
     );
+}
+
+/// The album page's playing row's marks, made or not shown: a `PlayingMark` there says
+/// whether the player plays.
+fn album_marks(w: &slint::Window, y: f32) -> Vec<label::ItemRc> {
+    use i_slint_core::items::AccessibleRole;
+    label::any_where(w, |item, l| {
+        let r = label::rect(item);
+        (l == "Playing" || l == "Paused")
+            && item.accessible_role() == AccessibleRole::Image
+            && r.min_x() < 340.0
+            && (r.min_y()..r.max_y()).contains(&y)
+    })
+}
+
+/// Hovering the playing album row's number swaps its mark for pause at once, and the mark
+/// is hidden, not made again: the one there before is there after.
+#[test]
+fn the_playing_rows_mark_outlives_a_hover_on_its_number() {
+    let _pump = offscreen::install().expect("platform");
+    let ui = AppWindow::new().expect("window");
+    ui.window().set_size(slint::LogicalSize::new(1280.0, 800.0));
+    ui.global::<Theme>().set_still(true);
+    ui.show().expect("show");
+    let w = ui.window();
+    let player = ui.global::<Player>();
+    player.set_has_track(true);
+    player.set_playing(true);
+    let album = ui.global::<AlbumData>();
+    album.set_title("Album".into());
+    album.set_tracks(rows());
+    ui.global::<Nav>().set_page(PageKind::Album);
+    let y = row_centre(w, &ui.global::<SongMenu>(), 700.0, "b");
+    point(w, LogicalPosition::new(700.0, y));
+    slint::platform::update_timers_and_animations();
+    let before = album_marks(w, y);
+    assert_eq!(before.len(), 1, "no playing mark on the playing row");
+    assert!(before[0].is_visible(), "the mark doesn't show");
+
+    point(w, LogicalPosition::new(272.0 + 36.0, y));
+    slint::platform::update_timers_and_animations();
+    let hovered = album_marks(w, y);
+    assert_eq!(hovered, before, "hovering the number made the mark again");
+    assert!(!hovered[0].is_visible(), "the mark shows under pause");
+
+    point(w, LogicalPosition::new(700.0, y));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(album_marks(w, y), before, "leaving made the mark again");
+    assert!(before[0].is_visible(), "the mark didn't come back");
 }

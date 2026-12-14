@@ -208,6 +208,7 @@ pub fn create(ctx: &Rc<Ctx>) -> Result<DesktopLyrics, String> {
     }
     wire(&strip);
     STRIP.with_borrow_mut(|m| *m = Some(strip));
+    crate::follow::showing(ctx);
     theme_changed(ctx);
     inks_changed(&main);
     // Lyrics are on screen now: they're looked up and timed for the strip.
@@ -541,6 +542,7 @@ pub fn refresh(ctx: &Ctx) {
         state: lyrics.get_state(),
         lines: &lines,
         current: lyrics.get_current(),
+        in_break: crate::lyrics::strip_in_break(&lyrics),
         failed: &message,
     });
     let at = if shown.quiet {
@@ -594,6 +596,9 @@ pub struct Now<'a> {
     pub lines: &'a [Line],
     /// The line playing, -1 before the first.
     pub current: i32,
+    /// Inside an instrumental break or its lead-in (`lyrics::strip_in_break`): shows ♪ with the
+    /// next non-empty line under it instead of freezing on the last sung line.
+    pub in_break: bool,
     /// What the lyrics views say for a failed lookup.
     pub failed: &'a str,
 }
@@ -628,15 +633,13 @@ pub fn shown(now: &Now) -> Shown {
     }
     match now.state {
         LyricsState::Synced => {
-            let at = usize::try_from(now.current).ok();
-            let next = now
-                .lines
-                .iter()
-                .skip(at.map_or(0, |i| i + 1))
-                .map(|l| l.text.trim())
-                .find(|t| !t.is_empty())
-                .unwrap_or_default()
+            let next = crate::lyrics::next_non_empty(now.lines, now.current)
+                .0
                 .to_string();
+            if now.in_break {
+                return note("♪", next);
+            }
+            let at = usize::try_from(now.current).ok();
             match at.and_then(|i| now.lines.get(i)).map(|l| l.text.trim()) {
                 Some(line) if !line.is_empty() => Shown {
                     line: line.into(),
@@ -684,6 +687,7 @@ mod tests {
             state,
             lines,
             current,
+            in_break: false,
             failed: "Lyrics are unavailable right now",
         }
     }
@@ -713,6 +717,35 @@ mod tests {
         }
         assert_eq!(shown(&now(LyricsState::Synced, &l, 1)).under, "Two");
         assert_eq!(shown(&now(LyricsState::Synced, &l, -1)).under, "One");
+    }
+
+    #[test]
+    fn instrumental_break_shows_note_with_next_line_instead_of_last_sung() {
+        let l = lines(&["One", "Two"]);
+        let mid = shown(&Now {
+            in_break: true,
+            ..now(LyricsState::Synced, &l, 0)
+        });
+        assert_eq!(
+            mid,
+            Shown {
+                line: "♪".into(),
+                under: "Two".into(),
+                quiet: true
+            }
+        );
+        let outro = shown(&Now {
+            in_break: true,
+            ..now(LyricsState::Synced, &l, 1)
+        });
+        assert_eq!(
+            outro,
+            Shown {
+                line: "♪".into(),
+                under: String::new(),
+                quiet: true
+            }
+        );
     }
 
     #[test]

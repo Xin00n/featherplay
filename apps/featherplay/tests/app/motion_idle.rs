@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::support::{FRAME_60, run_for};
+use crate::support::FRAME_60;
 use featherplay::offscreen;
 use featherplay::ui::{
     AlbumData, AppWindow, Frame, Nav, PageKind, Player, SongMenu, Theme, Toast, TrackRow,
@@ -13,10 +13,18 @@ use featherplay::ui::{
 use slint::platform::WindowEvent;
 use slint::{ComponentHandle, LogicalPosition};
 
+/// Moves the frozen clock on by `ms`, presenting a partial frame every 16 ms.
+fn run_for(w: &slint::Window, ms: u64) {
+    for _ in 0..ms.div_ceil(16) {
+        offscreen::advance(FRAME_60);
+        offscreen::present(w).expect("present");
+    }
+}
+
 /// After a last frame: is any animation still running, or any timer armed?
 fn busy(w: &slint::Window) -> (bool, Option<Duration>) {
     slint::platform::update_timers_and_animations();
-    w.take_snapshot().expect("snapshot");
+    offscreen::present(w).expect("present");
     (
         w.has_active_animations(),
         slint::platform::duration_until_next_timer_update(),
@@ -46,7 +54,7 @@ fn content(shot: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) -> Vec<slint::Rgb
 /// One test: the platform can be installed once per process.
 #[test]
 fn motion_settles_and_leaves_nothing_running() {
-    let _pump = offscreen::install().expect("platform");
+    let _pump = offscreen::install_presenting().expect("platform");
     let ui = AppWindow::new().expect("window");
     ui.window().set_size(slint::LogicalSize::new(1280.0, 800.0));
     let theme = ui.global::<Theme>();
@@ -61,41 +69,47 @@ fn motion_settles_and_leaves_nothing_running() {
     album.set_title("Album title".into());
     let nav = ui.global::<Nav>();
     nav.set_page(PageKind::Album);
-    // 400 ms of frames.
-    let frames: Vec<_> = (0..25)
-        .map(|_| {
-            offscreen::advance(FRAME_60);
-            w.take_snapshot().expect("snapshot")
-        })
-        .collect();
-    let last = frames.last().expect("frames").as_slice().to_vec();
-    let differing = frames
-        .iter()
-        .filter(|f| f.as_slice() != last.as_slice())
-        .count();
+    // 400 ms of frames, reading back only frames that damaged pixels.
+    let mut last_shown: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> = None;
+    let mut changes = 0usize;
+    for _ in 0..25 {
+        offscreen::advance(FRAME_60);
+        let p = offscreen::present(w).expect("present");
+        if p.damaged > 0 || last_shown.is_none() {
+            let cur = offscreen::shown(w).expect("shown");
+            if last_shown
+                .as_ref()
+                .is_some_and(|prev| prev.as_slice() != cur.as_slice())
+            {
+                changes += 1;
+            }
+            last_shown = Some(cur);
+        }
+    }
     assert!(
-        differing >= 2,
-        "the page appeared without its enter fade ({differing} frames moved)"
+        changes >= 2,
+        "the page appeared without its enter fade ({changes} frames moved)"
     );
     assert_idle(w, "a page enter");
 
-    // A keyboard navigation (Frame.instant) shows the page at once. Not to Settings: it makes
-    // its sections below the fold a tick after its first frame, and its scroll indicator
-    // shortens then (`settings.slint`, `made`).
-    ui.global::<Frame>().set_instant(true);
+    // A keyboard navigation (Frame.nav-by-key) rises as a click's does, then stops. Not to
+    // Settings: it makes its sections below the fold a tick after its first frame, and its
+    // scroll indicator shortens then (`settings.slint`, `made`).
+    ui.global::<Frame>().set_nav_by_key(true);
     nav.set_page(PageKind::About);
     slint::platform::update_timers_and_animations();
-    let first = w.take_snapshot().expect("snapshot");
+    offscreen::present(w).expect("present");
+    let first = offscreen::shown(w).expect("shown");
     run_for(w, 400);
-    let settled = w.take_snapshot().expect("snapshot");
+    let settled = offscreen::shown(w).expect("shown");
     // The content area only: the sidebar's own item fades to selected.
     assert!(
-        content(&first) == content(&settled),
-        "a keyboard navigation faded in"
+        content(&first) != content(&settled),
+        "a keyboard navigation didn't rise"
     );
     assert!(
-        !ui.global::<Frame>().get_instant(),
-        "Frame.instant stayed set"
+        !ui.global::<Frame>().get_nav_by_key(),
+        "Frame.nav-by-key stayed set"
     );
     assert_idle(w, "a keyboard navigation");
 

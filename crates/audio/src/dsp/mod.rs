@@ -170,6 +170,8 @@ pub(crate) struct Bus {
     /// Frames of the crossfade still to go.
     fading: usize,
     seen: u32,
+    /// The output's sample rate, for the visualizer's tap (`scope`).
+    rate: u32,
     scratch: Vec<f32>,
     old_scratch: Vec<f32>,
 }
@@ -191,6 +193,7 @@ impl Bus {
             old: Chain::new(channels, rate),
             fading: 0,
             seen,
+            rate,
             scratch: vec![0.0; STEP_FRAMES * channels],
             old_scratch: vec![0.0; STEP_FRAMES * channels],
         }
@@ -215,6 +218,7 @@ impl Bus {
                 }
             }
             self.step(chunk.len(), gain);
+            crate::scope::feed(&self.scratch[..chunk.len()], self.channels, gain, self.rate);
             for (d, &s) in chunk.iter_mut().zip(self.scratch.iter()) {
                 *d = T::from_sample_(s);
             }

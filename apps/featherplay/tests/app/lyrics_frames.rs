@@ -94,7 +94,7 @@ fn cpu_of(runs: &[Vec<Frame1>], skip_first: bool) -> Vec<f64> {
     runs.iter()
         .flat_map(|r| r.iter().skip(usize::from(skip_first)))
         .filter(|f| f.damaged > 0)
-        .map(|f| f.cpu)
+        .map(Frame1::cpu)
         .collect()
 }
 
@@ -132,6 +132,7 @@ const FIRST_MS: f64 = 16.0;
 /// cost ~45 ms each, and a side-tab glide frame that the bar's tick merged into the stage
 /// ~19 ms.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a release-build ceiling")]
 fn lyrics_motion_fits_its_4k_frame_budget() {
     let scene = scene();
     side_tab(&scene);
@@ -142,7 +143,7 @@ fn lyrics_motion_fits_its_4k_frame_budget() {
         let first = toggle_runs
             .iter()
             .filter_map(|r| r.first())
-            .map(|f| f.cpu)
+            .map(Frame1::cpu)
             .fold(0.0, f64::max);
         let (gm, gw) = (quantile(&glide, 0.5), quantile(&glide, 1.0));
         let (tm, tw) = (quantile(&toggled, 0.5), quantile(&toggled, 1.0));
@@ -204,9 +205,9 @@ fn up_next_slides_fit_their_4k_frame_budget() {
             frame.set_side_open(open);
             for f in run(&scene, 200) {
                 if f.damaged as f64 >= 0.9 * window {
-                    whole = whole.max(f.cpu);
+                    whole = whole.max(f.cpu());
                 } else if f.damaged > 0 {
-                    moving.push(f.cpu);
+                    moving.push(f.cpu());
                     widest = widest.max(f.damaged as f64 / window);
                 }
             }

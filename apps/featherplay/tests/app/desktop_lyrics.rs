@@ -389,11 +389,11 @@ fn the_strips_slide_animates_the_strip_and_not_the_main_window() {
     lyrics_data.invoke_seek_line(lyrics_data.get_current() + 1);
     scene.run_queued();
     assert_eq!(both(16), (true, false), "the slide: strip, main window");
-    // What the winit backend can't go by: Slint's own flag is shared by every window (if this
-    // fails, Slint tells windows apart now, and the patch may go).
+    // With `visible: root.step < 1` (not `if`), `root.step` is only read inside the strip's
+    // tracked paint pass, so it doesn't trip Slint's shared animation flag for the main window.
     assert!(
-        main.has_active_animations(),
-        "Slint's flag tells the windows apart"
+        !main.has_active_animations(),
+        "the strip's slide marked the main window animated"
     );
     assert_eq!(both(80), (true, false), "mid-slide: strip, main window");
     assert_eq!(both(400), (false, false), "after the slide");
@@ -455,4 +455,69 @@ fn a_line_moves_in_as_the_strip_appears_and_when_it_comes_mid_change() {
     frames(w, 160);
     assert!(!w.has_active_animations(), "the change went on too long");
     agrees(&scene, "after quick changes");
+}
+
+/// Pressing Play inside a break of the lyrics holds its fade-out back for a few seconds, the
+/// views keeping their lines: the strip keeps its line too, and shows the break's ♪ once the
+/// views fade. The song's last sung line before its 20 s solo has no gap line after it.
+#[test]
+fn resumed_in_a_break_the_strip_keeps_its_line_until_the_views_fade() {
+    let mut synced = String::from("[02:30.00] The last line before the solo\n");
+    for i in 0..6u32 {
+        let secs = 175 + i * 4;
+        synced.push_str(&format!(
+            "[{:02}:{:02}.00] Back from the solo {}\n",
+            secs / 60,
+            secs % 60,
+            i + 1
+        ));
+    }
+    let record = serde_json::json!({
+        "id": 97, "name": "Solo", "trackName": "Solo", "artistName": "Fixture",
+        "albumName": "Fixture", "duration": 367.0, "instrumental": false,
+        "plainLyrics": "", "syncedLyrics": synced,
+    });
+    let file = crate::support::own_home().join("lyrics-solo.json");
+    std::fs::write(&file, record.to_string()).expect("lyrics file");
+    // SAFETY: set before the scene starts any other thread.
+    unsafe { std::env::set_var("FEATHERPLAY_FIXTURE_LYRICS", file) };
+
+    let scene = Scene::new(1280, 800, false, true).expect("scene");
+    scene.sound(false).expect("paused at 2:41");
+    scene.open("home").expect("home");
+    scene.ui.global::<Frame>().set_hidden(true);
+    scene.settle();
+    if !here(&scene) {
+        return;
+    }
+    turn(&scene, SettingKey::DesktopLyrics, true);
+    // Locked and unlocked again: the first opening's hint is spent.
+    let shown = strip();
+    let data = shown.global::<StripData>();
+    data.invoke_lock();
+    data.invoke_lock();
+    scene.settle();
+    let line = "The last line before the solo";
+    assert_eq!(
+        data.get_line(),
+        line,
+        "paused, the strip shows the last line sung"
+    );
+
+    featherplay::offscreen::freeze_clock();
+    scene.sound(true).expect("playing");
+    scene.settle();
+    let lyrics_data = scene.ui.global::<LyricsData>();
+    assert!(!lyrics_data.get_instrumental(), "the views faded at once");
+    assert_eq!(data.get_line(), line, "the strip dropped its line at once");
+    for _ in 0..220 {
+        featherplay::offscreen::advance(std::time::Duration::from_millis(16));
+        scene.settle_once();
+    }
+    assert!(lyrics_data.get_instrumental(), "the views never faded");
+    assert_eq!(
+        data.get_line(),
+        "♪",
+        "the strip kept its line through the break"
+    );
 }

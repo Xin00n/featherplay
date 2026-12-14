@@ -42,12 +42,11 @@ pub struct Query {
 /// One file in a search's answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Hit {
+pub(crate) struct Hit {
     /// The server's id for the file: 16 hex digits.
     pub id: String,
     pub title: String,
     pub artist: String,
-    pub album: String,
     /// `lrc`, `elrc` or `ttml`.
     pub format: String,
     /// How well it fits the request, plus the admin's rating of it.
@@ -93,7 +92,7 @@ impl fmt::Display for Lookup {
 }
 
 /// The matches in a search's answer, in the server's order.
-pub fn parse_search(json: &str) -> Result<Vec<Hit>, Error> {
+pub(crate) fn parse_search(json: &str) -> Result<Vec<Hit>, Error> {
     serde_json::from_str::<SearchReply>(json)
         .map(|r| r.results)
         .map_err(|e| Error::Parse(e.to_string()))
@@ -143,17 +142,15 @@ fn title_key(title: &str) -> String {
         .collect()
 }
 
-/// Whether a file's artist names one of the track's: they share a word. A track with no artist
-/// known matches any file.
-fn same_artist(file_artist: &str, artists: &[String]) -> bool {
-    if artists.iter().all(|a| name_words(a).is_empty()) {
-        return true;
-    }
-    let file = name_words(file_artist);
-    artists
-        .iter()
-        .flat_map(|a| name_words(a))
-        .any(|w| file.contains(&w))
+/// The words of all the track's artists' names (`name_words`), for `same_artist`.
+fn artist_words(artists: &[String]) -> Vec<String> {
+    artists.iter().flat_map(|a| name_words(a)).collect()
+}
+
+/// Whether a file's artist names one of the track's (`track`: their `artist_words`): they
+/// share a word. A track with no artist known matches any file.
+fn same_artist(file_artist: &str, track: &[String]) -> bool {
+    track.is_empty() || name_words(file_artist).iter().any(|w| track.contains(w))
 }
 
 /// The file to fetch: among those in a format read here with one of the track's own titles
@@ -161,17 +158,19 @@ fn same_artist(file_artist: &str, artists: &[String]) -> bool {
 /// the server matches a title's words anywhere in a file's title, artist and tags) by one of
 /// the track's artists (`same_artist`), the best score the server gave, and of those, timed by
 /// the word (`elrc`, `ttml`) before `lrc`; the server's order after that.
-pub fn best_hit(hits: Vec<Hit>, song: &str, artists: &[String]) -> Option<Hit> {
+pub(crate) fn best_hit(hits: Vec<Hit>, song: &str, artists: &[String]) -> Option<Hit> {
     let titles: Vec<String> = title::lookup_titles(song)
         .iter()
         .map(|t| title_key(t))
         .filter(|t| !t.is_empty())
         .collect();
+    // The track's side of `same_artist`, once for all the files.
+    let artists = artist_words(artists);
     let usable: Vec<Hit> = hits
         .into_iter()
         .filter(|h| id_ok(&h.id) && matches!(h.format.as_str(), "lrc" | "elrc" | "ttml"))
         .filter(|h| titles.contains(&title_key(&title::without_guests(&h.title))))
-        .filter(|h| same_artist(&h.artist, artists))
+        .filter(|h| same_artist(&h.artist, &artists))
         .collect();
     let top = usable.iter().map(|h| h.score).max()?;
     usable
@@ -182,7 +181,7 @@ pub fn best_hit(hits: Vec<Hit>, song: &str, artists: &[String]) -> Option<Hit> {
 
 /// A file's lines, by its format. Lines without word timing (a plain `.lrc`) have no `parts`.
 /// `None` if there's nothing timed to show.
-pub fn parse_lyrics(format: &str, body: &str) -> Option<Vec<WordLine>> {
+pub(crate) fn parse_lyrics(format: &str, body: &str) -> Option<Vec<WordLine>> {
     let lines = match format {
         "ttml" => words::parse_ttml_lines(body),
         // Plain LRC is enhanced LRC with no word stamps.
@@ -195,7 +194,7 @@ pub fn parse_lyrics(format: &str, body: &str) -> Option<Vec<WordLine>> {
 /// The Lyrictified client. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct Lyrictified {
-    client: reqwest::Client,
+    client: std::sync::Arc<featherplay_proxy::Fresh>,
     base: String,
 }
 
@@ -350,17 +349,18 @@ mod tests {
         let artists = vec!["The Paper Kites".to_string()];
         let other = vec![by("aa", "Hello Goodbye", "The Beatles", 900)];
         assert_eq!(best_hit(other, "Hello", &artists), None);
-        assert!(!same_artist("The Beatles", &artists));
+        assert!(!same_artist("The Beatles", &artist_words(&artists)));
         let same = vec![by("aa", "hello!", "The Paper Kites", 100)];
         assert_eq!(
             best_hit(same, "Hello", &artists).map(|h| h.id),
             Some("aa".into())
         );
         // No shared name, no match; an unknown artist (or a name with no word in it) matches any.
-        assert!(!same_artist("Someone", &["Else".to_string()]));
-        assert!(same_artist("Anyone", &[]));
-        assert!(same_artist("Anyone", &["?".to_string()]));
-        assert!(same_artist("YOASOBI", &["Yoasobi".to_string()]));
+        let same = |file: &str, track: &str| same_artist(file, &artist_words(&[track.into()]));
+        assert!(!same("Someone", "Else"));
+        assert!(same_artist("Anyone", &artist_words(&[])));
+        assert!(same("Anyone", "?"));
+        assert!(same("YOASOBI", "Yoasobi"));
     }
 
     #[test]

@@ -3,10 +3,9 @@
 import "fonts/manrope/Manrope-Variable.ttf";
 
 import { Theme, Curves, Icons } from "theme.slint";
-import { Nav, PageKind, Frame } from "nav.slint";
+import { Nav, PageKind, Frame, PageTop } from "nav.slint";
 import { Mark, Bands, Icon } from "parts.slint";
 import { Player } from "player.slint";
-import { Probe, ProbeRegion } from "probe.slint";
 import { Sidebar } from "sidebar.slint";
 import { TopBar, TopBarData, CaptionButtons } from "top_bar.slint";
 import { BottomBar, SpeedLayer, VolumeLayer, VolumeRow } from "bottom_bar.slint";
@@ -16,12 +15,13 @@ import { HomePage, ShortcutMoreLayer, HomeData } from "pages/home.slint";
 import { LibraryPage } from "pages/library.slint";
 import { ExplorePage, MoodPage } from "pages/explore.slint";
 import { HistoryPage } from "pages/history.slint";
+import { StatsPage } from "pages/stats.slint";
 import { AlbumPage } from "pages/album.slint";
 import { PlaylistPage, PlaylistData, ReorderKey } from "pages/playlist.slint";
 import { ArtistPage } from "pages/artist.slint";
 import { DiscographyPage } from "pages/discography.slint";
 import { SearchPage } from "pages/search.slint";
-import { NowPlayingPage, SideTabs, LyricsWatch } from "pages/now_playing.slint";
+import { NowPlayingPage, NowPlayingData, SideTabs, LyricsWatch } from "pages/now_playing.slint";
 import { LyricsData } from "pages/lyrics.slint";
 import { SettingsPage, SettingsData, SettingsDialog, SettingsDialogLayer, SettingKey } from "pages/settings.slint";
 import { AboutPage } from "pages/about.slint";
@@ -36,16 +36,17 @@ import { AccountMenu, AccountMenuLayer, AccountPickerDialog, AccountPicker } fro
 import { ToastView } from "toast.slint";
 import { CloseDialog, CloseChoice } from "close_dialog.slint";
 import { AgeNote, AgeNoteLayer } from "age_note.slint";
+import { LastfmNote, LastfmNoteLayer } from "lastfm_note.slint";
 import { Shortcuts, ShortcutKind } from "shortcuts.slint";
+import { SideTipLayer } from "bar_tip.slint";
 import { Immersive, LyricsMenu, LyricsMenuLayer, LyricsChoose, LyricsChooseLayer, LyricsResetLayer } from "lyrics_menu.slint";
 import { ChoiceMenu, ChoiceMenuLayer } from "choice_menu.slint";
 
 // What Rust can reach. Shared pieces first, then one line per page: a page's owner adds its
 // own exported structs to its own line only (blank lines keep the merges clean).
-export { Theme, Icons, Appearance } from "theme.slint";
+export { Theme, Icons, Appearance, ThemePalette } from "theme.slint";
 export { TrackRow, CardItem, ItemKind, RowHover, Refused, PageHover, Mark, ShownRows, SongList } from "parts.slint";
 export { Nav, PageKind, Frame } from "nav.slint";
-export { Probe } from "probe.slint";
 export { Player, Repeat, SilenceSpan } from "player.slint";
 export { SidebarData } from "sidebar.slint";
 export { TopBarData, Suggestion, SuggestionKind } from "top_bar.slint";
@@ -53,6 +54,7 @@ export { QueueData } from "queue_panel.slint";
 export { Tooltips } from "bar_tip.slint";
 export { ChoiceMenu } from "choice_menu.slint";
 export { Sleep } from "sleep_timer.slint";
+export { BarScope, BarScopeMode } from "bar_scope.slint";
 export { Shortcuts, ShortcutKind, ShortcutRow } from "shortcuts.slint";
 
 export { HomeData, HomeShelfRow, ShelfShape, MoreState, ShortcutMore } from "pages/home.slint";
@@ -75,6 +77,7 @@ export { Grid, CardLine } from "pages/content.slint";
 export { ExploreData, MoodData, ChartArtistRow, MoodTile, MoodGroup } from "pages/explore.slint";
 
 export { HistoryData } from "pages/history.slint";
+export { StatsData, StatSong, StatBar, StatMoment } from "pages/stats.slint";
 
 export { AlbumData } from "pages/album.slint";
 
@@ -109,13 +112,23 @@ export { CloseChoice } from "close_dialog.slint";
 
 export { AgeNote } from "age_note.slint";
 
+export { LastfmNote } from "lastfm_note.slint";
+
 export component AppWindow inherits Window {
+    // Puts `text` on the clipboard (Copy link in the menus, `src/share.rs`).
+    public function copy-text(text: string) {
+        clip.text = text;
+        clip.select-all();
+        clip.copy();
+        clip.clear-selection();
+    }
     title: "featherplay";
     preferred-width: 1280px;
     preferred-height: 800px;
     min-width: 480px;
     min-height: 600px;
-    background: Theme.ground;
+    // On a system backdrop, none: the frame is the raw material (`Theme.window-ground`).
+    background: Theme.window-ground;
     default-font-family: Theme.body-font;
     default-font-size: Theme.t-body;
     // Immersive mode is the platform's real borderless full-screen state. This two-way link
@@ -141,18 +154,28 @@ export component AppWindow inherits Window {
             Frame.sheet-open = false;
         }
     }
+    // Where the rail is forced (below `wide-min`, or while Up next needs the room), the
+    // sidebar's toggle opens the full sidebar over the page: the rail widens to it under the
+    // row at the window's top, as the toggle unfolds it on a wide window, but the page stays.
+    property <bool> drawer-able: root.drawer || root.forced;
     // Widened past it with the drawer open: the sidebar is back beside the page, and the keys
     // come back to the window.
-    changed drawer => {
-        if !root.drawer && Frame.drawer-open {
+    changed drawer-able => {
+        if !root.drawer-able && Frame.drawer-open {
             Frame.drawer-open = false;
             keys.focus();
         }
     }
-    property <bool> drawer-shown: root.drawer && Frame.drawer-open && !root.full-page;
+    property <bool> drawer-shown: root.drawer-able && Frame.drawer-open && !root.full-page;
+    // The full sidebar is open over the forced rail; `lifted` while it is or slides back:
+    // the drawer's shadow and edge, and the keys.
+    property <bool> over-open: root.drawer-shown && !root.drawer;
+    property <bool> lifted: root.over-open || (root.forced && !root.drawer && root.side-k < 1);
     property <bool> sheet-shown: root.sheet && Frame.sheet-open;
-    // Keyboard actions don't animate: a drawer opened with the keys is there at once, and
-    // Escape closes the drawer or the sheet at once. A click or the bar's button eases them.
+    // The keys ease the drawer and the sheet as a click does; Escape closes them as a click
+    // outside does, at 0.8 of their opening's time. Only another page snaps them shut: Now
+    // playing over the drawer (Ctrl+L), and any page over the sheet. `drawer-by-key`: the
+    // keys opened the drawer, and get the menu button back as it closes.
     property <bool> drawer-by-key;
     property <bool> drawer-snap;
     property <bool> sheet-snap;
@@ -160,7 +183,7 @@ export component AppWindow inherits Window {
     // these ease, and the geometry follows from them, so a resize moves them at once.
     property <float> d-out: root.drawer-shown ? 0 : 1;
     animate d-out {
-        duration: root.drawer-shown ? (root.drawer-by-key ? 0ms : Theme.t-panel) : (root.drawer-snap ? 0ms : Theme.t-panel * 0.8);
+        duration: root.drawer-shown ? Theme.t-panel : (root.drawer-snap ? 0ms : Theme.t-panel * 0.8);
         easing: Curves.ease-drawer;
     }
     property <float> s-out: root.sheet-shown ? 0 : 1;
@@ -177,16 +200,19 @@ export component AppWindow inherits Window {
     function open-drawer(by-key: bool) {
         root.drawer-by-key = by-key;
         root.drawer-snap = false;
+        root.side-sliding = !root.drawer && Theme.moving;
         Frame.drawer-open = true;
         sidebar.take-keys(by-key);
     }
     // The keys go back where they came from: the menu button if it opened the drawer from
-    // the keyboard (and the page picked still has the top bar), else the window.
-    function close-drawer(by-key: bool) {
+    // the keyboard (and the page picked still has the top bar), else the window. `at-once`:
+    // Now playing comes over it, with no sidebar to slide back to.
+    function close-drawer(at-once: bool) {
         if !Frame.drawer-open {
             return;
         }
-        root.drawer-snap = by-key;
+        root.drawer-snap = at-once;
+        root.side-sliding = !root.drawer && !at-once && Theme.moving;
         Frame.drawer-open = false;
         if root.drawer-by-key && !root.no-top && !root.full-page {
             top-bar.focus-menu();
@@ -210,18 +236,112 @@ export component AppWindow inherits Window {
     // (measured 2026-11-01). Not a change handler: those run at the
     // start of the event loop's next turn, after the click's frame is drawn.
     property <bool> full-page: Frame.full-page;
+    // Now playing's share of the frame as it's drawn: 1 on Now playing, 0 on the other pages,
+    // easing as the page changes (at once without motion). One value moves the change both
+    // ways: Now playing fades in, its stage growing from the bar's cover, and fades out
+    // receding to it, over the page rising under it; the sidebar fades out or in, and the
+    // row at the top's Back or the page's row fades in. With Up
+    // next open on both (`twin`), the panel morphs between Now playing's card and the side
+    // panel (`card-k`). It reads `full-page` alone, so nothing drawn from it is marked dirty
+    // but by this change.
+    property <float> np-k: root.full-page ? 1 : 0;
+    animate np-k { duration: Theme.t-panel; easing: Curves.ease-drawer; }
+    // Now playing's opacity as it leaves: over the clock's last 88 %, so it's gone by ~80 ms.
+    property <float> np-o: clamp((root.np-k - 0.12) / 0.88, 0, 1);
+    // Up next is open on both sides of the change, as wide on both: the frame's side panel
+    // and Now playing's card. Between `wide-min` and `panel-wide-min` the two widths differ,
+    // and the panel slides as ever.
+    property <bool> twin: Frame.queue-open && Frame.side-open && !root.sheet && !Immersive.active && root.panel-w == root.np-panel-w;
+    property <length> np-panel-w: self.width >= Theme.wide-min ? Theme.nowplaying-side-w : Theme.panel-w;
+    // How far the frame's panel is Now playing's card: 0 the side panel, 1 the card (as
+    // `pages/now_playing.slint` places it).
+    property <float> card-k: root.twin ? root.np-k : 0;
+    property <length> card-top: Frame.own-bar ? Theme.top-bar-h : Theme.bar-inset;
+    property <length> card-bottom: root.height - Theme.bar-clear - Theme.bar-inset;
+    // The panel's contents are laid out for one end of the morph and only move with it: the
+    // side panel's, or while it becomes the card, the card's (`s2` wider each side). They
+    // change over in the morph's second frame, not its first, where the page is made.
+    property <bool> card-laid: root.twin && (root.full-page ? root.np-k > 0 : root.np-k >= 1);
     // The sidebar shows as the icon rail below `wide-min`, and while the Up next panel is in
     // where making room for it beside the full sidebar would leave the page narrower than
     // `Theme.page-min-w` (from `wide-min` to 1120 px). Beside the rail there's room down to
     // `panel-fit`; narrower, Up next is the sheet, and below `drawer-below` there's no rail.
-    // It folds with the page's one relayout once the panel is in, and unfolds at once
-    // as the panel leaves (`panel-push`). The width is read first and `panel-in` before
-    // `panel-shown`: read first, the panel's state marked the sidebar and the page dirty in
-    // the slide's first frame though nothing folds, and the whole window repainted there
-    // (`tests/app/first_frames.rs`).
-    property <bool> fold: root.width - Theme.sidebar-w - root.panel-w < Theme.page-min-w && root.panel-in && root.panel-shown;
-    property <bool> rail: !root.wide || root.fold;
-    property <length> side-w: root.full-page || root.drawer ? 0px : (root.rail ? Theme.rail-w : Theme.sidebar-w);
+    // The width is checked first (`fold-room`) so wider windows never subscribe to the panel's
+    // slide (`queue.out`). Between `wide-min` and 1120 px, the sidebar folds and unfolds in
+    // lockstep with `queue.out` (`fold-sliding`) so the page narrows and widens monotonically
+    // without snapping or dipping below `Theme.page-min-w`.
+    property <bool> fold-room: root.width - Theme.sidebar-w - root.panel-w < Theme.page-min-w;
+    property <bool> fold: root.fold-room && !root.sheet && !root.full-page && queue.out <= 0;
+    property <bool> fold-sliding: root.fold-room && root.wide && !root.sheet && !root.full-page && !root.chosen-rail && !root.over-open && !root.side-sliding && root.panel-sliding;
+    property <float> fold-k: root.fold-sliding ? 1 - queue.out : 0;
+    property <bool> forced: !root.wide || root.fold;
+    // The page's room beside the sidebar: the rail's where it's forced or the user folded the
+    // sidebar (issue #19), easing with `fold-k` during a forced panel fold.
+    property <bool> rail: root.forced || Frame.sidebar-collapsed;
+    property <length> side-w: root.full-page || root.drawer ? 0px
+        : (root.fold-sliding ? Theme.sidebar-w - (Theme.sidebar-w - Theme.rail-w) * root.fold-k
+        : (root.rail ? Theme.rail-w : Theme.sidebar-w));
+    // The toggle's slide (a click or Ctrl+B): the page is laid out once, at its new width at
+    // the slide's start, and then glides with the sidebar's edge (`glide-x`), so its frames
+    // repaint it but never lay it out again. Folding, the labels are gone by 90 ms and the
+    // edge moves left over 40-280 ms; unfolding, it moves right over 0-240 ms and the labels
+    // come in over 160-300 ms. With Windows' animations off and as the window resizes, it's
+    // at once (`side-sliding` unset).
+    property <bool> side-sliding;
+    // The sidebar folded, as the user sees it.
+    property <bool> chosen-rail: Frame.sidebar-collapsed;
+    // How far the sidebar is toward the rail (0 full, 1 the rail), and its labels' opacity.
+    // Open over the forced rail, the sidebar is full again.
+    property <bool> k-rail: (root.forced && !root.over-open) || root.chosen-rail;
+    // The drawn values follow the eased ones only while a slide runs. An eased property marked
+    // dirty (a resize marks `k-rail`, through `forced`) reads the animation clock once, so the
+    // next frame would mark everything drawn from it again and repaint the sidebar's column.
+    property <float> side-k: root.side-sliding ? root.k-eased : (root.fold-sliding ? root.fold-k : (root.k-rail ? 1 : 0));
+    property <float> side-o: root.side-sliding ? root.o-eased : (root.fold-sliding ? clamp(1 - root.fold-k * 2.5, 0, 1) : (root.k-rail ? 0 : 1));
+    // The sidebar's right edge as it's drawn, easing while it folds or unfolds.
+    property <length> side-edge: root.full-page || root.drawer ? 0px : Theme.sidebar-w - (Theme.sidebar-w - Theme.rail-w) * root.side-k;
+    property <float> k-eased: root.k-rail ? 1 : 0;
+    animate k-eased {
+        duration: root.side-sliding ? Theme.t-panel : 0ms;
+        delay: root.side-sliding && root.k-rail ? 40ms : 0ms;
+        easing: Curves.ease-drawer;
+    }
+    property <float> o-eased: root.k-rail ? 0 : 1;
+    animate o-eased {
+        duration: root.side-sliding ? (root.k-rail ? 90ms : Theme.t-fast) : 0ms;
+        delay: root.side-sliding && !root.k-rail ? 160ms : 0ms;
+        easing: Curves.ease-out;
+    }
+    // How far the page (and the row's part above it) is from its place while a fold slides:
+    // the sidebar's edge less where it ends. Read only while a slide runs (as `side-k`), so a
+    // resize marks nothing on the page through it.
+    property <length> glide-x: root.side-sliding && !root.forced && !root.full-page && !root.drawer ? (Theme.sidebar-w - Theme.rail-w) * ((root.k-rail ? 1 : 0) - root.k-eased) : 0px;
+    changed k-eased => { root.slid(); }
+    changed o-eased => { root.slid(); }
+    function slid() {
+        if root.k-eased == (root.k-rail ? 1 : 0) && root.o-eased == (root.k-rail ? 0 : 1) {
+            root.side-sliding = false;
+        }
+    }
+    // The toggle (the sidebar toggle, the menu button, Ctrl+B): where the rail is forced, the
+    // drawer opens or closes; elsewhere the sidebar folds or unfolds, and the choice is saved.
+    // From the keys it all slides as from a click.
+    function toggle-sidebar(by-key: bool) {
+        if root.forced {
+            if root.drawer-shown {
+                root.close-drawer(false);
+            } else {
+                root.open-drawer(by-key);
+            }
+            return;
+        }
+        let collapse = !root.chosen-rail;
+        // The search field glides from where it is now (`TopBar.hold-field`).
+        top-bar.hold-field();
+        root.side-sliding = Theme.moving;
+        Frame.sidebar-collapsed = collapse;
+        Frame.sidebar-toggled(collapse);
+    }
     // The player bar floats over the bottom of everything (`Theme.bar-inset` in from the
     // edges): the sidebar and the panel run the window's height behind it with their rows
     // ending at its top; the pages end at its top, fading into the ground just above it.
@@ -235,18 +355,24 @@ export component AppWindow inherits Window {
     // The Up next panel: as wide as Now playing's side panel on a wide window, so titles
     // aren't cut short; narrower below `panel-wide-min`.
     property <length> panel-w: self.width >= Theme.panel-wide-min ? Theme.nowplaying-side-w : Theme.panel-w;
-    // The page makes room for the panel, laid out once at its new width rather than eased
-    // (that would lay it out and repaint it on every frame of the slide). Opening, the panel
-    // slides in over the page, which narrows when the slide ends; closing, the page widens at
-    // once under the panel as it slides away. Either way nothing shows empty.
-    property <length> panel-push: root.panel-shown && root.panel-in ? root.panel-w : 0px;
-    // The panel has slid all the way in. Set from its slide's end (not bound to it), so the
-    // page's width depends on it alone and isn't re-evaluated on every frame of the slide.
-    property <bool> panel-in;
+    // How far the side panel is in (0 closed, 1 open), in exact lockstep with `queue.out`.
+    property <float> panel-k: !root.sheet && !root.full-page ? 1 - queue.out : 0;
+    // The page makes room for the panel in lockstep with its slide (`panel-k`), so there is
+    // never an empty gap or a layout snap at either end. When motion is off (`Theme.t-panel == 0`)
+    // `panel-k` steps immediately; in sheet or Now playing full-page mode it takes no room.
+    property <length> panel-push: root.panel-w * root.panel-k;
+    // Page widths at both endpoints of the slide so Home's Band and Shortcuts glide smoothly
+    // between their closed and open layouts without mid-slide column snaps.
+    property <length> page-w-closed: root.width - (root.full-page || root.drawer ? 0px : ((!root.wide || Frame.sidebar-collapsed) ? Theme.rail-w : Theme.sidebar-w));
+    property <length> page-w-open: root.width - (root.full-page || root.drawer ? 0px : ((!root.wide || root.fold-room || Frame.sidebar-collapsed) ? Theme.rail-w : Theme.sidebar-w)) - (root.sheet || root.full-page ? 0px : root.panel-w);
+    // True while the side panel is mid-slide: pages defer cover and banner re-decodes and
+    // `Band` uses uncached `BandFieldBody` until `queue.out` settles at 0 or 1.
+    property <bool> panel-sliding: !root.sheet && !root.full-page && queue.out > 0 && queue.out < 1;
     // The page's room: from the sidebar's edge, `page-width` wide (for the tests, and for
-    // where the sign-in window opens).
+    // where the sign-in window opens), and the panel's left edge beside it (`panel-x`).
     out property <length> page-x: root.side-w;
     out property <length> page-width: root.width - root.side-w - root.panel-push;
+    out property <length> panel-x: !root.sheet && !root.full-page ? queue.x : root.width;
     // The top bar sits above every page but Now playing and Sign in (whose block centres in
     // the page's full height). Album, playlist and artist pages run up under it, clear, so
     // their cover wash or photo reaches the window's top (each draws a `TopScrim` for when
@@ -265,30 +391,47 @@ export component AppWindow inherits Window {
     out property <[length]> caption-hits: root.overlay-open ? [0px, root.width] : top-bar.hits;
     property <bool> under-top: Nav.page == PageKind.album || Nav.page == PageKind.playlist || Nav.page == PageKind.artist;
     property <length> top-h: root.full-page || root.under-top || root.no-top ? 0px : Theme.top-bar-h;
+    // How far a backdrop's fade under the row has come in (see the page's `Bands`), on the
+    // pages that scroll whole under it (`PageTop`); the others scroll below a fixed head.
+    property <bool> top-scrolls: Nav.page == PageKind.home || Nav.page == PageKind.settings || Nav.page == PageKind.stats || Nav.page == PageKind.about;
+    property <float> top-k: root.top-scrolls ? clamp(PageTop.scrolled / Theme.s4, 0, 1) : 0;
 
     // Page enter: a new page (another kind, or another album, playlist or artist) rises
-    // `rise` over `t-page`. It doesn't fade: a fade would draw the whole page through a layer
-    // on every frame of it. Keyboard navigation and Now playing (which has its own opening)
-    // skip it.
+    // `rise` over `t-page`, from a click or a key alike. It doesn't fade: a fade would draw
+    // the whole page through a layer on every frame of it. Now playing (which has its own
+    // opening) skips it, and so does a key's navigation while the last page still rises or
+    // while the key is held (`rise-cut`): that page lands at once, nothing queues.
     property <PageKind> page: Nav.page;
     property <string> page-id: Nav.page-id;
     property <bool> entered: true;
+    property <length> page-rise: root.entered ? 0px : Theme.rise;
+    animate page-rise { duration: root.entered ? Theme.t-page : 0ms; easing: Curves.ease-out; }
+    // The page is in place whatever `page-rise` says (read only while unset, so a cut rise
+    // draws nothing more).
+    property <bool> rise-cut;
+    // The key that navigates is held (an auto-repeat).
+    property <bool> key-held;
     changed page => { root.page-changed(); }
     changed page-id => { root.page-changed(); }
     function page-changed() {
         // Another page closes the drawer and the sheet, which lie over it.
-        root.close-drawer(Frame.instant);
+        root.close-drawer(Nav.page == PageKind.now-playing);
         if Frame.sheet-open {
             root.close-sheet(true);
         }
-        if Frame.instant || !Theme.fading || Nav.page == PageKind.now-playing {
+        // (The last page still rising: its rise's tick not yet come, or under way.)
+        if !Theme.fading || Nav.page == PageKind.now-playing || (Frame.nav-by-key && (root.key-held || !root.entered || (!root.rise-cut && root.page-rise > 0px))) {
+            enter.running = false;
             root.entered = true;
+            root.rise-cut = true;
         } else {
             // Snap to the start values, then ease in from there on the next tick.
+            root.rise-cut = false;
             root.entered = false;
             enter.running = true;
         }
-        Frame.instant = false;
+        Frame.nav-by-key = false;
+        root.key-held = false;
     }
     enter := Timer {
         interval: 1ms;
@@ -299,12 +442,19 @@ export component AppWindow inherits Window {
         }
     }
     // The playing mark's one clock (`Mark`): steps only while sound plays, the window is on
-    // screen and something on it shows a mark: Up next in the panel or the sheet, a song row
-    // on screen marked playing (`Mark.rows`, from src/prepare.rs), or what the rows don't
-    // tell: History, Now playing, Home's tile for where the song plays from. Paused,
-    // stopped, loading, minimized, hidden in the tray, with reduced motion, on Explore, a
-    // mood, Settings, About or Sign in, or with the song's row off screen, it isn't armed.
-    property <bool> marks-shown: root.panel-shown || root.sheet-shown || ((Nav.page != PageKind.explore && Nav.page != PageKind.mood && Nav.page != PageKind.settings && Nav.page != PageKind.about && Nav.page != PageKind.sign-in) && (Mark.rows || Nav.page == PageKind.history || Nav.page == PageKind.now-playing || (Nav.page == PageKind.home && HomeData.playing-id != "")));
+    // screen and something on it shows a mark: Up next's current row in the panel, the sheet
+    // or Now playing's side card, a song row on screen marked playing (`Mark.rows`, from
+    // src/prepare.rs; History's too), or what the rows don't tell: Home's Shortcuts tile for
+    // where the song plays from, if there is one. Paused, stopped, loading, minimized, hidden
+    // in the tray, with reduced motion, on Explore, a mood, Settings, About or Sign in, with
+    // the song's row off screen (or not in History), with no tile for the song's page on Home,
+    // or with the tabs on Related or Lyrics (or closed on Now playing), it isn't armed: it woke
+    // 30 times a second for no frame there (2026-12-10, History 2026-12-11).
+    // Up next is the tab shown: picked, or in the Lyrics tab's place while the full view shows
+    // the lyrics or they're off (`SideTabs.tab`).
+    property <bool> up-next-tab: NowPlayingData.tab == 0 || (NowPlayingData.tab == 2 && (LyricsData.shown || !LyricsData.on));
+    property <bool> up-next-shown: root.up-next-tab && (root.panel-shown || root.sheet-shown || (Nav.page == PageKind.now-playing && Frame.side-shown && !Immersive.active));
+    property <bool> marks-shown: root.up-next-shown || ((Nav.page != PageKind.explore && Nav.page != PageKind.mood && Nav.page != PageKind.settings && Nav.page != PageKind.about && Nav.page != PageKind.sign-in) && (Mark.rows || (Nav.page == PageKind.home && HomeData.playing-tile)));
     Timer {
         interval: Mark.step;
         running: Player.playing && !Player.loading && Theme.moving && !root.minimized && !Frame.hidden && root.marks-shown;
@@ -316,15 +466,19 @@ export component AppWindow inherits Window {
         window-w: root.width;
         window-h: root.height;
     }
-    // A keyboard navigation that didn't move (no history) mustn't leave `instant` set.
-    instant-clear := Timer {
+    // A keyboard navigation that didn't move (no history) mustn't leave `nav-by-key` set.
+    nav-key-clear := Timer {
         interval: 50ms;
-        running: Frame.instant;
-        triggered => { Frame.instant = false; }
+        running: Frame.nav-by-key;
+        triggered => {
+            Frame.nav-by-key = false;
+            root.key-held = false;
+        }
     }
-    // Keyboard actions that navigate.
-    function navigate-by-key() {
-        Frame.instant = true;
+    // Keyboard actions that navigate; `held`, an auto-repeat.
+    function navigate-by-key(held: bool) {
+        Frame.nav-by-key = true;
+        root.key-held = held;
     }
 
     // Settings' dialogs close: the keys come back to the window (the dialog had them).
@@ -336,7 +490,7 @@ export component AppWindow inherits Window {
     }
 
     // A menu, a popup or a dialog is open over the window: the transport keys and Ctrl+/ wait.
-    property <bool> overlay-open: CloseChoice.open || AgeNote.open || SettingsData.dialog != SettingsDialog.none || AlbumMenu.open || AlbumMenu.dialog || SongMenu.open || PlaylistMenu.open || PlaylistMenu.dialog != PlaylistDialog.none || ItemMenu.open || AccountMenu.open || AccountPicker.open || Player.speed-open || Sleep.open || Frame.volume-open || root.drawer-shown || LyricsMenu.open || LyricsChoose.open || LyricsData.reset-asked || ChoiceMenu.open;
+    property <bool> overlay-open: CloseChoice.open || AgeNote.open || LastfmNote.open || SettingsData.dialog != SettingsDialog.none || AlbumMenu.open || AlbumMenu.dialog || SongMenu.open || PlaylistMenu.open || PlaylistMenu.dialog != PlaylistDialog.none || ItemMenu.open || AccountMenu.open || AccountPicker.open || Player.speed-open || Sleep.open || Frame.volume-open || root.drawer-shown || LyricsMenu.open || LyricsChoose.open || LyricsData.reset-asked || ChoiceMenu.open;
 
     // Full-screen controls behave like a video player's: entering and every real pointer move
     // gives them three seconds. A popup pauses the countdown, so it never loses its opener.
@@ -382,10 +536,10 @@ export component AppWindow inherits Window {
                     return accept;
                 }
                 if root.full-page {
-                    root.navigate-by-key();
+                    root.navigate-by-key(false);
                     Nav.back();
                 } else if root.no-top {
-                    root.navigate-by-key();
+                    root.navigate-by-key(false);
                     Nav.go(PageKind.home);
                 }
                 top-bar.focus-search();
@@ -397,6 +551,17 @@ export component AppWindow inherits Window {
                 Shortcuts.used(ShortcutKind.search-settings);
                 if Nav.page == PageKind.settings && !root.overlay-open {
                     top-bar.focus-search();
+                }
+                return accept;
+            }
+            // The sidebar folded or unfolded, sliding as from a click; where the rail is forced,
+            // the full sidebar over it, or below `drawer-below` the drawer, at once.
+            // Not on Now playing (no sidebar there), nor under a menu or a dialog. A held key
+            // acts once.
+            if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && !e.modifiers.meta && (e.text == "b" || e.text == "B") {
+                Shortcuts.used(ShortcutKind.sidebar);
+                if !e.repeat && !root.full-page && (!root.overlay-open || root.drawer-shown) {
+                    root.toggle-sidebar(true);
                 }
                 return accept;
             }
@@ -415,7 +580,7 @@ export component AppWindow inherits Window {
                 Shortcuts.used(ShortcutKind.lyrics);
                 if LyricsData.on && (Player.has-track || LyricsData.showing) {
                     if !LyricsData.showing && Nav.page != PageKind.now-playing {
-                        root.navigate-by-key();
+                        root.navigate-by-key(false);
                     }
                     LyricsData.toggle-view();
                 }
@@ -499,13 +664,13 @@ export component AppWindow inherits Window {
             }
             if e.modifiers.alt && e.text == Key.LeftArrow {
                 Shortcuts.used(ShortcutKind.back);
-                root.navigate-by-key();
+                root.navigate-by-key(e.repeat);
                 Nav.back();
                 return accept;
             }
             if e.modifiers.alt && e.text == Key.RightArrow {
                 Shortcuts.used(ShortcutKind.forward);
-                root.navigate-by-key();
+                root.navigate-by-key(e.repeat);
                 Nav.forward();
                 return accept;
             }
@@ -526,7 +691,7 @@ export component AppWindow inherits Window {
             // Not under a dialog.
             if (e.text == Key.UpArrow || e.text == Key.DownArrow) && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
                 Shortcuts.used(ShortcutKind.volume);
-                if !CloseChoice.open && !AgeNote.open && SettingsData.dialog == SettingsDialog.none && !AlbumMenu.dialog {
+                if !CloseChoice.open && !AgeNote.open && !LastfmNote.open && SettingsData.dialog == SettingsDialog.none && !AlbumMenu.dialog {
                     bottom-bar.step-volume(e.text == Key.UpArrow);
                 }
                 return accept;
@@ -551,11 +716,11 @@ export component AppWindow inherits Window {
                 }
                 // Then the drawer or the Up next sheet, before leaving Now playing.
                 if root.drawer-shown {
-                    root.close-drawer(true);
+                    root.close-drawer(false);
                     return accept;
                 }
                 if root.sheet-shown {
-                    root.close-sheet(true);
+                    root.close-sheet(false);
                     keys.focus();
                     return accept;
                 }
@@ -565,7 +730,7 @@ export component AppWindow inherits Window {
                     return accept;
                 }
                 if root.full-page {
-                    root.navigate-by-key();
+                    root.navigate-by-key(false);
                     Nav.back();
                 }
                 keys.focus();
@@ -574,100 +739,203 @@ export component AppWindow inherits Window {
             reject
         }
 
-        Rectangle {
-            x: root.side-w;
+        // The page, with its layer on a system backdrop. While a fold slides it glides at its
+        // new width (`glide-x`); the window's ground fills the strip it leaves at its right edge
+        // as it unfolds.
+        page-box := Rectangle {
+            x: root.side-w + root.glide-x;
             y: 0;
             width: root.page-width;
-            // The pages end at the bar's top: below it, beside and under the floating bar, the
-            // window's ground shows, and nothing of a page is drawn there. A page is still laid
-            // out the window's height, so its content scrolls up from under the bar.
-            height: root.full-page ? root.height : root.bar-top;
-            clip: true;
+            height: root.height;
+            // On a backdrop the sidebar is the raw material, so while it folds or unfolds over
+            // the page (not lifted over the forced rail, where it's solid), the page and its
+            // layer start at its edge, not under it: nothing of the page shows through it.
+            property <length> cut: Theme.see-through && root.side-sliding && !root.lifted ? max(0px, root.side-edge - self.x) : 0px;
+            // The same at its right edge, while the Up next panel (the raw material too) slides
+            // in over it or away from it.
+            property <length> cut-r: Theme.see-through && !root.sheet ? max(0px, self.x + self.width - queue.x) : 0px;
+            // The page's end: the bar's top, or on a backdrop `bar-inset` above it, where the
+            // page's layer ends (`Theme.side-raw`).
+            property <length> end: Theme.see-through ? root.bar-top - Theme.bar-inset : root.bar-top;
+            // The layer has a right edge (the panel beside it): the page stops 1 px short of it.
+            property <bool> inside: Theme.see-through && !root.full-page && self.x + self.width - self.cut-r < root.width - 0.5px;
+            // The page's layer (`Theme.page-layer`): from under the row at the window's top to the
+            // window's right edge, or the panel's, and to `end`, with a 1 px edge and rounded
+            // corners where it meets the frame; past the window's right edge, so none shows there.
             Rectangle {
-                // Only the enter offset eases: where the page starts (below the top bar, or
-                // under it) steps at once with the page.
-                property <length> rise-by: root.entered ? 0px : Theme.rise;
-                animate rise-by { duration: root.entered ? Theme.t-page : 0ms; easing: Curves.ease-out; }
-                y: root.top-h + self.rise-by;
-                height: root.height - root.top-h;
-                if Nav.page == PageKind.home: HomePage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.library: LibraryPage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.explore: ExplorePage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.mood: MoodPage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.history: HistoryPage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.album: AlbumPage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.playlist: PlaylistPage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.artist: ArtistPage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.discography: DiscographyPage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.search: SearchPage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.now-playing: NowPlayingPage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.settings: SettingsPage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.about: AboutPage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-                if Nav.page == PageKind.sign-in: SignInPage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-            }
-            // Content scrolling down to the bar dissolves into the ground over the strip just
-            // above its top, rather than being cut. It repaints whenever content scrolls under
-            // it, so it's only this strip, not the bar's height, and solid bands rather than a
-            // gradient with alpha, the costliest fill to draw.
-            Bands {
-                visible: !root.full-page;
-                y: root.bar-top - root.bar-fade;
-                height: root.bar-fade;
-                top: Theme.ground.transparentize(100%);
-                bottom: Theme.ground;
-            }
-            // Content scrolling up under the bar fades out rather than being cut. At rest the
-            // pages' top padding is blank ground, so the fade is invisible.
-            Bands {
-                visible: !root.full-page && !root.under-top && !root.no-top;
+                visible: Theme.see-through && !root.full-page;
+                x: page-box.cut;
                 y: Theme.top-bar-h;
-                height: Theme.s4;
-                count: 16;
-                top: Theme.ground;
-                bottom: Theme.ground.transparentize(100%);
+                width: page-box.width - page-box.cut-r - self.x + (page-box.inside ? 0px : 1px);
+                height: page-box.end - self.y;
+                background: Theme.page-layer;
+                border-top-left-radius: Theme.page-layer-r;
+                border-bottom-left-radius: Theme.page-layer-r;
+                border-top-right-radius: page-box.inside ? Theme.page-layer-r : 0px;
+                border-bottom-right-radius: page-box.inside ? Theme.page-layer-r : 0px;
+                border-width: 1px;
+                border-color: Theme.page-layer-edge;
             }
+            Rectangle {
+                x: page-box.cut;
+                y: 0;
+                width: page-box.width - page-box.cut-r - self.x - (page-box.inside ? 1px : 0px);
+                // The pages end at the bar's top: below it, beside and under the floating bar, the
+                // window's ground shows, and nothing of a page is drawn there. A page is still laid
+                // out the window's height, so its content scrolls up from under the bar. With
+                // frosted glass on a solid ground, let scrolling content run behind the bar to feed
+                // its blur, stopping flush at the bar's bottom so nothing leaks into the 10 px
+                // bottom window margin.
+                height: root.full-page ? root.height : (Theme.frosted && !Theme.see-through ? root.height - Theme.bar-inset : page-box.end);
+                clip: true;
+                Rectangle {
+                    // Only the enter offset eases: where the page starts (below the top bar, or
+                    // under it) steps at once with the page.
+                    x: -page-box.cut;
+                    y: root.top-h + (root.rise-cut ? 0px : root.page-rise);
+                    width: root.page-width;
+                    height: root.height - root.top-h;
+                    if Nav.page == PageKind.home: HomePage {
+                        width: parent.width;
+                        height: parent.height;
+                        panel-sliding: root.panel-sliding;
+                        panel-k: root.panel-k;
+                        page-w-closed: root.page-w-closed;
+                        page-w-open: root.page-w-open;
+                    }
+                    if Nav.page == PageKind.library: LibraryPage {
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                    if Nav.page == PageKind.explore: ExplorePage {
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                    if Nav.page == PageKind.mood: MoodPage {
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                    if Nav.page == PageKind.history: HistoryPage {
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                    if Nav.page == PageKind.stats: StatsPage {
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                    if Nav.page == PageKind.album: AlbumPage {
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                    if Nav.page == PageKind.playlist: PlaylistPage {
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                    if Nav.page == PageKind.artist: ArtistPage {
+                        width: parent.width;
+                        height: parent.height;
+                        panel-sliding: root.panel-sliding;
+                    }
+                    if Nav.page == PageKind.discography: DiscographyPage {
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                    if Nav.page == PageKind.search: SearchPage {
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                    if Nav.page == PageKind.settings: SettingsPage {
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                    if Nav.page == PageKind.about: AboutPage {
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                    if Nav.page == PageKind.sign-in: SignInPage {
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                }
+                // Content scrolling down to the bar dissolves into the ground over the strip just
+                // above its top, rather than being cut. It repaints whenever content scrolls under
+                // it, so it's only this strip, not the bar's height, and solid bands rather than a
+                // gradient with alpha, the costliest fill to draw. On a system backdrop the ground
+                // is see-through and a fade to it would be a layer: there the page is cut.
+                Bands {
+                    visible: !root.full-page && !Theme.see-through && !Theme.frosted;
+                    y: root.bar-top - root.bar-fade;
+                    height: root.bar-fade;
+                    top: Theme.ground.transparentize(100%);
+                    bottom: Theme.ground;
+                }
+                // With frosted glass on Solid, content runs behind the bar to feed its blur, then
+                // dissolves over the bottom 18 px so nothing pokes sharply around the bar's bottom
+                // rounded corners; the 10 px right gutter beside the bar stays clean ground.
+                Bands {
+                    visible: !root.full-page && !Theme.see-through && Theme.frosted;
+                    y: root.height - Theme.bar-inset - 18px;
+                    height: 18px;
+                    top: Theme.ground.transparentize(100%);
+                    bottom: Theme.ground;
+                }
+                Rectangle {
+                    visible: !root.full-page && !Theme.see-through && Theme.frosted;
+                    x: root.width - Theme.bar-inset - page-box.x - page-box.cut;
+                    y: root.bar-top;
+                    width: Theme.bar-inset;
+                    height: Theme.bar-h;
+                    background: Theme.ground;
+                }
+                // Content scrolling up under the bar fades out rather than being cut. At rest the
+                // pages' top padding is blank ground, so the fade is invisible. On a backdrop it
+                // fades into the page's layer from its 1 px top edge (content scrolls over that
+                // edge, so the edge is drawn again over the fade), clear of the layer's rounded
+                // corners, in the layer's colour over the material's plain one (`solid-ground`).
+                // The real material may be tinted by the wallpaper where the plain colour isn't,
+                // so there the fade shows only once content lies under it: it comes in over the
+                // first `s4` of a scroll (`PageTop`). Solid bands, not a layer: fading the
+                // content itself would draw the page through one on every frame of a scroll.
+                Bands {
+                    visible: !root.full-page && !root.under-top && !root.no-top;
+                    x: Theme.see-through ? Theme.page-layer-r : 0px;
+                    y: Theme.top-bar-h;
+                    width: parent.width - (Theme.see-through ? Theme.page-layer-r + (page-box.inside ? Theme.page-layer-r : 0px) : 0px);
+                    height: Theme.s4;
+                    count: 16;
+                    top: Theme.see-through ? Theme.solid-ground.transparentize(1 - root.top-k) : Theme.ground;
+                    bottom: self.top.transparentize(100%);
+                }
+                Rectangle {
+                    visible: !root.full-page && !root.under-top && !root.no-top && Theme.see-through && root.top-k > 0;
+                    x: Theme.page-layer-r;
+                    y: Theme.top-bar-h;
+                    width: parent.width - Theme.page-layer-r - (page-box.inside ? Theme.page-layer-r : 0px);
+                    height: 1px;
+                    background: Theme.solid-ground.transparentize(1 - root.top-k);
+                    Rectangle { background: Theme.page-layer-edge.transparentize(1 - root.top-k); }
+                }
+            }
+        }
+
+        // Now playing takes the whole window, outside the page's box, so it keeps its place and
+        // size as it leaves. Its opening and its leaving are `np-k`'s (`k`): its stage grows
+        // from the bar's cover and fades in, over its field there from the first frame (that
+        // never fades: `tests/app/field_swap.rs`); leaving, the whole page fades out over the
+        // clock's last 88 %, its stage receding to the cover, so it's gone by ~80 ms while the
+        // page rises and the panel morphs on. Opaque at rest, so drawn without a layer then.
+        if root.full-page || root.np-k > 0.12: NowPlayingPage {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            opacity: root.full-page ? 1 : root.np-o;
+            k: root.np-k;
+        }
+        // While it leaves, a click meant for the page under it goes nowhere rather than to its
+        // buttons; the wheel passes through.
+        TouchArea {
+            visible: !root.full-page && root.np-k > 0.12;
         }
 
         // The row at the window's top (`TopBar`), after the page so it lies over a page that
@@ -678,30 +946,33 @@ export component AppWindow inherits Window {
             width: root.width;
             side-w: root.side-w;
             page-w: root.page-width;
+            panel-edge: !root.sheet && !root.full-page ? queue.x : root.width;
+            glide-x: root.glide-x;
             visible: (!root.full-page || Frame.own-bar) && !Immersive.active;
+            // Fading in as Now playing comes or goes (Back over the stage, or the page's row).
+            opacity: root.full-page ? root.np-k : 1 - root.np-k;
             stage: root.full-page;
             clear: root.under-top || root.no-top;
             searchable: !root.no-top;
             narrow: root.rail;
+            forced: root.forced;
+            strip-w: root.side-edge;
+            k: root.side-k;
+            o: root.side-o;
+            expanded: !root.k-rail;
             menu: root.drawer;
             menu-open: root.drawer-shown;
-            menu-pressed(by-key) => {
-                if root.drawer-shown {
-                    root.close-drawer(by-key);
-                } else {
-                    root.open-drawer(by-key);
-                }
-            }
+            menu-pressed(by-key) => { root.toggle-sidebar(by-key); }
             area-h: root.bar-top;
             settings: Nav.page == PageKind.settings;
             submitted(q) => {
-                root.navigate-by-key();
+                root.navigate-by-key(false);
                 Nav.search(q);
                 keys.focus();
             }
             picked(i, by-key) => {
                 if by-key {
-                    root.navigate-by-key();
+                    root.navigate-by-key(false);
                 }
                 TopBarData.picked-by-key = by-key;
                 TopBarData.pick(i);
@@ -711,11 +982,14 @@ export component AppWindow inherits Window {
         }
 
         // The drawer's scrim, over the page and under the drawer: a click on it closes the
-        // drawer, and the page under it doesn't scroll. Faded through its colour.
+        // drawer, and the page under it doesn't scroll. Faded through its colour. Over the
+        // forced rail, from under the row at the window's top, whose toggle closes it too.
         Rectangle {
-            visible: root.drawer && (root.drawer-shown || root.d-out < 1);
+            visible: root.drawer-able && (root.drawer-shown || root.d-out < 1);
+            y: root.drawer ? 0 : Theme.top-bar-h;
+            height: root.height - self.y;
             background: root.drawer-shown ? Theme.drawer-scrim : Theme.drawer-scrim.transparentize(100%);
-            animate background { duration: root.drawer-shown ? (root.drawer-by-key ? 0ms : Theme.t-menu) : (root.drawer-snap ? 0ms : Theme.t-fast); easing: Curves.ease-out; }
+            animate background { duration: root.drawer-shown ? Theme.t-menu : (root.drawer-snap ? 0ms : Theme.t-fast); easing: Curves.ease-out; }
             TouchArea {
                 pointer-event(e) => {
                     if e.kind == PointerEventKind.down {
@@ -730,17 +1004,59 @@ export component AppWindow inherits Window {
         // the two never meet). The drawer is the full sidebar slid in from the left edge.
         // Beside the page it starts under the row at the window's top (`top-bar`), which holds
         // its first row; as the drawer it runs the window's height, over the row.
+        // The sidebar's frosted glass, as the drawer or lifted over the forced rail: an element
+        // of its own, there only then. Set on the sidebar, `backdrop-blur` made a blur element at
+        // 0 px too, and Slint repaints all of a blur element whenever anything under it changes:
+        // a row's hover or a menu over the sidebar repainted the whole sidebar, and the floating
+        // bar's glass across the window where it reached it (2026-12-04).
+        Rectangle {
+            visible: sidebar.visible && (root.drawer || root.lifted) && Theme.frosted;
+            x: sidebar.x;
+            y: sidebar.y;
+            width: sidebar.width;
+            height: sidebar.height;
+            opacity: sidebar.opacity;
+            backdrop-blur: Theme.glass-blur;
+        }
         sidebar := Sidebar {
             x: root.drawer ? -Theme.sidebar-w * root.d-out : 0;
             y: root.drawer ? 0 : Theme.top-bar-h;
             height: root.height - self.y;
             lead: root.drawer ? Theme.s3 : Theme.s1;
             clear: Theme.bar-clear;
-            visible: root.drawer ? root.d-out < 1 : !root.full-page;
-            rail: root.rail && !root.drawer;
-            drawer: root.drawer;
+            // Shown from the moment it opens, not from the slide's first frame: the keys it
+            // takes from a key (`take-keys`) would leave a hidden scope at once.
+            visible: root.drawer ? root.drawer-shown || root.d-out < 1 : !root.full-page || root.np-k < 1;
+            // It fades out as Now playing opens over it, and in as it leaves.
+            opacity: root.drawer ? 1 : 1 - root.np-k;
+            k: root.drawer ? 0 : root.side-k;
+            o: root.drawer ? 1 : root.side-o;
+            drawer: root.drawer || root.lifted;
+            // On a system backdrop the sidebar is the raw material (`Theme.surface`), folding and
+            // unfolding too (the page starts at its edge, `page-box.cut`), but as the drawer over
+            // its scrim, or lifted over the page beside the forced rail, it takes frosted glass when
+            // enabled (the blur behind it, above), `Theme.menu` on Mica, or `Theme.solid-surface` on Solid.
+            background: root.drawer || root.lifted
+                ? (Theme.frosted ? Theme.glass-sheet : (Theme.see-through ? Theme.menu : Theme.solid-surface))
+                : Theme.surface;
             picked => { root.close-drawer(false); }
-            escaped => { root.close-drawer(true); }
+            escaped => { root.close-drawer(false); }
+        }
+
+        // Fading out over Now playing, the sidebar takes no clicks or wheel.
+        TouchArea {
+            visible: !root.drawer && root.full-page && root.np-k < 1;
+            x: 0;
+            y: sidebar.y;
+            width: sidebar.width;
+            height: sidebar.height;
+            scroll-event(e) => { accept }
+        }
+
+        // The sidebar's tips: the rail's names beside it, the toggle's under it. Its own
+        // layer, as the rail's list clips its rows; the rail's only while it's at rest.
+        SideTipLayer {
+            beside: root.k-rail && !root.side-sliding && !root.full-page;
         }
 
         // The sheet's scrim, over the page and the rail, under the sheet and the bar.
@@ -765,27 +1081,35 @@ export component AppWindow inherits Window {
             y: 0;
             height: root.sheet ? root.bar-top : root.height;
             clip: root.sheet;
-            QueuePanel {
+            queue := QueuePanel {
                 // How much of it is slid out past the right edge: that eases, not `x`, so
-                // the panel stays at the edge while the window resizes.
-                property <float> out: root.panel-open ? 0 : 1;
+                // the panel stays at the edge while the window resizes. With Up next open on
+                // both sides of Now playing (`twin`) it stays in: it becomes the card, and back.
+                property <float> out: root.panel-open || (root.twin && root.full-page) ? 0 : 1;
                 animate out { duration: root.panel-open ? Theme.t-panel : Theme.t-panel * 0.8; easing: Curves.ease-drawer; }
-                init => { root.panel-in = self.out <= 0; }
-                changed out => { root.panel-in = self.out <= 0; }
                 card: root.sheet;
+                card-k: root.sheet ? 0 : root.card-k;
+                // Beside the page, from the side panel's place to the card's (`card-k`): its
+                // left edge stays, the rest eases in to the card's inset round it.
                 x: root.sheet ? root.width - Theme.bar-inset - root.sheet-w : root.width - root.panel-w * (1 - self.out);
-                y: root.sheet ? Theme.sheet-top + root.s-out * (root.sheet-h + Theme.s2) : 0;
-                width: root.sheet ? root.sheet-w : root.panel-w;
-                height: root.sheet ? root.sheet-h : root.height;
-                visible: root.sheet ? root.s-out < 1 : self.out < 1;
-                open: root.sheet ? root.sheet-shown : root.panel-shown;
+                y: root.sheet ? Theme.sheet-top + root.s-out * (root.sheet-h + Theme.s2) : root.card-top * root.card-k;
+                width: root.sheet ? root.sheet-w : root.panel-w - Theme.bar-inset * root.card-k;
+                height: root.sheet ? root.sheet-h : root.height - (root.height - root.card-bottom + root.card-top) * root.card-k;
+                // On Now playing, only while it becomes the card: then the page's own is there.
+                visible: root.sheet ? root.s-out < 1 : self.out < 1 && root.np-k < 1;
+                open: root.sheet ? root.sheet-shown : root.panel-shown || (root.twin && root.full-page);
                 // In the sheet, its lists end 12 px above the volume row, or the sheet's foot:
                 // they keep the panel's room for the bar below them, which the sheet cuts off.
-                // Beside the page, its tabs clear the window buttons over its top.
+                // Beside the page, its tabs clear the window buttons over its top. As it
+                // morphs, laid out at one end's size (`card-laid`) and moved, never resized:
+                // the card's are `s2` wider than it each side, from its top.
                 SideTabs {
-                    y: root.sheet ? 0px : Theme.panel-top;
-                    height: root.sheet ? parent.height + Theme.bar-clear - root.sheet-foot - Theme.s3 : parent.height - self.y;
+                    x: root.sheet ? 0px : -Theme.s2 * root.card-k;
+                    y: root.sheet ? 0px : Theme.panel-top * (1 - root.card-k);
+                    width: root.sheet ? parent.width : (root.card-laid ? root.panel-w - Theme.bar-inset + 2 * Theme.s2 : root.panel-w);
+                    height: root.sheet ? parent.height + Theme.bar-clear - root.sheet-foot - Theme.s3 : (root.card-laid ? root.card-bottom - root.card-top + Theme.bar-clear - Theme.s2 : root.height - Theme.panel-top + (Theme.frosted && !Theme.see-through ? Theme.bar-h : 0px));
                     shown: root.sheet ? root.sheet-shown : root.panel-shown;
+                    panel-visible: queue.visible;
                     trail: root.sheet ? 36px + Theme.s2 : 0px;
                 }
                 // Closes the sheet, as Escape, a click outside it and the bar's button do. Its
@@ -797,11 +1121,30 @@ export component AppWindow inherits Window {
                     width: 36px;
                     height: 36px;
                     border-radius: self.height / 2;
-                    background: Theme.tonal(close-ta.pressed, close-ta.has-hover);
+                    background: Theme.frosted
+                        ? (close-ta.pressed ? Theme.glass-pill-pressed : (close-ta.has-hover ? Theme.glass-pill-hover : Theme.glass-pill))
+                        : Theme.tonal(close-ta.pressed, close-ta.has-hover);
+                    border-width: Theme.frosted ? 1px : 0px;
+                    border-color: Theme.glass-pill-edge;
+                    transform-scale: close-ta.pressed ? Theme.press-scale : 1.0;
                     accessible-role: button;
                     accessible-label: @tr("Close Up next");
                     accessible-action-default => { root.close-sheet(false); }
                     animate background { duration: Theme.t-hover; }
+                    animate transform-scale {
+                        duration: close-ta.pressed ? Theme.t-press : Theme.t-release;
+                        easing: close-ta.pressed ? Curves.ease-out : Curves.release;
+                    }
+                    Rectangle {
+                        visible: Theme.frosted;
+                        x: 1px;
+                        y: 1px;
+                        width: max(0px, parent.width - 2px);
+                        height: max(0px, parent.height - 2px);
+                        border-radius: max(0px, parent.border-radius - 1px);
+                        border-width: 1px;
+                        border-color: Theme.glass-rim;
+                    }
                     close-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.close-sheet(false); }
@@ -832,22 +1175,58 @@ export component AppWindow inherits Window {
                         width: parent.width - 2 * Theme.s4 - Theme.s2 - Theme.s3;
                     }
                 }
-                // Beside the page, the panel's foot ends in the ground as the page's does: its
-                // rows dissolve over the same strip above the bar, and under the bar's row it's
-                // the ground, so the bar floats on one ground from edge to edge and its colour
-                // never meets the panel's grey.
+                // Beside the page on Solid, the panel runs cleanly down to the window's foot behind
+                // the floating bar (matching the left sidebar), keeping its 1 px left hairline
+                // uninterrupted (`x: 1px`). Its rows dissolve into `Theme.side-panel` above the bar
+                // (or over the bottom 18 px behind the frosted bar so scrolled rows feed its blur
+                // without poking past its rounded corners or into the 10 px bottom/right margins).
+                // On a backdrop the panel is the frame's raw material down to the window's foot.
+                // Both stay where they are in the window as it morphs (`card-k`); the card has neither.
                 Bands {
-                    visible: !root.sheet;
-                    y: root.bar-top - root.bar-fade;
+                    visible: !root.sheet && !Theme.see-through && !Theme.frosted && root.card-k < 1;
+                    x: 1px;
+                    y: root.bar-top - root.bar-fade - queue.y;
+                    width: max(0px, parent.width - 1px);
                     height: root.bar-fade;
-                    top: Theme.ground.transparentize(100%);
-                    bottom: Theme.ground;
+                    top: Theme.side-panel.transparentize(100%);
+                    bottom: Theme.side-panel.transparentize(root.card-k);
                 }
                 Rectangle {
-                    visible: !root.sheet;
-                    y: root.bar-top;
-                    height: parent.height - self.y;
-                    background: Theme.ground;
+                    visible: !root.sheet && !Theme.see-through && !Theme.frosted && root.card-k < 1;
+                    x: 1px;
+                    y: root.bar-top - queue.y;
+                    width: max(0px, parent.width - 1px);
+                    height: max(0px, parent.height - self.y);
+                    background: Theme.side-panel.transparentize(root.card-k);
+                }
+                // With frosted glass on Solid, let Up next rows extend behind the bar to feed its
+                // blur, dissolving into `Theme.side-panel` over the bottom 18 px and masking the
+                // 10 px bottom and right margins in `Theme.side-panel` so the docked sidebar runs
+                // cleanly all the way down without a dark cutout.
+                Bands {
+                    visible: !root.sheet && !Theme.see-through && Theme.frosted && root.card-k < 1;
+                    x: 1px;
+                    y: root.height - Theme.bar-inset - 18px - queue.y;
+                    width: max(0px, parent.width - 1px);
+                    height: 18px;
+                    top: Theme.side-panel.transparentize(100%);
+                    bottom: Theme.side-panel.transparentize(root.card-k);
+                }
+                Rectangle {
+                    visible: !root.sheet && !Theme.see-through && Theme.frosted && root.card-k < 1;
+                    x: 1px;
+                    y: root.height - Theme.bar-inset - queue.y;
+                    width: max(0px, parent.width - 1px);
+                    height: max(0px, parent.height - self.y);
+                    background: Theme.side-panel.transparentize(root.card-k);
+                }
+                Rectangle {
+                    visible: !root.sheet && !Theme.see-through && Theme.frosted && root.card-k < 1;
+                    x: parent.width - Theme.bar-inset;
+                    y: root.bar-top - queue.y;
+                    width: Theme.bar-inset;
+                    height: Theme.bar-h;
+                    background: Theme.side-panel.transparentize(root.card-k);
                 }
             }
         }
@@ -858,6 +1237,7 @@ export component AppWindow inherits Window {
             width: root.width - 2 * Theme.bar-inset;
             page-w: root.width;
             page-h: root.height;
+            card-k: Theme.see-through ? root.np-k : (root.full-page ? 1 : 0);
             visible: root.immersive-chrome > 0;
             opacity: root.immersive-chrome;
         }
@@ -874,28 +1254,40 @@ export component AppWindow inherits Window {
         // While the search suggestions show, a click beside the pages (the sidebar, the bar,
         // the Up next panel) closes them, as one on a page does (`TopBar`), and goes no
         // further.
-        Rectangle {
+        // Three areas written out, not a `for` over a list of them (a component of its own).
+        beside := Rectangle {
             visible: top-bar.suggestions-open;
             x: 0;
             y: 0;
             width: root.width;
             height: root.height;
-            for area in [
-                { x: 0px, y: 0px, w: root.side-w, h: root.height },
-                { x: root.side-w, y: root.bar-top, w: root.width - root.side-w, h: root.height - root.bar-top },
-                { x: root.side-w + root.page-width, y: 0px, w: root.width - root.side-w - root.page-width, h: root.bar-top },
-            ]: TouchArea {
-                x: area.x;
-                y: area.y;
-                width: area.w;
-                height: area.h;
-                pointer-event(e) => {
-                    if e.kind == PointerEventKind.down {
-                        top-bar.close-suggestions(false);
-                        TopBarData.dismissed();
-                        keys.focus();
-                    }
+            function dismiss(e: PointerEvent) {
+                if e.kind == PointerEventKind.down {
+                    top-bar.close-suggestions(false);
+                    TopBarData.dismissed();
+                    keys.focus();
                 }
+            }
+            TouchArea {
+                x: 0px;
+                y: 0px;
+                width: root.side-w;
+                height: root.height;
+                pointer-event(e) => { beside.dismiss(e); }
+            }
+            TouchArea {
+                x: root.side-w;
+                y: root.bar-top;
+                width: root.width - root.side-w;
+                height: root.height - root.bar-top;
+                pointer-event(e) => { beside.dismiss(e); }
+            }
+            TouchArea {
+                x: root.side-w + root.page-width;
+                y: 0px;
+                width: root.width - root.side-w - root.page-width;
+                height: root.bar-top;
+                pointer-event(e) => { beside.dismiss(e); }
             }
         }
 
@@ -950,6 +1342,16 @@ export component AppWindow inherits Window {
             width: root.width;
             height: root.height;
             closed => { keys.focus(); }
+        }
+
+        // Copy link's way to the clipboard (`copy-text`): the platform's, as a copy from a
+        // field.
+        clip := TextInput {
+            width: 0;
+            height: 0;
+            visible: false;
+            read-only: true;
+            single-line: true;
         }
 
         // The song menu, over everything while open.
@@ -1066,6 +1468,15 @@ export component AppWindow inherits Window {
             closed => { keys.focus(); }
         }
 
+        // Last.fm refused featherplay's built-in key (src/lastfm_note.rs): once, the two ways on.
+        if LastfmNote.open: LastfmNoteLayer {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            closed => { keys.focus(); }
+        }
+
         // The first sign-in's account picker (src/account_picker.rs), over everything, its
         // card centred in the page's room, where the sign-in page's block is.
         if AccountPicker.open: AccountPickerDialog {
@@ -1083,11 +1494,6 @@ export component AppWindow inherits Window {
         if Frame.own-bar && !Immersive.active: CaptionButtons {
             x: root.width - self.width;
             y: 0;
-        }
-
-        if Probe.region: ProbeRegion {
-            x: Probe.region-x;
-            y: Probe.region-y;
         }
 
         // While the wheel scrolls under a still pointer, this holds the hover, so the rows

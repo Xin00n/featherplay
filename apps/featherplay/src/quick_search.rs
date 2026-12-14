@@ -4,7 +4,8 @@
 //! gets the top bar's suggestions (the same request and pacing, a second `Suggester`), results
 //! first; Enter plays, Shift+Enter plays next (the box stays open, picks keep their order),
 //! Ctrl+Enter opens the item's page in featherplay. Empty, it lists the last five picks, kept
-//! in `{cache}/quick-search.json`: nothing is asked for when it opens.
+//! in `{cache}/quick-search.json`: nothing is asked for when it opens. The file is read once,
+//! off the UI thread, before the box first opens, and each pick is saved off it too.
 //!
 //! The box closes on Esc, Enter, the shortcut again (it toggles), and a click elsewhere; the
 //! first three give the focus back to the window that had it. With featherplay's own window
@@ -76,6 +77,8 @@ struct QuickBox {
     /// The last request failed: nothing can play without a connection, so the recent picks
     /// hide too, until an answer comes.
     offline: Cell<bool>,
+    /// Its window's handle, once it shows on screen (none on the offscreen platform).
+    handle: Cell<Option<Handle>>,
 }
 
 #[derive(Default)]
@@ -102,6 +105,11 @@ thread_local! {
     static KEY_ERROR: RefCell<Option<KeyError>> = const { RefCell::new(None) };
     /// A snapshot's recent picks, read instead of the file.
     static RECENT_SHOWN: RefCell<Option<Vec<Recent>>> = const { RefCell::new(None) };
+    /// The recent picks, once their file has been read (`load_kept`): each pick is kept here
+    /// and saved from here, so the box never reads the file again.
+    static KEPT: RefCell<Option<Vec<Recent>>> = const { RefCell::new(None) };
+    /// Their file is being read.
+    static LOADING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn register_system_key(text: &str) -> Result<Option<QuickKey>, KeyError> {
@@ -170,7 +178,8 @@ pub fn is_open() -> bool {
 
 /// The quick search's key was pressed (or `--quick-search` asked): with featherplay's own
 /// window in front, its search takes the keys as Ctrl+K gives them; else the box opens, or
-/// closes if it shows.
+/// closes if it shows. The first time, it opens once the recent picks are read, a moment
+/// later, so it doesn't grow under them as they come (a press meanwhile does nothing).
 pub fn pressed() {
     if is_open() {
         close(true);
@@ -181,7 +190,19 @@ pub fn pressed() {
         search_in_main(&ctx);
         return;
     }
-    if let Err(e) = open(&ctx) {
+    if kept().is_none() {
+        load_kept(&ctx, |ctx| {
+            if !is_open() {
+                open_or_log(ctx);
+            }
+        });
+        return;
+    }
+    open_or_log(&ctx);
+}
+
+fn open_or_log(ctx: &Rc<Ctx>) {
+    if let Err(e) = open(ctx) {
         log!("quick search: {e}");
         close(false);
     }
@@ -223,7 +244,7 @@ pub fn create(ctx: &Rc<Ctx>) -> Result<QuickSearch, String> {
     let main = ctx.window().ok_or("no main window")?;
     let ui = popup::creating(|| {
         QuickSearch::new().inspect(|ui| {
-            ui.global::<QuickData>().set_framed(!popup::placed());
+            ui.global::<QuickData>().set_framed(popup::framed());
         })
     })
     .map_err(|e| format!("window: {e}"))?;
@@ -236,11 +257,16 @@ pub fn create(ctx: &Rc<Ctx>) -> Result<QuickSearch, String> {
         previous: window::foreground().map(|f| f.window),
         last_next: RefCell::new(None),
         offline: Cell::new(false),
+        handle: Cell::new(None),
     });
     BOX.with_borrow_mut(|b| *b = Some(quick.clone()));
     wire(ctx, &ui);
     sync_playing(&ui, &main);
     show_recent(ctx, &quick);
+    // Made before the picks were read (a test's, a snapshot's): they show once they are.
+    if kept().is_none() {
+        load_kept(ctx, refresh_recent);
+    }
     ui.window()
         .set_size(slint::LogicalSize::new(WIDTH, ui.get_box_height()));
     ui.invoke_focus_input();
@@ -293,10 +319,43 @@ fn open(ctx: &Rc<Ctx>) -> Result<(), String> {
             );
         }
     }
+    let native = ctx.native();
     shell::when_handle(
         &ui,
         move |ui, handle| {
+            BOX.with_borrow(|b| {
+                if let Some(quick) = b {
+                    quick.handle.set(Some(handle));
+                }
+            });
             popup::dress(handle, border);
+            let theme = ui.global::<Theme>();
+            let was = theme.get_backdrop();
+            crate::backdrop::apply_popup(
+                &theme,
+                handle,
+                native.as_deref(),
+                crate::pages::settings::backdrop(),
+                crate::pages::settings::frosted_glass(),
+            );
+            // Winit resets DWMWA_USE_IMMERSIVE_DARK_MODE to Windows' app mode on every
+            // WM_SETTINGCHANGE; put the app's own theme back right afterwards.
+            let weak = ui.as_weak();
+            if let Err(e) = window::when_colours_change(
+                handle,
+                || {},
+                move || {
+                    if let Some(ui) = weak.upgrade() {
+                        let _ = window::dark_mode(handle, ui.global::<Theme>().get_dark());
+                    }
+                },
+            ) {
+                log!("quick search: colours hook: {e}");
+            }
+            if theme.get_backdrop() != was {
+                crate::repaint::all(ui.window());
+            }
+            window::bring_forward(handle);
             if cfg!(not(windows)) {
                 ui.window().with_winit_window(|w| w.focus_window());
             }
@@ -346,6 +405,63 @@ pub fn theme_changed(ctx: &Ctx) {
     };
     if let Some(main) = ctx.window() {
         sync_theme(&quick.ui, &main);
+    }
+    if let Some(handle) = quick.handle.get() {
+        let own = quick.ui.global::<Theme>();
+        let _ = crate::chrome::popup_border(handle, popup::border(&own));
+        let was = own.get_backdrop();
+        crate::backdrop::apply_popup(
+            &own,
+            handle,
+            ctx.native().as_deref(),
+            crate::pages::settings::backdrop(),
+            crate::pages::settings::frosted_glass(),
+        );
+        if own.get_backdrop() != was {
+            crate::repaint::all(quick.ui.window());
+        }
+    }
+}
+
+/// The background or frosted glass setting, or Transparency effects, changed: update the open
+/// quick search box's system backdrop and frosted flag live.
+pub fn backdrop_changed() {
+    let Some(quick) = BOX.with_borrow(Clone::clone) else {
+        return;
+    };
+    let Some(ctx) = Ctx::get() else { return };
+    let own = quick.ui.global::<Theme>();
+    let was_frosted = own.get_frosted();
+    if let Some(main) = ctx.window() {
+        own.set_frosted(main.global::<Theme>().get_frosted());
+    }
+    let mut changed = own.get_frosted() != was_frosted;
+    if let Some(handle) = quick.handle.get() {
+        let was = own.get_backdrop();
+        crate::backdrop::apply_popup(
+            &own,
+            handle,
+            ctx.native().as_deref(),
+            crate::pages::settings::backdrop(),
+            crate::pages::settings::frosted_glass(),
+        );
+        changed |= own.get_backdrop() != was;
+    }
+    if changed {
+        crate::repaint::all(quick.ui.window());
+    }
+}
+
+/// The main window's cover colours or theme crossfade settled: keep the open box's cover
+/// colours and window border in sync.
+pub fn follow_changed(main: &Theme) {
+    let Some(quick) = BOX.with_borrow(Clone::clone) else {
+        return;
+    };
+    let own = quick.ui.global::<Theme>();
+    popup::sync_follow(main, &own);
+    if let Some(handle) = quick.handle.get() {
+        let _ = crate::chrome::popup_border(handle, popup::border(&own));
     }
 }
 
@@ -496,13 +612,14 @@ fn fetch(ctx: &Rc<Ctx>, ask: u64, query: String) {
     );
 }
 
-/// The empty field: the recent picks, or the hint line before the first.
+/// The empty field: the recent picks, or the hint line before the first (or before they're
+/// read).
 fn show_recent(ctx: &Ctx, quick: &QuickBox) {
     if quick.offline.get() {
         offline(quick);
         return;
     }
-    let picks = load_recent();
+    let picks = kept().unwrap_or_default();
     let data = quick.ui.global::<QuickData>();
     data.set_completions_from(-1);
     data.set_highlighted(-1);
@@ -840,20 +957,65 @@ pub fn recent_for_snapshot(picks: Vec<Recent>) {
     RECENT_SHOWN.set(Some(picks));
 }
 
-/// The recent picks, newest first; none when the file is missing or unreadable.
-pub fn load_recent() -> Vec<Recent> {
-    if let Some(picks) = RECENT_SHOWN.with_borrow(Clone::clone) {
-        return picks;
+/// The recent picks as kept: a snapshot's, or the file's once read; `None` until then.
+fn kept() -> Option<Vec<Recent>> {
+    RECENT_SHOWN
+        .with_borrow(Clone::clone)
+        .or_else(|| KEPT.with_borrow(Clone::clone))
+}
+
+/// Reads the recent picks' file on the runtime's blocking pool and keeps them, behind any
+/// pick made meanwhile; then runs `then`. Nothing while a read is under way.
+fn load_kept(ctx: &Rc<Ctx>, then: impl FnOnce(&Rc<Ctx>) + 'static) {
+    if LOADING.replace(true) {
+        return;
     }
+    let busy = crate::busy::Busy::start();
+    let task = featherplay_controller::task::blocking_on(ctx.catalog.runtime(), load_recent);
+    let c = ctx.clone();
+    let spawned = crate::app::spawn_local(async move {
+        let read = task.await.unwrap_or_default();
+        LOADING.set(false);
+        KEPT.with_borrow_mut(|kept| {
+            let mut picks = kept.take().unwrap_or_default();
+            for r in read {
+                if !picks.iter().any(|p| item_key(&p.item) == item_key(&r.item)) {
+                    picks.push(r);
+                }
+            }
+            picks.truncate(RECENT);
+            *kept = Some(picks);
+        });
+        then(&c);
+        drop(busy);
+    });
+    if let Err(e) = spawned {
+        LOADING.set(false);
+        log!("quick search: recent picks: {e}");
+    }
+}
+
+/// The open box shows the recent picks, if its field is still empty and showed none.
+fn refresh_recent(ctx: &Rc<Ctx>) {
+    if let Some(quick) = BOX.with_borrow(Clone::clone)
+        && quick.ui.global::<QuickData>().get_state() == QuickState::Fresh
+    {
+        show_recent(ctx, &quick);
+    }
+}
+
+/// The recent picks in their file, newest first; none when it's missing or unreadable.
+pub fn load_recent() -> Vec<Recent> {
     std::fs::read(recent_file())
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
 
-/// Puts `pick` first among the recent picks, once, and keeps the newest `RECENT`.
+/// Puts `pick` first among the recent picks, once, and keeps the newest `RECENT`; saved off
+/// this thread, in order.
 fn remember(pick: &Recent) {
-    let mut picks = load_recent();
+    let mut picks = kept().unwrap_or_default();
     picks.retain(|r| item_key(&r.item) != item_key(&pick.item));
     picks.insert(0, pick.clone());
     picks.truncate(RECENT);
@@ -862,14 +1024,15 @@ fn remember(pick: &Recent) {
         RECENT_SHOWN.set(Some(picks));
         return;
     }
-    match serde_json::to_vec(&picks) {
+    KEPT.set(Some(picks.clone()));
+    featherplay_controller::task::write_in_order(move || match serde_json::to_vec(&picks) {
         Ok(bytes) => {
             if let Err(e) = featherplay_store::write_atomic(&recent_file(), &bytes) {
                 log!("quick search: keeping the recent picks: {e}");
             }
         }
         Err(e) => log!("quick search: recent picks: {e}"),
-    }
+    });
 }
 
 fn item_key(item: &HomeItem) -> (u8, &str) {

@@ -255,6 +255,15 @@ impl Fixtures {
         Ok(out)
     }
 
+    /// The recorded library songs.
+    pub fn library_songs(&self) -> Result<Vec<Track>, ApiError> {
+        if let Some(d) = &self.demo {
+            return Ok(d.liked_songs());
+        }
+        convert::library_songs(&[self.raw("library_songs")?])
+    }
+
+    /// The artist recording's, standing for a subscription (the account recorded has none).
     pub fn library_artists(&self) -> Result<Vec<ArtistSummary>, ApiError> {
         if let Some(d) = &self.demo {
             return Ok(d.library_artists());
@@ -295,6 +304,11 @@ impl Fixtures {
             pages: 1,
             entries,
             editable: own,
+            saved: if own {
+                None
+            } else {
+                convert::playlist_saved(&raw)
+            },
         })
     }
 
@@ -368,7 +382,7 @@ impl Fixtures {
         convert::artist_releases(&self.raw("artist_releases")?)
     }
 
-    /// Songs and playlists are recorded; albums and artists come from the album and
+    /// Songs, videos and playlists are recorded; albums and artists come from the album and
     /// artist recordings.
     pub fn search(&self, filter: SearchFilter) -> Result<SearchResults, ApiError> {
         if let Some(d) = &self.demo {
@@ -377,6 +391,9 @@ impl Fixtures {
         let mut out = SearchResults::default();
         match filter {
             SearchFilter::Songs => out.songs = convert::search_songs(&self.raw("search_songs")?)?,
+            SearchFilter::Videos => {
+                out.songs = convert::search_videos(&self.raw("search_videos")?)?
+            }
             SearchFilter::Playlists => {
                 out.playlists = convert::search_playlists(&self.raw("search_playlists")?)?
             }

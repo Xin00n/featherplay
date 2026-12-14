@@ -10,19 +10,20 @@
 //! again.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use featherplay_core::model::{AlbumId, Track, TrackId};
 use featherplay_core::tr;
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Image, Model, VecModel};
 
 use crate::app::Ctx;
 use crate::controller::{Action, PlayerState, PlayingFrom, QueueAction};
 use crate::router::Page;
 use crate::song_menu;
 use crate::ui::{
-    AppWindow, FieldBands, Frame, LyricsData, NowPlayingData, Player, SongMenu, Theme,
+    AppWindow, FieldBands, Frame, LyricsData, NowPlayingData, PageKind, Player, SongMenu, Theme,
+    TrackRow,
 };
 use crate::ui_bridge::{model, to_rows};
 use crate::{follow, lyrics};
@@ -30,6 +31,9 @@ use crate::{follow, lyrics};
 mod backdrop;
 mod landing;
 
+pub(crate) use backdrop::{
+    release_for_hide as release_backdrop, restore_after_hide as restore_backdrop,
+};
 pub use landing::Colours;
 
 /// The cover's largest size beside the side panel, in logical pixels (`Theme.nowplaying-cover`).
@@ -41,6 +45,14 @@ const COVER_WIDE: u32 = 560;
 const ROW_COVER: u32 = 40;
 /// A queue shorter than this gets "More like this" in Home's band (`hero.rs::HERO_COLUMN`).
 const SHORT_QUEUE: usize = 3;
+/// Slot name for `NowPlayingData.cover` in `Covers::single`.
+const COVER_SLOT: &str = "now playing cover";
+/// Maximum cached related-track lists kept for the session.
+const RELATED_CAP: usize = 32;
+/// Maximum song IDs remembered as asked-ahead for related tracks.
+const ASKED_AHEAD_CAP: usize = 512;
+/// Maximum cached album years kept for the session.
+const YEARS_CAP: usize = 512;
 
 #[derive(Default)]
 struct State {
@@ -51,11 +63,79 @@ struct State {
     cover_url: String,
     /// Related tracks by seed; `None` while the request runs.
     related: HashMap<TrackId, Option<Vec<Track>>>,
+    /// Insertion order for `related` eviction.
+    related_order: VecDeque<TrackId>,
     /// The songs whose related tracks were asked for ahead of the tab (`ask_ahead`).
-    asked_ahead: Vec<TrackId>,
+    asked_ahead: HashSet<TrackId>,
+    /// Insertion order for `asked_ahead` eviction.
+    asked_ahead_order: VecDeque<TrackId>,
     /// Album years, and whether the album's page calls it a single; the year `None` while the
     /// request runs or when the album has none.
     years: HashMap<AlbumId, (Option<String>, bool)>,
+    /// Insertion order for `years` eviction.
+    years_order: VecDeque<AlbumId>,
+    /// Currently displayed `NowPlayingData.related` model and its cover URLs.
+    related_rows: Option<Rc<VecModel<TrackRow>>>,
+    related_urls: Vec<Option<String>>,
+    /// Bumped when `related_rows` is replaced or its covers are released.
+    related_cover_gen: u64,
+    /// Covers for `related_rows` were released or deferred while hidden and need reloading.
+    related_covers_released: bool,
+}
+
+impl State {
+    fn insert_related(&mut self, id: TrackId, value: Option<Vec<Track>>) {
+        let is_new = !self.related.contains_key(&id);
+        if is_new {
+            let mut tries = self.related_order.len();
+            while self.related.len() >= RELATED_CAP && tries > 0 {
+                tries -= 1;
+                let Some(old) = self.related_order.pop_front() else {
+                    break;
+                };
+                if !self.related.contains_key(&old) {
+                    continue;
+                }
+                if self.track.as_ref() == Some(&old) || self.side_track.as_ref() == Some(&old) {
+                    self.related_order.push_back(old);
+                    continue;
+                }
+                self.related.remove(&old);
+            }
+            self.related_order.push_back(id.clone());
+        }
+        self.related.insert(id, value);
+    }
+
+    fn insert_asked_ahead(&mut self, id: TrackId) {
+        if self.asked_ahead.contains(&id) {
+            return;
+        }
+        while self.asked_ahead.len() >= ASKED_AHEAD_CAP {
+            let Some(old) = self.asked_ahead_order.pop_front() else {
+                self.asked_ahead.clear();
+                break;
+            };
+            self.asked_ahead.remove(&old);
+        }
+        self.asked_ahead.insert(id.clone());
+        self.asked_ahead_order.push_back(id);
+    }
+
+    fn insert_year(&mut self, id: AlbumId, value: (Option<String>, bool)) {
+        let is_new = !self.years.contains_key(&id);
+        if is_new {
+            while self.years.len() >= YEARS_CAP {
+                let Some(old) = self.years_order.pop_front() else {
+                    self.years.clear();
+                    break;
+                };
+                self.years.remove(&old);
+            }
+            self.years_order.push_back(id.clone());
+        }
+        self.years.insert(id, value);
+    }
 }
 
 thread_local! {
@@ -142,24 +222,53 @@ fn cover_px(ui: &AppWindow) -> u32 {
     }
 }
 
-/// Loads the current track's cover at the size the page draws it; `url` is the one the page
-/// shows (`State::cover_url`). Nothing is set if the track or the size has changed by the
-/// time it's in, so a late load at the other size never replaces the right one.
+/// Loads the current track's cover at the size the page draws it, registered with `Covers::single`
+/// so leaving the page or hiding the window releases the decoded art and returning restores it
+/// through `landing`. `url` is the one the page shows (`State::cover_url`). Nothing is set if the
+/// track or the size has changed by the time it's in, so a late load at the other size never
+/// replaces the right one. When it can't be loaded, the page doesn't keep the last song's art:
+/// it shows the song's cover at the bar's size, or no art when that fails too (`fallback`).
 fn load_cover(ctx: &Rc<Ctx>, url: String) {
     let Some(ui) = ctx.window() else { return };
+    let px = cover_px(&ui);
     if url.is_empty() {
+        ctx.covers
+            .single(PageKind::NowPlaying, COVER_SLOT, "", px, |_| {});
         return;
     }
-    let px = cover_px(&ui);
     let c = ctx.clone();
     let wanted = url.clone();
-    ctx.covers.load(&url, px, move |img| {
-        let Some(ui) = c.window() else { return };
-        let still = STATE.with(|s| s.borrow().cover_url == wanted) && cover_px(&ui) == px;
-        if still {
-            landing::art_in(&c, &wanted, img);
-        }
-    });
+    ctx.covers
+        .try_single(PageKind::NowPlaying, COVER_SLOT, &url, px, move |img| {
+            let Some(ui) = c.window() else { return };
+            if let Some(img) = &img
+                && img.size().width == 0
+            {
+                ui.global::<NowPlayingData>().set_cover(img.clone());
+                return;
+            }
+            let still = STATE.with(|s| s.borrow().cover_url == wanted) && cover_px(&ui) == px;
+            match img {
+                Some(img) if still => landing::art_in(&c, &wanted, img),
+                None if still => fallback(&c, &wanted),
+                _ => {}
+            }
+        });
+}
+
+/// The cover at `url` couldn't be loaded at the page's size: the bar's copy of it (in memory
+/// when the bar has shown it, a smaller file otherwise), drawn larger, or the page's empty
+/// cover, as for a song with no art. Through `landing`, with the song's colours.
+fn fallback(ctx: &Rc<Ctx>, url: &str) {
+    let Some(ui) = ctx.window() else { return };
+    let c = ctx.clone();
+    let wanted = url.to_owned();
+    ctx.covers
+        .try_load(url, crate::bar::cover_px(&ui), move |img| {
+            if STATE.with(|s| s.borrow().cover_url == wanted) {
+                landing::art_in(&c, &wanted, img.unwrap_or_default());
+            }
+        });
 }
 
 /// The colours of the cover at `url` are known (`follow`): set now, or on Now playing with
@@ -237,6 +346,7 @@ pub fn player_changed(ctx: &Rc<Ctx>, state: &PlayerState) {
     if ctx.current_page() == Page::NowPlaying {
         show(ctx, state);
     } else {
+        follow_cover(ctx, state.current.as_ref());
         side_changed(ctx, state);
     }
 }
@@ -264,8 +374,88 @@ fn side_changed(ctx: &Rc<Ctx>, state: &PlayerState) {
     }
 }
 
-/// Signed in or out.
-pub fn account_changed(_ctx: &Rc<Ctx>, _signed_in: bool) {}
+/// Prunes cached related-track lists for non-current songs and drops `NowPlayingData.related`
+/// covers (keeping GPU-drawn rows if the Related tab is open) when the window has been hidden
+/// long enough to let go of kept memory (`memory::let_go_of_kept`).
+pub fn release_memory(ctx: &Ctx) {
+    let current = ctx.with_player(|s| s.and_then(|s| s.current.as_ref()).map(|t| t.id.clone()));
+    let related_tab_open = ctx
+        .window()
+        .is_some_and(|ui| ui.global::<NowPlayingData>().get_tab() == 1);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let keep = |id: &TrackId| {
+            current.as_ref() == Some(id)
+                || s.track.as_ref() == Some(id)
+                || s.side_track.as_ref() == Some(id)
+        };
+        let keep_ids: Vec<TrackId> = s.related.keys().filter(|id| keep(id)).cloned().collect();
+        s.related.retain(|id, _| keep_ids.contains(id));
+        s.related.shrink_to_fit();
+        s.related_order.retain(|id| keep_ids.contains(id));
+        s.related_order.shrink_to_fit();
+
+        s.related_cover_gen = s.related_cover_gen.wrapping_add(1);
+        if let Some(rows) = s.related_rows.as_ref() {
+            let mut need_restore = false;
+            for i in 0..rows.row_count() {
+                let Some(mut row) = rows.row_data(i) else {
+                    continue;
+                };
+                if row.cover.size().width == 0 {
+                    if s.related_urls.get(i).and_then(Option::as_ref).is_some() {
+                        need_restore = true;
+                    }
+                    continue;
+                }
+                if related_tab_open && i_slint_renderer_skia::is_cover_on_gpu(&row.cover) {
+                    continue;
+                }
+                row.cover = Image::default();
+                rows.set_row_data(i, row);
+                need_restore = true;
+            }
+            s.related_covers_released |= need_restore;
+        }
+    });
+}
+
+/// Reloads covers for `NowPlayingData.related` released during hide when the window shows again.
+pub fn restore_related_covers(ctx: &Ctx) {
+    if crate::memory::is_hidden() {
+        return;
+    }
+    let work = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if !std::mem::take(&mut s.related_covers_released) {
+            return None;
+        }
+        let rows = s.related_rows.clone()?;
+        Some((rows, s.related_urls.clone(), s.related_cover_gen))
+    });
+    if let Some((rows, urls, generation)) = work {
+        fill_related_covers(ctx, &rows, &urls, generation);
+    }
+}
+
+/// Signed in or out: related tracks belong to the session.
+pub fn account_changed(_ctx: &Rc<Ctx>, _signed_in: bool) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.related.clear();
+        s.related.shrink_to_fit();
+        s.related_order.clear();
+        s.related_order.shrink_to_fit();
+        s.asked_ahead.clear();
+        s.asked_ahead.shrink_to_fit();
+        s.asked_ahead_order.clear();
+        s.asked_ahead_order.shrink_to_fit();
+        s.related_rows = None;
+        s.related_urls.clear();
+        s.related_covers_released = false;
+        s.related_cover_gen = s.related_cover_gen.wrapping_add(1);
+    });
+}
 
 /// Fills the page for the current track, when it changed.
 fn show(ctx: &Rc<Ctx>, state: &PlayerState) {
@@ -279,20 +469,7 @@ fn show(ctx: &Rc<Ctx>, state: &PlayerState) {
         return;
     }
     STATE.with(|s| s.borrow_mut().track = id.cloned());
-
-    let url = track.and_then(|t| t.thumbnail.clone()).unwrap_or_default();
-    if STATE.with(|s| s.borrow().cover_url != url) {
-        STATE.with(|s| s.borrow_mut().cover_url = url.clone());
-        // On the page the last song's art stays until the new one's lands with its colours
-        // (`landing`); a song with no art has none to wait for.
-        if url.is_empty() || !data.get_page_shown() {
-            data.set_cover(Default::default());
-        }
-        // The wash comes from the cover's colour, which `follow` works out once per song
-        // whatever page is shown (`set_cover_colour`).
-        load_cover(ctx, url);
-    }
-
+    follow_cover(ctx, track);
     show_year(ctx, track);
     let frame = ui.global::<Frame>();
     // The side panel, or in a narrow window the Up next sheet in its place.
@@ -305,8 +482,32 @@ fn show(ctx: &Rc<Ctx>, state: &PlayerState) {
         show_related(ctx);
     } else {
         // Shown when the tab is picked, or the hidden side panel shown again.
-        data.set_related(Default::default());
+        clear_related_model(&data);
     }
+}
+
+/// The page's cover slot takes `track`'s cover when it's another, whatever page shows. Off
+/// the page nothing loads (`Covers::single` waits for the page), but the slot names the new
+/// cover: left on the last song's, opening the page would bring that art back from memory at
+/// once, and `landing` would put it over the new song's half a second later.
+fn follow_cover(ctx: &Rc<Ctx>, track: Option<&Track>) {
+    let Some(ui) = ctx.window() else { return };
+    let url = track
+        .and_then(|t| t.thumbnail.as_deref())
+        .unwrap_or_default();
+    if STATE.with(|s| s.borrow().cover_url == url) {
+        return;
+    }
+    STATE.with(|s| url.clone_into(&mut s.borrow_mut().cover_url));
+    // On the page the last song's art stays until the new one's lands with its colours
+    // (`landing`); a song with no art has none to wait for.
+    let data = ui.global::<NowPlayingData>();
+    if url.is_empty() || !data.get_page_shown() {
+        data.set_cover(Default::default());
+    }
+    // The wash comes from the cover's colour, which `follow` works out once per song
+    // whatever page is shown (`set_cover_colour`).
+    load_cover(ctx, url.to_owned());
 }
 
 /// The playing song's cover colour is known (`follow`; `None`: no cover): its wash, for the
@@ -364,7 +565,7 @@ pub(crate) fn show_year(ctx: &Rc<Ctx>, track: Option<&Track>) {
         None => {
             data.set_year("".into());
             data.set_single(false);
-            STATE.with(|s| s.borrow_mut().years.insert(album.clone(), (None, false)));
+            STATE.with(|s| s.borrow_mut().insert_year(album.clone(), (None, false)));
             let id = album.clone();
             ctx.load(
                 move |source| async move { source.album(&id).await },
@@ -378,8 +579,7 @@ pub(crate) fn show_year(ctx: &Rc<Ctx>, track: Option<&Track>) {
                     };
                     STATE.with(|s| {
                         s.borrow_mut()
-                            .years
-                            .insert(album.clone(), (year.clone(), single))
+                            .insert_year(album.clone(), (year.clone(), single))
                     });
                     let current = ctx.with_player(|s| {
                         s.and_then(|s| s.current.as_ref())
@@ -419,7 +619,7 @@ fn ask_ahead(state: &mut State, seed: &TrackId, queued: usize, shown: bool) -> b
         && !state.related.contains_key(seed)
         && !state.asked_ahead.contains(seed);
     if ask {
-        state.asked_ahead.push(seed.clone());
+        state.insert_asked_ahead(seed.clone());
     }
     ask
 }
@@ -431,7 +631,7 @@ fn show_related(ctx: &Rc<Ctx>) {
     data.set_error("".into());
     let Some(seed) = ctx.with_player(|s| s.and_then(|s| s.current.clone())) else {
         data.set_loading(false);
-        data.set_related(Default::default());
+        clear_related_model(&data);
         return;
     };
     let known = STATE.with(|s| s.borrow().related.get(&seed.id).cloned());
@@ -444,7 +644,7 @@ fn show_related(ctx: &Rc<Ctx>) {
         Some(None) => data.set_loading(true),
         None => {
             data.set_loading(true);
-            data.set_related(Default::default());
+            clear_related_model(&data);
             fetch_related(ctx, seed);
         }
     }
@@ -453,7 +653,7 @@ fn show_related(ctx: &Rc<Ctx>) {
 /// Asks for `seed`'s related tracks, into the cache; the Related tab shows them if it's open
 /// on the song by then, and Home's band fills a short queue with them.
 fn fetch_related(ctx: &Rc<Ctx>, seed: Track) {
-    STATE.with(|s| s.borrow_mut().related.insert(seed.id.clone(), None));
+    STATE.with(|s| s.borrow_mut().insert_related(seed.id.clone(), None));
     let id = seed.id.clone();
     ctx.load(
         move |source| async move { source.radio(&id).await },
@@ -480,8 +680,7 @@ fn fetch_related(ctx: &Rc<Ctx>, seed: Track) {
             };
             STATE.with(|s| {
                 s.borrow_mut()
-                    .related
-                    .insert(seed.id.clone(), Some(tracks.clone()))
+                    .insert_related(seed.id.clone(), Some(tracks.clone()))
             });
             // Home's band fills a short queue with them.
             crate::pages::home::related_changed(ctx);
@@ -496,14 +695,66 @@ fn fetch_related(ctx: &Rc<Ctx>, seed: Track) {
     );
 }
 
+fn clear_related_model(data: &NowPlayingData) {
+    data.set_related(Default::default());
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.related_rows = None;
+        s.related_urls.clear();
+        s.related_covers_released = false;
+        s.related_cover_gen = s.related_cover_gen.wrapping_add(1);
+    });
+}
+
 fn fill_related(ctx: &Rc<Ctx>, tracks: &[Track]) {
     let Some(ui) = ctx.window() else { return };
-    let urls = tracks.iter().map(|t| t.thumbnail.clone()).collect();
+    let urls: Vec<Option<String>> = tracks.iter().map(|t| t.thumbnail.clone()).collect();
     let (rows, model) = model(to_rows(tracks));
     ui.global::<NowPlayingData>().set_related(model);
     crate::prepare::rows_changed(crate::ui::SongList::Related);
-    ctx.covers
-        .fill(&rows, urls, ROW_COVER, |row, img| row.cover = img);
+    let hidden = crate::memory::is_hidden();
+    let generation = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.related_cover_gen = s.related_cover_gen.wrapping_add(1);
+        s.related_rows = Some(rows.clone());
+        s.related_urls = urls.clone();
+        s.related_covers_released = hidden;
+        s.related_cover_gen
+    });
+    if !hidden {
+        fill_related_covers(ctx, &rows, &urls, generation);
+    }
+}
+
+fn fill_related_covers(
+    ctx: &Ctx,
+    rows: &Rc<VecModel<TrackRow>>,
+    urls: &[Option<String>],
+    generation: u64,
+) {
+    for (i, url) in urls.iter().enumerate() {
+        let Some(url) = url.as_deref() else { continue };
+        let Some(row) = rows.row_data(i) else {
+            continue;
+        };
+        if row.cover.size().width > 0 {
+            continue;
+        }
+        let weak = Rc::downgrade(rows);
+        let id = row.id;
+        ctx.covers.load(url, ROW_COVER, move |img| {
+            if STATE.with(|s| s.borrow().related_cover_gen != generation) {
+                return;
+            }
+            let Some(rows) = weak.upgrade() else { return };
+            if let Some(mut row) = rows.row_data(i)
+                && row.id == id
+            {
+                row.cover = img;
+                rows.set_row_data(i, row);
+            }
+        });
+    }
 }
 
 #[cfg(test)]

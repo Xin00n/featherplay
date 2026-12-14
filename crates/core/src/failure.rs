@@ -19,6 +19,10 @@ pub enum FailKind {
     /// The helpers (yt-dlp and deno) couldn't be downloaded: every song would fail the same
     /// way until they are, so the player stops on this one instead of skipping on.
     Setup(HelperFault),
+    /// YouTube asked to sign in to confirm the viewer isn't a bot (often on a VPN or proxy
+    /// IP): every song on this network fails the same way until the user signs in or changes
+    /// VPN/proxy, so the player stops on this one instead of skipping on.
+    BotCheck { signed_in: bool },
 }
 
 /// Why the helpers couldn't be downloaded, which picks the toast's words.
@@ -74,6 +78,10 @@ pub enum StopCause {
     Other,
     /// The helpers couldn't be downloaded.
     Setup(HelperFault),
+    /// YouTube asked for a bot-check sign-in on this network/VPN.
+    BotCheck {
+        signed_in: bool,
+    },
 }
 
 /// The cause of a stop after the failures in `streak` (oldest first). One broken resolve
@@ -87,6 +95,11 @@ pub fn stop_cause(streak: &[FailKind]) -> StopCause {
     });
     if let Some(fault) = setup {
         StopCause::Setup(fault)
+    } else if let Some(signed_in) = streak.iter().rev().find_map(|k| match k {
+        FailKind::BotCheck { signed_in } => Some(*signed_in),
+        _ => None,
+    }) {
+        StopCause::BotCheck { signed_in }
     } else if streak.contains(&FailKind::Broken) {
         StopCause::Broken
     } else if !streak.is_empty()
@@ -112,6 +125,11 @@ pub enum Notice {
     CouldNotPlay,
     /// The helpers couldn't be downloaded, and why. The next song played tries again.
     HelpersFailed(HelperFault),
+    /// YouTube asked for a bot-check sign-in on this network/VPN. `signed_in`: an account
+    /// was already signed in and its request failed too.
+    BotCheck {
+        signed_in: bool,
+    },
 }
 
 /// The toast while a first run downloads the helpers and a song waits for them.
@@ -158,6 +176,7 @@ pub fn notice(cause: StopCause, helpers_tried: bool) -> Notice {
         StopCause::Unavailable => Notice::Unavailable,
         StopCause::Other => Notice::CouldNotPlay,
         StopCause::Setup(fault) => Notice::HelpersFailed(fault),
+        StopCause::BotCheck { signed_in } => Notice::BotCheck { signed_in },
     }
 }
 
@@ -182,6 +201,12 @@ impl Notice {
             }
             Notice::HelpersFailed(HelperFault::NoSpace) => {
                 crate::tr!("Couldn't save helpers. Is the disk full?")
+            }
+            Notice::BotCheck { signed_in: false } => {
+                crate::tr!("YouTube wants a sign-in. Sign in or change VPN/proxy.")
+            }
+            Notice::BotCheck { signed_in: true } => {
+                crate::tr!("YouTube blocked this network. Try another VPN or proxy.")
             }
         }
     }

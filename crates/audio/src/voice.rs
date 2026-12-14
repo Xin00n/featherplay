@@ -16,7 +16,7 @@
 //! overwrite samples the reader is copying at that moment, the reader sees `seek_seq` move
 //! once it's done and drops what it copied.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,7 @@ use crate::dsp::BusControls;
 use crate::glitches::Glitches;
 use crate::media::Cancel;
 use crate::silence::Silences;
-use crate::stretch::{MAX_SPEED, MIN_SPEED};
+use crate::stretch::{MAX_SPEED, MIN_SPEED, Stretch};
 
 mod decode;
 mod ring;
@@ -44,10 +44,12 @@ const BATCH: usize = 4096;
 /// Most samples the audio thread takes from the ring at once (~23 ms of 44.1 kHz stereo).
 const TAKE: usize = 2048;
 /// Frames of silence output per step while paused or starved.
-const SILENCE_FRAMES: usize = 256;
+pub(crate) const SILENCE_FRAMES: usize = 256;
 /// How much the ring holds. The decoder fills it, and the audio thread wakes it once it's
-/// half empty: a decoder held up for up to ~0.75 s (a busy machine) still doesn't starve
-/// the output.
+/// below three quarters full: a decoder held up for up to ~1.1 s (a busy machine) still
+/// doesn't starve the output. Woken at half, 0.75 s was enough to run it dry beside three
+/// builds (2026-11-28); three quarters costs ~2.7 refills a second instead of ~1.3, each
+/// half the size, the same decoding in all.
 const RING: Duration = Duration::from_millis(1500);
 /// `end` while the decoder hasn't reached the end of the stream.
 const NO_END: u64 = u64::MAX;
@@ -93,7 +95,7 @@ pub(crate) struct Controls {
     #[cfg(test)]
     pub sources: std::sync::atomic::AtomicUsize,
     /// What the null output plays, kept while `Some` (`AudioEngine::capture`). For tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub capture: Arc<Mutex<Option<Vec<f32>>>>,
 }
 
@@ -109,7 +111,7 @@ impl Controls {
             glitches: Arc::default(),
             #[cfg(test)]
             sources: Default::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             capture: Arc::default(),
         }
     }
@@ -210,6 +212,19 @@ pub(crate) struct VoiceShared {
     /// The voice that follows this one with no gap (`AudioEngine::join_next`): its source
     /// goes on into it at the end. The engine sets it; the audio thread only tries the lock.
     next: Mutex<Option<Arc<VoiceShared>>>,
+    /// A stretcher made off the audio thread for the source to take at its next refill
+    /// (`offer_stretch`, `take_stretch`); null when none waits.
+    stretch: AtomicPtr<Stretch>,
+    /// The source holds a stretcher: none needs offering.
+    stretching: AtomicBool,
+}
+
+impl Drop for VoiceShared {
+    fn drop(&mut self) {
+        drop(self.take_stretch());
+        #[cfg(test)]
+        ring::dropped(self);
+    }
 }
 
 impl VoiceShared {
@@ -251,7 +266,43 @@ impl VoiceShared {
             starved: AtomicBool::new(false),
             cancel: Mutex::new(None),
             next: Mutex::new(None),
+            stretch: AtomicPtr::new(std::ptr::null_mut()),
+            stretching: AtomicBool::new(false),
         }
+    }
+
+    /// The speed left 1.0: a stretcher for the voice's source, made here because the audio
+    /// thread never allocates (~75 KB at 48 kHz stereo, which every source held from its
+    /// start before 2026-12-04, at 1.0 too). The source takes it at its next refill, and plays
+    /// at 1.0 until then. Nothing when its source has one, one waits already, or the format
+    /// isn't known yet (the source makes its own then, `source`).
+    pub fn offer_stretch(&self) {
+        let Some((channels, rate)) = self.format.get() else {
+            return;
+        };
+        if self.stretching.load(Ordering::Relaxed)
+            || !self.stretch.load(Ordering::Acquire).is_null()
+        {
+            return;
+        }
+        let made = Box::into_raw(Box::new(Stretch::new(channels.get(), rate.get())));
+        let none = std::ptr::null_mut();
+        if self
+            .stretch
+            .compare_exchange(none, made, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            // SAFETY: `made` came from `Box::into_raw` above and was never published.
+            drop(unsafe { Box::from_raw(made) });
+        }
+    }
+
+    /// The stretcher offered, if one waits: on the audio thread, with no allocation or lock.
+    fn take_stretch(&self) -> Option<Box<Stretch>> {
+        let taken = self.stretch.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        // SAFETY: a non-null pointer here came from `Box::into_raw` in `offer_stretch`, and
+        // the swap gave it to this caller alone.
+        (!taken.is_null()).then(|| unsafe { Box::from_raw(taken) })
     }
 
     pub fn position(&self) -> Duration {
@@ -326,6 +377,12 @@ impl VoiceShared {
     pub fn music_end(&self) -> Option<Duration> {
         let ms = self.music_end_ms.load(Ordering::Relaxed);
         (ms != UNKNOWN).then(|| Duration::from_millis(ms))
+    }
+
+    /// Sets where the track's music ends (from cached silences or the tail scan).
+    pub fn set_music_end(&self, end: Duration) {
+        let ms = u64::try_from(end.as_millis()).unwrap_or(UNKNOWN - 1);
+        self.music_end_ms.store(ms, Ordering::Relaxed);
     }
 
     /// The track's silent runs, the first time it's asked once the scan has found them.

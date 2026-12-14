@@ -1,14 +1,14 @@
 //! Compiles the Slint UI, renders the Tri-vane logo into `featherplay.ico` and its light
 //! variant into `featherplay-light.ico` in `OUT_DIR` (`chrome::set_icon` picks one at runtime
 //! by the taskbar's theme) and embeds the dark `.ico` into the exe as its icon resource,
-//! which Explorer shows. Both logos also go to `installer-small{,-light}.png` and
+//! which Explorer shows, with the exe's manifest (`MANIFEST`). Both logos also go to `installer-small{,-light}.png` and
 //! `installer-panel{,-light}.png`, the installer's wizard images. For Linux the dark logo
 //! goes to `hicolor/<size>.png` as well, the icons the Linux packages install.
 //!
 //! The translations in `po/<lang>/LC_MESSAGES/featherplay.po` are bundled twice: Slint
 //! compiles them into the UI's `@tr` strings, and `catalog.rs` in `OUT_DIR` holds them for
-//! the strings Rust shows (`featherplay_core::i18n`, loaded by `src/language.rs`). Only a
-//! debug build has the test language's strings, in both.
+//! the strings Rust shows (`featherplay_core::i18n`, loaded by `src/language.rs`), those
+//! alone. Only a debug build has the test language's strings, in both.
 #![allow(
     clippy::print_stdout,
     reason = "cargo reads a build script's instructions from its stdout"
@@ -32,6 +32,21 @@ const SIZES: [(u32, &str); 6] = [
     (48, ""),
     (256, ""),
 ];
+
+/// The exe's manifest: every heap of the process, the CRT's that Skia, DirectWrite and the
+/// driver allocate from included, is a segment heap (Windows 10 2004 and later; older ones
+/// ignore it), which keeps less free memory committed than the default heap. Nothing else:
+/// the DPI awareness stays winit's call at start, and no `supportedOS` changes what Windows
+/// tells the app about its version.
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings xmlns:ws2020="http://schemas.microsoft.com/SMI/2020/WindowsSettings">
+      <ws2020:heapType>SegmentHeap</ws2020:heapType>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
 
 /// The Linux icon's sizes (the hicolor theme's usual ones), drawn the same way: 22 px from
 /// the 24 px drawing.
@@ -107,10 +122,25 @@ fn main() {
         }
     }
 
-    // Linux x86_64, release: the linker folds identical functions into one, as link.exe's
-    // /OPT:ICF does for the Windows exe; 0.3 MB less (2026-11-13). The default linker there
-    // is rust-lld; aarch64 links with the system's ld, which has no `--icf`.
     let target = |key: &str| std::env::var(key).unwrap_or_default();
+
+    // Windows, GPU build: Direct3D's DLLs (Skia's imports) load at the first call into them,
+    // so a window drawn by the processor never loads them. FXC (`d3dcompiler_47.dll`) isn't
+    // imported at all: the exe's own `D3DCompile` (main.rs) loads it at the first compile.
+    if target("CARGO_CFG_TARGET_ENV") == "msvc" && std::env::var_os("CARGO_FEATURE_GPU").is_some() {
+        for dll in ["d3d12.dll", "dxgi.dll"] {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
+        }
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
+
+    // Release: fold identical functions into one. rustc passes /OPT:REF,NOICF to link.exe
+    // by default on MSVC, so /OPT:ICF turns ICF back on; Linux x86_64 uses rust-lld
+    // (0.3 MB less, 2026-11-13), whereas aarch64 links with the system's ld, which has no
+    // `--icf`.
+    if target("CARGO_CFG_TARGET_ENV") == "msvc" && target("PROFILE") == "release" {
+        println!("cargo:rustc-link-arg-bins=/OPT:ICF");
+    }
     if target("CARGO_CFG_TARGET_OS") == "linux"
         && target("CARGO_CFG_TARGET_ARCH") == "x86_64"
         && target("PROFILE") == "release"
@@ -118,13 +148,21 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=-Wl,--icf=all");
     }
 
-    // Resource ID 1 is the first icon group, the one Explorer and the shell pick.
+    // Resource ID 1 is the first icon group, the one Explorer and the shell pick; type 24 ID 1
+    // is the exe's manifest, which Windows reads as the process starts.
     let rc = Path::new(&out).join("featherplay.rc");
-    let ico_path = ico.display().to_string().replace('\\', "/");
-    std::fs::write(&rc, format!("1 ICON \"{ico_path}\"\n")).expect("write rc");
+    let manifest = Path::new(&out).join("featherplay.manifest");
+    std::fs::write(&manifest, MANIFEST).expect("write manifest");
+    let path = |p: &Path| p.display().to_string().replace('\\', "/");
+    let (ico_path, manifest_path) = (path(&ico), path(&manifest));
+    std::fs::write(
+        &rc,
+        format!("1 ICON \"{ico_path}\"\n1 24 \"{manifest_path}\"\n"),
+    )
+    .expect("write rc");
     embed_resource::compile_for(&rc, ["featherplay"], embed_resource::NONE)
         .manifest_optional()
-        .expect("compile the icon resource");
+        .expect("compile the icon and manifest resources");
 }
 
 /// Per (context, id): the plural id ("" for none) and the forms in each language (`None`
@@ -197,13 +235,28 @@ fn languages(po: &Path, with_pseudo: bool) -> Vec<PathBuf> {
     dirs
 }
 
+/// The (context, id) of every string the Rust side marks (`tr!`, `trn!`), from where the
+/// template says each is used: the strings only the window's `@tr` uses (more than 40 % of
+/// them) are Slint's bundle's alone, as nothing could look them up here. The template is
+/// kept up to date by `po/update.sh` (the test `the_pot_holds_every_marked_string`).
+fn rust_strings(pot: &Path) -> std::collections::BTreeSet<(String, String)> {
+    let file = rspolib::pofile(pot).unwrap_or_else(|e| panic!("parse {}: {e}", pot.display()));
+    file.entries
+        .iter()
+        .filter(|e| e.occurrences.iter().any(|(f, _)| f.ends_with(".rs")))
+        .map(|e| (e.msgctxt.clone().unwrap_or_default(), e.msgid.clone()))
+        .collect()
+}
+
 /// The Rust source of a `featherplay_core::i18n::Catalog` with the languages in `dirs` and
-/// every translated string, sorted by (context, id) for the lookups' binary search.
+/// every translated string the Rust side marks (`rust_strings`), sorted by (context, id) for
+/// the lookups' binary search.
 fn catalog(dirs: &[PathBuf]) -> String {
     use rspolib::prelude::*;
 
     let mut languages = String::new();
     let mut entries = Entries::new();
+    let rust = rust_strings(Path::new("po/featherplay.pot"));
     for (i, dir) in dirs.iter().enumerate() {
         let code = dir
             .file_name()
@@ -234,6 +287,9 @@ fn catalog(dirs: &[PathBuf]) -> String {
                 None => vec![e.msgstr.clone().unwrap_or_default()],
             };
             let key = (e.msgctxt.clone().unwrap_or_default(), e.msgid.clone());
+            if !rust.contains(&key) {
+                continue;
+            }
             let slot = entries.entry(key).or_insert_with(|| {
                 (
                     e.msgid_plural.clone().unwrap_or_default(),

@@ -94,6 +94,7 @@ fn panel_track(r: &Value) -> Option<Track> {
         // The watch playlist carries no rating.
         like: LikeStatus::Indifferent,
         counterpart: None,
+        library: super::library::row_library(r),
     })
 }
 

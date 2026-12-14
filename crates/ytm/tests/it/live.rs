@@ -134,7 +134,7 @@ async fn live_reads() {
     // Library lists have no fixtures; check they parse. Counts only.
     let playlists = yt.library_playlists().await.expect("library playlists");
     let albums = yt.library_albums().await.expect("library albums");
-    let artists = yt.library_artists().await.expect("library artists");
+    let artists = yt.library_subscriptions().await.expect("subscriptions");
     println!(
         "library: {} playlists, {} albums, {} artists",
         playlists.len(),
@@ -430,9 +430,9 @@ async fn live_record_timed_lyrics() {
 
 /// The search the v0.1.0 release failed on ("exciting" in Songs: one row it couldn't read
 /// failed the whole page), or `FEATHERPLAY_SEARCH`, raw, into `FEATHERPLAY_RECORD_DIR`.
-/// `FEATHERPLAY_SEARCH_FILTER` picks `albums`, `artists` or `playlists` instead of songs. With
-/// `FEATHERPLAY_IDENTITY` (a `key()`), as that identity, only if the cookie's account switcher
-/// lists it. One read, two with an identity. Prints sizes only. Scrub it before committing.
+/// `FEATHERPLAY_SEARCH_FILTER` picks `videos`, `albums`, `artists` or `playlists` instead of
+/// songs. With `FEATHERPLAY_IDENTITY` (a `key()`), as that identity, only if the cookie's
+/// account switcher lists it. One read, two with an identity. Prints sizes only. Scrub it before committing.
 #[tokio::test]
 #[ignore = "live: needs FEATHERPLAY_COOKIES_FILE; records into FEATHERPLAY_RECORD_DIR, skips without it"]
 async fn live_record_search() {
@@ -443,6 +443,7 @@ async fn live_record_search() {
     let filter = std::env::var("FEATHERPLAY_SEARCH_FILTER").unwrap_or_else(|_| "songs".into());
     let f = match filter.as_str() {
         "songs" => SearchFilter::Songs,
+        "videos" => SearchFilter::Videos,
         "albums" => SearchFilter::Albums,
         "artists" => SearchFilter::Artists,
         "playlists" => SearchFilter::Playlists,
@@ -879,4 +880,140 @@ async fn live_played_song_is_in_the_history_then_removed() {
     let after = removal_tokens(&read().await, &video);
     println!("after the removal: {}", after.len());
     assert_eq!(after.len() + 1, before.len());
+}
+
+/// Records the library's Songs and the subscriptions (`FEmusic_liked_videos`,
+/// `FEmusic_library_corpus_artists`), their first pages, into `FEATHERPLAY_RECORD_DIR`
+/// (three reads: the account menu, for what to scrub, and the two pages). The account's
+/// name, handle and photo are replaced with placeholders before anything is written, and
+/// the test fails if any is left. Prints sizes and counts only.
+#[tokio::test]
+#[ignore = "live: needs FEATHERPLAY_COOKIES_FILE; records into FEATHERPLAY_RECORD_DIR, skips without it"]
+async fn live_record_library_lists() {
+    let Some(dir) = record_dir("live_record_library_lists") else {
+        return;
+    };
+    let yt = connect().await;
+    let me = yt.account_info().await.expect("account info");
+    let mine: Vec<String> = [Some(me.name), me.handle, me.photo]
+        .into_iter()
+        .flatten()
+        .filter(|s| s.len() > 2)
+        .collect();
+    let pages = [
+        ("library_songs", "FEmusic_liked_videos"),
+        ("library_subscriptions", "FEmusic_library_corpus_artists"),
+    ];
+    for (name, id) in pages {
+        let mut raw = yt.browse_raw(id, None, None).await.expect(name);
+        for (i, s) in mine.iter().enumerate() {
+            raw = raw.replace(s.as_str(), &format!("Scrubbed {i}"));
+        }
+        assert!(mine.iter().all(|s| !raw.contains(s.as_str())));
+        std::fs::write(dir.join(format!("{name}.raw.json")), &raw).expect("write");
+        println!("{name}: {} bytes", raw.len());
+    }
+    let songs = yt.library_songs().await.expect("library songs");
+    let artists = yt.library_subscriptions().await.expect("subscriptions");
+    println!(
+        "parsed: {} songs ({} with tokens), {} subscriptions",
+        songs.len(),
+        songs.iter().filter(|t| t.library.is_some()).count(),
+        artists.len()
+    );
+}
+
+/// Album, playlist and artist the library writes test touches: Homework, a public playlist
+/// of someone else's (the `playlist` fixture's), and Daft Punk.
+const SAVE_PLAYLIST: &str = "PLoQ2yyK6btZ8tlpaz4E2owmMT9yOUNM1q";
+
+/// Save to library, Subscribe and their reverts, each once, on the secondary account: a
+/// song on Homework that isn't saved, saved then removed, Homework saved then removed, a public playlist saved then
+/// removed, Daft Punk subscribed then unsubscribed. Eight writes, each revert sent even when
+/// its write failed, and a read after each pair to check it's back (with the subscriptions
+/// read while subscribed, and recorded with `FEATHERPLAY_RECORD_DIR`). Anything already
+/// saved or subscribed is left alone. Prints outcomes only.
+#[tokio::test]
+#[ignore = "live: needs FEATHERPLAY_COOKIES_FILE; saves and subscribes, then reverts each once"]
+async fn live_library_writes_then_revert() {
+    let yt = connect().await;
+    // Homework (the `album` fixture's).
+    let album_id = featherplay_core::model::AlbumId("MPREb_dMHztPsrDgN".into());
+    let album = yt.album(&album_id).await.expect("album");
+    // The album's first song that isn't saved (Daftendirekt, the rating test's, is).
+    let target = album
+        .tracks
+        .iter()
+        .find(|t| t.library.as_ref().is_some_and(|l| !l.saved))
+        .map(|t| t.id.clone())
+        .expect("a song on the album that isn't saved");
+    let song = |a: &featherplay_ytm::Album| {
+        a.tracks
+            .iter()
+            .find(|t| t.id == target)
+            .and_then(|t| t.library.clone())
+            .expect("the song's library tokens")
+    };
+
+    // The song.
+    let before = song(&album);
+    println!("song: {}", target.0);
+    let saved = yt.song_library(&before.add).await;
+    let removed = yt.song_library(&before.remove).await;
+    println!("song: save {saved:?}, remove {removed:?}");
+    let after = song(&yt.album(&album_id).await.expect("album"));
+    println!("song: saved after the revert: {}", after.saved);
+
+    // The album, by its audio playlist.
+    assert_eq!(
+        album.saved,
+        Some(false),
+        "Homework is saved already; leaving it alone"
+    );
+    let list = album.playlist.clone().expect("the album's audio playlist");
+    let saved = yt.save_playlist_to_library(&list).await;
+    let removed = yt.remove_playlist_from_library(&list).await;
+    println!("album: save {saved:?}, remove {removed:?}");
+    let after = yt.album(&album_id).await.expect("album").saved;
+    println!("album: saved after the revert: {after:?}");
+
+    // Someone else's playlist.
+    let id = featherplay_core::model::PlaylistId(SAVE_PLAYLIST.into());
+    let (p, _) = yt.playlist_first(&id).await.expect("playlist");
+    assert_eq!(
+        p.saved,
+        Some(false),
+        "the playlist is saved already; leaving it alone"
+    );
+    let saved = yt.save_playlist_to_library(&id).await;
+    let removed = yt.remove_playlist_from_library(&id).await;
+    println!("playlist: save {saved:?}, remove {removed:?}");
+    let (p, _) = yt.playlist_first(&id).await.expect("playlist");
+    println!("playlist: saved after the revert: {:?}", p.saved);
+
+    // The artist.
+    let artist_id = album.summary.artists[0]
+        .id
+        .clone()
+        .expect("the album's artist");
+    let artist = yt.artist(&artist_id).await.expect("artist");
+    assert!(!artist.subscribed, "subscribed already; leaving it alone");
+    let channel = artist.subscribe_to().clone();
+    let on = yt.subscribe(&channel, true).await;
+    // While subscribed, the subscriptions list (one read), recorded with
+    // `FEATHERPLAY_RECORD_DIR`: the account follows nothing else.
+    let listed = yt.library_subscriptions().await.map(|a| a.len());
+    println!("artist: subscriptions while subscribed: {listed:?}");
+    if let Some(dir) = std::env::var_os("FEATHERPLAY_RECORD_DIR") {
+        let raw = yt
+            .browse_raw("FEmusic_library_corpus_artists", None, None)
+            .await;
+        let raw = raw.expect("subscriptions page");
+        let path = std::path::Path::new(&dir).join("library_subscriptions_one.raw.json");
+        std::fs::write(path, &raw).expect("write");
+    }
+    let off = yt.subscribe(&channel, false).await;
+    println!("artist: subscribe {on:?}, unsubscribe {off:?}");
+    let after = yt.artist(&artist_id).await.expect("artist").subscribed;
+    println!("artist: subscribed after the revert: {after}");
 }

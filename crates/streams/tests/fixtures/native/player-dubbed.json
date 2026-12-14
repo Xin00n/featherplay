@@ -1,0 +1,89 @@
+{
+ "playabilityStatus": {
+  "status": "OK"
+ },
+ "streamingData": {
+  "adaptiveFormats": [
+   {
+    "itag": 140,
+    "url": "https://rr1---sn-scrubbed.googlevideo.com/videoplayback?expire=1795400000&id=o-SCRUBBED&itag=140&source=youtube&requiressl=yes&xtags=acont%3Ddubbed-auto%3Alang%3Dbn&mime=audio%2Fmp4&gir=yes&c=VISIONOS&sparams=expire%2Cid%2Citag%2Csource%2Crequiressl%2Cxtags%2Cmime%2Cgir&lsig=SCRUBBED&sig=SCRUBBED",
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+    "averageBitrate": 129472,
+    "audioQuality": "AUDIO_QUALITY_MEDIUM",
+    "audioTrack": {
+     "displayName": "Bangla",
+     "id": "bn.10",
+     "audioIsDefault": false,
+     "isAutoDubbed": true
+    }
+   },
+   {
+    "itag": 140,
+    "url": "https://rr1---sn-scrubbed.googlevideo.com/videoplayback?expire=1795400000&id=o-SCRUBBED&itag=140&source=youtube&requiressl=yes&xtags=acont%3Ddubbed-auto%3Alang%3Dko&mime=audio%2Fmp4&gir=yes&c=VISIONOS&sparams=expire%2Cid%2Citag%2Csource%2Crequiressl%2Cxtags%2Cmime%2Cgir&lsig=SCRUBBED&sig=SCRUBBED",
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+    "averageBitrate": 129472,
+    "audioQuality": "AUDIO_QUALITY_MEDIUM",
+    "audioTrack": {
+     "displayName": "Korean",
+     "id": "ko.10",
+     "audioIsDefault": false,
+     "isAutoDubbed": true
+    }
+   },
+   {
+    "itag": 140,
+    "url": "https://rr1---sn-scrubbed.googlevideo.com/videoplayback?expire=1795400000&id=o-SCRUBBED&itag=140&source=youtube&requiressl=yes&xtags=acont%3Doriginal%3Alang%3Den-US&mime=audio%2Fmp4&gir=yes&c=VISIONOS&sparams=expire%2Cid%2Citag%2Csource%2Crequiressl%2Cxtags%2Cmime%2Cgir&lsig=SCRUBBED&sig=SCRUBBED",
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+    "averageBitrate": 129472,
+    "audioQuality": "AUDIO_QUALITY_MEDIUM",
+    "audioTrack": {
+     "displayName": "English (US) original",
+     "id": "en-US.4",
+     "audioIsDefault": true
+    }
+   },
+   {
+    "itag": 251,
+    "url": "https://rr1---sn-scrubbed.googlevideo.com/videoplayback?expire=1795400000&id=o-SCRUBBED&itag=251&source=youtube&requiressl=yes&xtags=acont%3Ddubbed-auto%3Alang%3Dbn&mime=audio%2Fwebm&gir=yes&c=VISIONOS&sparams=expire%2Cid%2Citag%2Csource%2Crequiressl%2Cxtags%2Cmime%2Cgir&lsig=SCRUBBED&sig=SCRUBBED",
+    "mimeType": "audio/webm; codecs=\"opus\"",
+    "averageBitrate": 125145,
+    "audioQuality": "AUDIO_QUALITY_MEDIUM",
+    "audioTrack": {
+     "displayName": "Bangla",
+     "id": "bn.10",
+     "audioIsDefault": false,
+     "isAutoDubbed": true
+    }
+   },
+   {
+    "itag": 251,
+    "url": "https://rr1---sn-scrubbed.googlevideo.com/videoplayback?expire=1795400000&id=o-SCRUBBED&itag=251&source=youtube&requiressl=yes&xtags=acont%3Ddubbed-auto%3Alang%3Dko&mime=audio%2Fwebm&gir=yes&c=VISIONOS&sparams=expire%2Cid%2Citag%2Csource%2Crequiressl%2Cxtags%2Cmime%2Cgir&lsig=SCRUBBED&sig=SCRUBBED",
+    "mimeType": "audio/webm; codecs=\"opus\"",
+    "averageBitrate": 126199,
+    "audioQuality": "AUDIO_QUALITY_MEDIUM",
+    "audioTrack": {
+     "displayName": "Korean",
+     "id": "ko.10",
+     "audioIsDefault": false,
+     "isAutoDubbed": true
+    }
+   },
+   {
+    "itag": 251,
+    "url": "https://rr1---sn-scrubbed.googlevideo.com/videoplayback?expire=1795400000&id=o-SCRUBBED&itag=251&source=youtube&requiressl=yes&xtags=acont%3Doriginal%3Alang%3Den-US&mime=audio%2Fwebm&gir=yes&c=VISIONOS&sparams=expire%2Cid%2Citag%2Csource%2Crequiressl%2Cxtags%2Cmime%2Cgir&lsig=SCRUBBED&sig=SCRUBBED",
+    "mimeType": "audio/webm; codecs=\"opus\"",
+    "averageBitrate": 110818,
+    "audioQuality": "AUDIO_QUALITY_MEDIUM",
+    "audioTrack": {
+     "displayName": "English (US) original",
+     "id": "en-US.4",
+     "audioIsDefault": true
+    }
+   }
+  ]
+ },
+ "videoDetails": {
+  "videoId": "_ArzSEWJVcE",
+  "lengthSeconds": "5400"
+ }
+}

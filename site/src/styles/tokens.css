@@ -254,6 +254,7 @@
   --t-hover: 0ms;
   --t-colour: 0ms;
   --t-glow: 0ms;
+  --t-glow-in: 0ms;
   --colour-easing: 0;
 }
 
@@ -285,6 +286,9 @@
   --t-lyrics: 300ms;
   --t-colour: 300ms;
   --t-toast: 220ms;
+  /* The lyrics' depth blur easing in and out, and the sung line's glow (lyrics.slint). */
+  --t-dof: 220ms;
+  --t-glow-in: 260ms;
   --press-scale: 0.96;
   --press-scale-play: 0.94;
   --ease-glide: cubic-bezier(0.22, 1.25, 0.36, 1);
@@ -304,6 +308,8 @@
     --t-panel: 0ms;
     --t-lyrics: 0ms;
     --t-toast: 120ms;
+    --t-dof: 0ms;
+    --t-glow-in: 0ms;
     --t-page: 120ms;
     --press-scale: 1;
     --press-scale-play: 1;

@@ -3,8 +3,13 @@
 featherplay sends no telemetry and has no server, only a static website. It connects to:
 
 - **YouTube Music and Google**, for your music, covers, streams and sign-in. Streams are
-  looked up without your account; only a song YouTube restricts by age is looked up again
-  as your signed-in account, as YouTube Music's own player does;
+  looked up without your account; only a song YouTube restricts by age, or a lookup that hits
+  YouTube's bot check on a VPN or proxy, is looked up again as your signed-in account, as
+  YouTube Music's own player does (a bot-checked route stays on the signed-in lookup for 30
+  minutes, or until you change your proxy or DNS setting). Signed in, a song you play for more
+  than a few seconds goes in your account's History, as it does from the web player, with
+  **Add what I play to my history** on (Settings > Account; on by default). Off or signed
+  out, featherplay reports no plays;
 - **GitHub**, to download yt-dlp and Deno in the background on the first run and to update
   yt-dlp; **featherplay's site and dl.deno.land** only when GitHub can't be reached on the
   first run (on Linux, yt-dlp comes from GitHub only);
@@ -25,8 +30,9 @@ featherplay sends no telemetry and has no server, only a static website. It conn
   song's title, artist, album and length, and in **Choose other lyrics** the words you search
   for;
 - **Google Translate**, only while lyrics are on screen and Translation or Romanization is
-  on. It gets the displayed lyric lines in batches and returns their English translation or
-  Latin-script rendering. Results are kept in memory for the session, not on disk;
+  on. It gets the displayed lyric lines in batches and returns their translation in the
+  app's language (or the one picked in Settings > Lyrics) or their Latin-script rendering. Results stay in memory for the session
+  and are never written to disk;
 - **SponsorBlock**, on by default, only for music videos and uploads (songs have nothing to
   skip). It asks by the first four characters of a hash of the video's ID, so the server
   doesn't learn which video you play;
@@ -55,13 +61,14 @@ because YouTube changes often. They live in `%LOCALAPPDATA%\featherplay\sidecars
 
 ## Where it keeps things
 
-Your YouTube Music session, your Last.fm session, your ListenBrainz token and the local API's
-token are kept in Windows Credential Manager, or on Linux in your keyring.
+Your YouTube Music session, your Last.fm session and API key, your ListenBrainz token, the local API's
+token and your proxy's user name and password are kept in Windows Credential Manager, or on Linux in your keyring.
 
 | | Windows | Linux |
 |---|---|---|
-| Settings (including whether translation and romanization are on), the play queue, scrobbles waiting to be sent, the lyrics' timing and picks per song | `%APPDATA%\featherplay` | `~/.config/featherplay` |
-| Covers, the library's pages, the helpers, quick search's last picks (on Windows, the sign-in window's data too) | `%LOCALAPPDATA%\featherplay` | `~/.cache/featherplay` |
+| Settings (including whether translation and romanization are on, any custom proxy or Discord app ID you set), the play queue, scrobbles waiting to be sent, the lyrics' timing and picks per song | `%APPDATA%\featherplay` | `~/.config/featherplay` |
+| Listening history for the Stats page (stays on this PC, nothing is sent; optional one-time import from ListenBrainz) | `%APPDATA%\featherplay\stats` | `~/.config/featherplay/stats` |
+| Covers, the library's pages, the helpers, quick search's last picks (on Windows, compiled GPU shaders and the sign-in window's data too) | `%LOCALAPPDATA%\featherplay` | `~/.cache/featherplay` |
 | Logs | `%LOCALAPPDATA%\featherplay\logs` | `~/.local/state/featherplay/logs` |
 
 Signing in with your own browser uses a temporary profile in the cache folder (on Linux, for a

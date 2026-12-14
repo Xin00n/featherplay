@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use featherplay_core::model::Track;
 use featherplay_ytm::{ApiError, Charts, HomeItem, HomeShelf, MoodSection, Trend};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::app::Ctx;
 use crate::controller::{Action, PlayerState};
@@ -36,6 +36,14 @@ struct State {
     session: u64,
     /// The mood page's shelves, for its song lookups.
     mood: Vec<HomeShelf>,
+    /// Currently displayed `ExploreData.artists` model and its cover URLs, for releasing off-GPU
+    /// covers on hide when Explore is active and reloading them on unhide.
+    artist_rows: Option<Rc<VecModel<ChartArtistRow>>>,
+    artist_urls: Vec<Option<String>>,
+    /// Bumped whenever `artist_rows` is replaced or its covers are released.
+    artist_cover_gen: u64,
+    /// Covers for `artist_rows` were released or deferred while hidden and need reloading.
+    artist_covers_released: bool,
 }
 
 thread_local! {
@@ -88,13 +96,79 @@ pub fn open(ctx: &Rc<Ctx>, tab: ExploreTab) {
     }
 }
 
-/// Empties what the page shows, before another tab's content arrives.
+/// Empties what the page shows, before another tab's content arrives or when reclaiming hidden
+/// memory while Explore isn't active.
 fn clear(ctx: &Ctx) {
+    STATE.with_borrow_mut(|s| {
+        s.artist_rows = None;
+        s.artist_urls.clear();
+        s.artist_covers_released = false;
+        s.artist_cover_gen = s.artist_cover_gen.wrapping_add(1);
+    });
     let Some(ui) = ctx.window() else { return };
     let data = ui.global::<ExploreData>();
     data.set_shelves(ModelRc::default());
     data.set_artists(ModelRc::default());
     data.set_moods(ModelRc::default());
+}
+
+/// Drops Explore / Mood UI models and unmanaged covers when the window has been hidden long
+/// enough to reclaim kept memory (`memory::let_go_of_kept`). When Explore isn't active its UI
+/// models are cleared outright (rebuilt from cached tab state on revisit); when Explore is
+/// active, visible GPU-drawn chart artist covers stay so the first restored frame never flashes.
+pub fn release_memory(ctx: &Ctx) {
+    let page = ctx.current_page();
+    if !matches!(page, Page::Explore { .. }) {
+        clear(ctx);
+    } else {
+        STATE.with_borrow_mut(|s| {
+            s.artist_cover_gen = s.artist_cover_gen.wrapping_add(1);
+            let Some(rows) = s.artist_rows.as_ref() else {
+                return;
+            };
+            let mut need_restore = false;
+            for i in 0..rows.row_count() {
+                let Some(mut row) = rows.row_data(i) else {
+                    continue;
+                };
+                if row.item.cover.size().width == 0 {
+                    if s.artist_urls.get(i).and_then(Option::as_ref).is_some() {
+                        need_restore = true;
+                    }
+                    continue;
+                }
+                if i_slint_renderer_skia::is_cover_on_gpu(&row.item.cover) {
+                    continue;
+                }
+                row.item.cover = Image::default();
+                rows.set_row_data(i, row);
+                need_restore = true;
+            }
+            s.artist_covers_released |= need_restore;
+        });
+    }
+    if !matches!(page, Page::Mood { .. })
+        && let Some(ui) = ctx.window()
+    {
+        ui.global::<MoodData>().set_shelves(ModelRc::default());
+    }
+}
+
+/// Reloads chart artist covers dropped during hide when Explore is active and shows again.
+pub fn restore_covers(ctx: &Ctx) {
+    if crate::memory::is_hidden() || !matches!(ctx.current_page(), Page::Explore { .. }) {
+        return;
+    }
+    let work = STATE.with_borrow_mut(|s| {
+        if !std::mem::take(&mut s.artist_covers_released) {
+            return None;
+        }
+        let rows = s.artist_rows.clone()?;
+        Some((rows, s.artist_urls.clone(), s.artist_cover_gen))
+    });
+    if let Some((rows, urls, generation)) = work {
+        fill_artist_covers(ctx, &rows, &urls, generation);
+    }
 }
 
 /// One call for `tab` (charts for `country`, or the account's), unless one is on its way.
@@ -161,6 +235,7 @@ fn show(ctx: &Ctx, tab: ExploreTab) -> bool {
             data.set_shelves(shelf_rows(ctx, r, PageKind::Explore));
             data.set_artists(ModelRc::default());
             data.set_moods(ModelRc::default());
+            None
         }),
         ExploreTab::Charts => s.charts.as_ref().map(|c| {
             data.set_shelves(shelf_rows(
@@ -168,23 +243,49 @@ fn show(ctx: &Ctx, tab: ExploreTab) -> bool {
                 &c.shelves[..c.shelves.len().min(1)],
                 PageKind::Explore,
             ));
-            data.set_artists(artist_rows(ctx, c));
+            let (rows, model, urls) = artist_rows(c);
+            data.set_artists(model);
             let names: Vec<SharedString> =
                 c.countries.iter().map(|k| k.name.as_str().into()).collect();
             data.set_countries(ModelRc::new(VecModel::from(names)));
             data.set_country(country_index(c));
             data.set_moods(ModelRc::default());
+            Some((rows, urls))
         }),
         ExploreTab::Moods => s.moods.as_ref().map(|m| {
             data.set_shelves(ModelRc::default());
             data.set_artists(ModelRc::default());
             data.set_moods(mood_groups(m));
+            None
         }),
     });
-    if shown.is_some() {
-        data.set_loading(STATE.with_borrow(|s| s.fetching[tab.index() as usize]));
+    let Some(artists) = shown else {
+        return false;
+    };
+    let hidden = crate::memory::is_hidden();
+    let generation = STATE.with_borrow_mut(|s| {
+        s.artist_cover_gen = s.artist_cover_gen.wrapping_add(1);
+        match &artists {
+            Some((rows, urls)) => {
+                s.artist_rows = Some(rows.clone());
+                s.artist_urls = urls.clone();
+                s.artist_covers_released = hidden;
+            }
+            None => {
+                s.artist_rows = None;
+                s.artist_urls.clear();
+                s.artist_covers_released = false;
+            }
+        }
+        s.artist_cover_gen
+    });
+    if let Some((rows, urls)) = artists
+        && !hidden
+    {
+        fill_artist_covers(ctx, &rows, &urls, generation);
     }
-    shown.is_some()
+    data.set_loading(STATE.with_borrow(|s| s.fetching[tab.index() as usize]));
+    true
 }
 
 /// The index of the shown country in the picker, -1 when the charts don't say.
@@ -221,7 +322,13 @@ fn shelf_rows(ctx: &Ctx, shelves: &[HomeShelf], page: PageKind) -> ModelRc<HomeS
     ModelRc::new(VecModel::from(rows))
 }
 
-fn artist_rows(ctx: &Ctx, c: &Charts) -> ModelRc<ChartArtistRow> {
+fn artist_rows(
+    c: &Charts,
+) -> (
+    Rc<VecModel<ChartArtistRow>>,
+    ModelRc<ChartArtistRow>,
+    Vec<Option<String>>,
+) {
     crate::sidebar::seen(
         c.artists
             .iter()
@@ -247,9 +354,38 @@ fn artist_rows(ctx: &Ctx, c: &Charts) -> ModelRc<ChartArtistRow> {
         .map(|a| a.artist.thumbnail.clone())
         .collect();
     let (rows, model) = model(rows);
-    ctx.covers
-        .fill(&rows, urls, ROW_COVER, |row, img| row.item.cover = img);
-    model
+    (rows, model, urls)
+}
+
+fn fill_artist_covers(
+    ctx: &Ctx,
+    rows: &Rc<VecModel<ChartArtistRow>>,
+    urls: &[Option<String>],
+    generation: u64,
+) {
+    for (i, url) in urls.iter().enumerate() {
+        let Some(url) = url.as_deref() else { continue };
+        let Some(row) = rows.row_data(i) else {
+            continue;
+        };
+        if row.item.cover.size().width > 0 {
+            continue;
+        }
+        let weak = Rc::downgrade(rows);
+        let id = row.item.id;
+        ctx.covers.load(url, ROW_COVER, move |img| {
+            if STATE.with_borrow(|s| s.artist_cover_gen != generation) {
+                return;
+            }
+            let Some(rows) = weak.upgrade() else { return };
+            if let Some(mut row) = rows.row_data(i)
+                && row.item.id == id
+            {
+                row.item.cover = img;
+                rows.set_row_data(i, row);
+            }
+        });
+    }
 }
 
 pub fn mood_groups(sections: &[MoodSection]) -> ModelRc<MoodGroup> {
@@ -342,8 +478,10 @@ pub fn player_changed(_ctx: &Rc<Ctx>, _state: &PlayerState) {}
 pub fn account_changed(ctx: &Rc<Ctx>, _signed_in: bool) {
     STATE.with_borrow_mut(|s| {
         let session = s.session + 1;
+        let artist_cover_gen = s.artist_cover_gen.wrapping_add(1);
         *s = State {
             session,
+            artist_cover_gen,
             ..State::default()
         };
     });

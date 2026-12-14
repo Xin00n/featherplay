@@ -166,3 +166,115 @@ fn settings_widen_and_index_their_sections_at_wide_windows() {
     });
     assert!(panel_at_padding, "the content doesn't start at the padding");
 }
+
+#[test]
+fn with_motion_clicking_an_index_entry_glides_smoothly_and_yields_to_manual_scroll() {
+    let scene = support::scene_at(1920, 1080, 1.0, "settings", false);
+    support::idle(&scene, 60);
+
+    let first_switch = label::any_where(&scene, |item, _| {
+        item.accessible_role() == AccessibleRole::Switch
+    })
+    .into_iter()
+    .next()
+    .expect("a switch on Settings");
+    let flick = crate::settings_shift::flickable_over(&first_switch).expect("Settings' Flickable");
+    let scrolled = || {
+        let f = flick
+            .downcast::<i_slint_core::items::Flickable>()
+            .expect("flickable");
+        -i_slint_core::items::Flickable::FIELD_OFFSETS
+            .content_y()
+            .apply_pin(f.as_pin_ref())
+            .get()
+            .0
+    };
+
+    let account = label::shown_where(&scene, |item, l| {
+        l == "Account" && item.accessible_role() == AccessibleRole::Button
+    });
+    let at = label::rect(account.first().expect("the index's Account")).center();
+
+    assert!(scrolled() < 1.0, "expected top before click");
+    support::click(&scene, LogicalPosition::new(at.x, at.y));
+
+    let mut samples = Vec::new();
+    for _ in 0..120 {
+        support::step(&scene);
+        samples.push(scrolled());
+    }
+    let end = *samples.last().unwrap();
+    assert!(end > 1000.0, "Account click didn't reach bottom: {end}");
+    assert!(
+        samples.iter().any(|&v| v > 20.0 && v < end - 20.0),
+        "index jump teleported instead of gliding: {samples:?}"
+    );
+    assert!(
+        samples.windows(2).all(|w| w[1] + 0.5 >= w[0]),
+        "glide moved backwards: {samples:?}"
+    );
+
+    // Click Playback to glide back up, then interrupt mid-glide with a wheel scroll down.
+    let playback = label::shown_where(&scene, |item, l| {
+        l == "Playback" && item.accessible_role() == AccessibleRole::Button
+    });
+    let top_at = label::rect(playback.first().expect("the index's Playback")).center();
+    support::click(&scene, LogicalPosition::new(top_at.x, top_at.y));
+    for _ in 0..10 {
+        support::step(&scene);
+    }
+    let mid = scrolled();
+    assert!(
+        mid > 20.0 && mid < end - 20.0,
+        "not mid-glide: {mid} vs {end}"
+    );
+
+    // Manual wheel scroll down interrupts the upward glide so it doesn't fight the user.
+    scene
+        .ui
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(900.0, 500.0),
+            delta_x: 0.0,
+            delta_y: -120.0,
+        });
+    for _ in 0..120 {
+        support::step(&scene);
+    }
+    let after = scrolled();
+    assert!(
+        after >= mid,
+        "upward glide kept fighting manual scroll down: mid={mid}, after={after}"
+    );
+
+    // Clicking short/bottom sections (Local API, Home) must stay marked on that section
+    // after the glide finishes instead of jumping to Window or Account.
+    let selected = |name: &str| {
+        let items = label::shown_where(&scene, |item, l| {
+            l == name && item.accessible_role() == AccessibleRole::Button
+        });
+        let item = items
+            .first()
+            .unwrap_or_else(|| panic!("no index entry {name:?}"));
+        item.accessible_string_property(
+            i_slint_core::accessibility::AccessibleStringProperty::ItemSelected,
+        )
+        .as_deref()
+            == Some("true")
+    };
+    for name in ["Local API", "Home"] {
+        let items = label::shown_where(&scene, |item, l| {
+            l == name && item.accessible_role() == AccessibleRole::Button
+        });
+        let c = label::rect(items.first().expect("index entry")).center();
+        support::click(&scene, LogicalPosition::new(c.x, c.y));
+        support::point(&scene, LogicalPosition::new(1200.0, 500.0));
+        for _ in 0..160 {
+            support::step(&scene);
+        }
+        assert!(
+            selected(name),
+            "{name:?} lost its active mark after the glide settled"
+        );
+    }
+}

@@ -7,6 +7,9 @@
 //! An artist's songs or videos (the artist page's "Show all") are playlists too, shown here
 //! with a header of the artist's: "All songs" or "Videos", the artist's name linking back, and
 //! the artist's photo, round (`open_from_artist`).
+//!
+//! Someone else's playlist has the header's bookmark, which saves it to the library
+//! (`saves::toggle_playlist`); the account's own and Liked songs don't.
 
 use std::cell::{Cell, RefCell};
 use std::ops::ControlFlow;
@@ -17,7 +20,7 @@ use featherplay_controller::catalog::Source;
 use featherplay_controller::place::Place;
 use featherplay_core::model::{PlaylistId, Track};
 use featherplay_core::tr;
-use featherplay_ytm::{ApiError, Playlist, PlaylistPart};
+use featherplay_ytm::{ApiError, Playlist, PlaylistPart, PlaylistSummary};
 use slint::ComponentHandle;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -27,15 +30,44 @@ use crate::follow;
 use crate::pages::ahead;
 use crate::pages::content::{self, Arriving, HEADER_COVER, TrackList};
 use crate::router::FromArtist;
-use crate::ui::{AppWindow, PlaylistData};
+use crate::ui::{AppWindow, PageKind, PlaylistData};
 
 pub mod reorder;
+
+const COVER_SLOT: &str = "playlist cover";
 
 thread_local! {
     static LIST: RefCell<Option<TrackList>> = const { RefCell::new(None) };
     /// `open`s, counted: a load's late pages never land in a later one's list, even on the
     /// same visit (Liked songs opens again for another account).
     static OPENED: Cell<u64> = const { Cell::new(0) };
+    /// The playlist shown, once its first page is in: what the bookmark saves.
+    static SHOWN: RefCell<Option<PlaylistSummary>> = const { RefCell::new(None) };
+}
+
+/// Drops decoded row covers held by the playlist's `TrackList` when leaving the page.
+pub fn release_covers() {
+    with_list(|l| l.release_covers());
+}
+
+/// Drops off-GPU decoded row covers while the window is hidden (`memory::let_go_of_kept`).
+pub fn release_off_gpu_covers() {
+    with_list(|l| l.release_off_gpu_covers());
+}
+
+/// Reloads row covers released during hide when the window shows again.
+pub fn restore_covers(covers: &crate::covers::Covers) {
+    with_list(|l| l.restore_covers(covers));
+}
+
+/// The list shows rows `first` to `last` (`TrackList::rows_shown`).
+pub fn rows_shown(covers: &crate::covers::Covers, first: i32, last: i32) {
+    with_list(|l| l.rows_shown(covers, first, last));
+}
+
+/// Updates `liked` on `rows` matching `id` without cloning non-matching `TrackRow`s.
+pub fn set_liked(rows: &slint::ModelRc<crate::ui::TrackRow>, id: &str, liked: bool) {
+    LIST.with(|l| content::set_liked_cell(l, rows, id, liked));
 }
 
 /// What a playlist's load sends from the runtime (`fetch`): each page as it's read, then
@@ -133,9 +165,7 @@ pub fn init(ctx: &Rc<Ctx>) {
         with_list(|l| l.shuffle(&c));
     });
     let c = ctx.clone();
-    data.on_like(move |i| {
-        with_list(|l| l.toggle_like(&c, i.max(0) as usize));
-    });
+    data.on_like(move |i| LIST.with(|l| content::toggle_like_cell(l, &c, i)));
     let c = ctx.clone();
     data.on_cover_needed(move |i| {
         with_list(|l| l.need_cover(&c.covers, i.max(0) as usize));
@@ -152,8 +182,14 @@ pub fn init(ctx: &Rc<Ctx>) {
     data.on_drop_picked(move |i| reorder::drop_picked(&c, i.max(0) as usize));
     let c = ctx.clone();
     data.on_move_picked(move |key| reorder::key_move(&c, key));
-    let c = ctx.clone();
     data.on_is_own(|id| crate::playlist_menu::owned(&id));
+    let c = ctx.clone();
+    data.on_save(move || {
+        if let Some(p) = SHOWN.with_borrow(Clone::clone) {
+            crate::saves::toggle_playlist(&c, p);
+        }
+    });
+    let c = ctx.clone();
     data.on_retry(move || {
         // While the stored session can't connect, this load waits for a reconnect.
         c.reconnect();
@@ -190,10 +226,15 @@ fn open_with(ctx: &Rc<Ctx>, id: &PlaylistId, from: Option<(&FromArtist, bool)>) 
     data.set_byline("".into());
     data.set_meta("".into());
     data.set_cover(Default::default());
+    ctx.covers
+        .single(PageKind::Playlist, COVER_SLOT, "", HEADER_COVER, |_| {});
     data.set_wash_dark(Default::default());
     data.set_wash_light(Default::default());
     data.set_tracks(Default::default());
     data.set_editable(false);
+    data.set_can_save(false);
+    data.set_saved(false);
+    SHOWN.with_borrow_mut(|s| *s = None);
     data.set_more_coming(false);
     data.set_dragging(false);
     data.set_picked_count(0);
@@ -248,6 +289,7 @@ fn open_with(ctx: &Rc<Ctx>, id: &PlaylistId, from: Option<(&FromArtist, bool)>) 
     // Its header, kept with the whole list once it's in, for Back and Forward (`ahead`),
     // unless it's changed here meanwhile.
     let mut summary = None;
+    let mut saved = None;
     let asked = ahead::changes();
     ctx.stream(
         // Liked songs loads like any playlist; the header shown for it is ours.
@@ -261,6 +303,7 @@ fn open_with(ctx: &Rc<Ctx>, id: &PlaylistId, from: Option<(&FromArtist, bool)>) 
                     }
                     tracks = p.tracks.len();
                     summary = Some(p.summary.clone());
+                    saved = p.saved;
                     log!(
                         "playlist: first page, {tracks} tracks in {} ms{read_ahead}",
                         took.as_millis()
@@ -281,7 +324,7 @@ fn open_with(ctx: &Rc<Ctx>, id: &PlaylistId, from: Option<(&FromArtist, bool)>) 
                         with_list(|l| {
                             l.append(more);
                             l.entries.extend(entries);
-                            set_meta(ui, &l.tracks);
+                            set_meta(ui, &l.tracks());
                         });
                     }
                     if here || joined {
@@ -303,10 +346,11 @@ fn open_with(ctx: &Rc<Ctx>, id: &PlaylistId, from: Option<(&FromArtist, bool)>) 
                                 with_list(|l| {
                                     let whole = Playlist {
                                         summary,
-                                        tracks: l.tracks.clone(),
+                                        tracks: l.to_vec(),
                                         pages,
                                         entries: l.entries.clone(),
                                         editable: l.editable,
+                                        saved,
                                     };
                                     ahead::showing(
                                         &page,
@@ -372,6 +416,13 @@ fn show(
     list.entries = playlist.entries;
     list.editable = playlist.editable;
     data.set_editable(playlist.editable);
+    // Someone else's: neither the account's own nor Liked songs, nor an artist's list. Signed
+    // out the page has no toggle, and the bookmark asks to sign in.
+    let own = playlist.editable || crate::playlist_menu::owned(&s.id.0);
+    let toggle = playlist.saved.is_some() || ctx.signed_out();
+    data.set_can_save(!liked && from.is_none() && !own && toggle);
+    data.set_saved(crate::saves::list_saved(&s.id.0, playlist.saved));
+    SHOWN.with_borrow_mut(|shown| *shown = Some(s.clone()));
     data.set_more_coming(true);
     list.from = PlayingFrom::on_page(label, place);
     list.arriving = Some(arriving.clone());
@@ -384,31 +435,40 @@ fn show(
 fn header_cover(ctx: &Rc<Ctx>, ui: &AppWindow, url: &str) {
     let weak = ui.as_weak();
     let wanted = ui.global::<PlaylistData>().get_id();
-    let c = ctx.clone();
-    ctx.covers.load(url, HEADER_COVER, move |img| {
-        let Some(ui) = weak.upgrade() else { return };
-        let data = ui.global::<PlaylistData>();
-        if data.get_id() != wanted {
-            return;
-        }
-        let wash_weak = ui.as_weak();
-        follow::washes(&c, &img, move |w| {
-            let Some(ui) = wash_weak.upgrade() else {
-                return;
-            };
+    let (c, cover) = (ctx.clone(), url.to_string());
+    ctx.covers.single(
+        PageKind::Playlist,
+        COVER_SLOT,
+        url,
+        HEADER_COVER,
+        move |img| {
+            let Some(ui) = weak.upgrade() else { return };
             let data = ui.global::<PlaylistData>();
-            if data.get_id() == wanted {
-                data.set_wash_dark(w.dark);
-                data.set_wash_light(w.light);
+            if data.get_id() != wanted {
+                return;
             }
-        });
-        data.set_cover(img);
-    });
+            if img.size().width > 0 {
+                let wash_weak = ui.as_weak();
+                let wash_wanted = wanted.clone();
+                follow::washes(&c, &cover, &img, move |w| {
+                    let Some(ui) = wash_weak.upgrade() else {
+                        return;
+                    };
+                    let data = ui.global::<PlaylistData>();
+                    if data.get_id() == wash_wanted {
+                        data.set_wash_dark(w.dark);
+                        data.set_wash_light(w.light);
+                    }
+                });
+            }
+            data.set_cover(img);
+        },
+    );
 }
 
 /// The header's song count and length, for the songs arrived so far. An empty playlist
 /// says it has no songs yet, and one made here this run that it's private.
-fn set_meta(ui: &AppWindow, tracks: &[Track]) {
+fn set_meta<T: std::borrow::Borrow<Track>>(ui: &AppWindow, tracks: &[T]) {
     let data = ui.global::<PlaylistData>();
     if tracks.is_empty() {
         let made = crate::playlist_menu::made_here(&data.get_id());

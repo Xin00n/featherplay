@@ -8,10 +8,12 @@
 
 use std::time::Duration;
 
+use featherplay::app;
+use featherplay::controller::{SleepKind, SleepState, UiEvent};
 use featherplay::offscreen;
 use featherplay::snapshot::Scene;
 use featherplay::ui::{
-    Frame, Nav, PageKind, Player, PlaylistDialog, PlaylistMenu, SidebarData, Theme,
+    Frame, Nav, PageKind, Player, PlaylistDialog, PlaylistMenu, SettingsData, SidebarData, Theme,
 };
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, SharedString};
@@ -164,13 +166,13 @@ fn the_drawers_keys_reach_new_playlist_between_liked_songs_and_the_list() {
         }
         key(&scene, Key::Return);
     };
-    // Past Liked songs and New playlist: the list's first entry.
-    open_and_go(7);
+    // Past Stats, Liked songs and New playlist: the list's first entry.
+    open_and_go(8);
     let nav = scene.ui.global::<Nav>();
     assert_eq!(nav.get_page(), PageKind::Playlist, "the list's first entry");
     assert_eq!(nav.get_page_id(), first.id);
     // One fewer: New playlist's dialog.
-    open_and_go(6);
+    open_and_go(7);
     assert_eq!(
         scene.ui.global::<PlaylistMenu>().get_dialog(),
         PlaylistDialog::Create,
@@ -231,13 +233,101 @@ fn up_next_is_the_panel_down_to_952_px_and_a_sheet_below() {
 
 #[test]
 fn the_bar_gives_up_its_groups_in_order_and_nothing_overlaps() {
-    let scene = home(640);
+    let scene = home(960);
     let theme = scene.ui.global::<Theme>();
     let player = scene.ui.global::<Player>();
+    let data = scene.ui.global::<SettingsData>();
     let top = H as f32 - theme.get_bar_clear();
-    let groups = ["Shuffle off", "Repeat off", "Not for me", "Volume"];
     let title = player.get_title().to_string();
     let elapsed = player.get_elapsed().to_string();
+
+    // First, the worst case for room from 960 down to 640 px: Linux without a tray (the mini
+    // player's button), the sleep timer on (its crescent, or running: its wider pill) and the
+    // speed at 1.25x (its pill).
+    let (orig_tray, orig_sleep, orig_speed) = (
+        data.get_has_tray(),
+        data.get_sleep_timer(),
+        player.get_speed(),
+    );
+    data.set_has_tray(false);
+    data.set_sleep_timer(true);
+    player.set_speed(3);
+    let bar_top = H as f32 - theme.get_bar_inset() - theme.get_bar_h();
+    let title_x = theme.get_bar_inset() + 84.0;
+    let right = [
+        "Playback speed, 1.25×",
+        "Mini player",
+        "Sleep timer",
+        "Lyrics",
+        "Not for me",
+        "Mute",
+    ];
+    for (width, running, shown) in [
+        (960, Some(24), &right[..]),
+        (960, None, &right[..]),
+        (
+            800,
+            None,
+            &["Mini player", "Sleep timer", "Lyrics", "Not for me"][..],
+        ),
+        (640, None, &["Not for me"][..]),
+    ] {
+        app::on_event(UiEvent::Sleep(running.map(|minutes| SleepState {
+            kind: SleepKind::Time,
+            minutes,
+            fading: false,
+            left: Duration::from_secs(u64::from(minutes) * 60),
+        })));
+        let case = match running {
+            Some(m) => format!("{width} px, the timer at {m} min"),
+            None => format!("{width} px"),
+        };
+        resize(&scene, width);
+        let edge = |label: &str| {
+            rect(&scene, label, bar_top)
+                .map(|r| (r[0], r[2]))
+                .unwrap_or_else(|| panic!("{case}: no {label:?}"))
+        };
+        for label in right {
+            assert_eq!(
+                rect(&scene, label, bar_top).is_some(),
+                shown.contains(&label),
+                "{case}: is {label:?} there?"
+            );
+        }
+        let right_start = right
+            .iter()
+            .filter_map(|l| rect(&scene, l, bar_top))
+            .map(|r| r[0])
+            .fold(f32::MAX, f32::min);
+        let title_end = edge(&title).1;
+        let shuffle_start = edge("Shuffle off").0;
+        let repeat_end = edge("Repeat off").1;
+        // The times (44 px) and their gaps (12 px) either side of the seek line.
+        let seek = edge("Seek");
+        let (time_start, time_end) = (seek.0 - 56.0, seek.1 + 56.0);
+        assert!(
+            title_end <= time_start && title_end < shuffle_start,
+            "{case}: the title ends at {title_end}, the time row starts at {time_start}, \
+             Shuffle at {shuffle_start}"
+        );
+        assert!(
+            right_start - repeat_end >= 8.0 && right_start - time_end >= 8.0,
+            "{case}: Repeat ends at {repeat_end}, the time row at {time_end}, the \
+             right-hand side starts at {right_start}"
+        );
+        assert!(
+            title_end - title_x >= 80.0,
+            "{case}: the title has only {} px",
+            title_end - title_x
+        );
+    }
+
+    // Back to the default bar for the squeeze from 640 down to 360 px.
+    data.set_has_tray(orig_tray);
+    data.set_sleep_timer(orig_sleep);
+    player.set_speed(orig_speed);
+    let groups = ["Shuffle off", "Repeat off", "Not for me", "Volume"];
 
     for (width, shown, times) in [
         (640, &groups[..3], true),

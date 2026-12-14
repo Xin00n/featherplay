@@ -8,6 +8,10 @@ homepage.workspace = true
 description = "featherplay's audio engine: ranged HTTP downloads, AAC/MP4 and Opus/WebM decoding and playback on rodio"
 publish = false
 
+[features]
+# Null output and first-sound inspection for cross-crate timing harnesses in `controller`.
+test-support = []
+
 [dependencies]
 # The HTTP client follows the proxy settings (`featherplay_proxy::client`).
 featherplay-proxy = { path = "../proxy" }
@@ -17,18 +21,19 @@ rodio = { workspace = true, features = ["playback"] }
 # AAC-in-MP4 (itag 140) and Opus-in-WebM (itag 251) demuxing, plus the AAC decoder, driven
 # directly (not through rodio's decoder) so the MP4 reader can start on the first fragment of
 # a download (`decoder.rs`). The version rodio 0.23 pairs with (its decoder isn't built).
-# Not the workspace's `symphonia` (0.6.1, which was checked for Opus and has no decoder for it).
 symphonia = { version = "=0.5.5", default-features = false, features = ["aac", "isomp4", "mkv"] }
 # symphonia 0.5 has no Opus decoder: this pure-Rust one sits behind its `Decoder` trait
 # (`opus.rs`). Patched in from vendor/opus-decoder for a fast FFT (see its VENDORED.md).
 opus-decoder = "=0.1.1"
+# The player bar's visualizer (`scope.rs`): already in the tree through opus-decoder's FFT.
+rustfft = "=6.4.1"
 # What talks to the OS (ARCHITECTURE.md, "Phase 2").
 featherplay-platform = { path = "../platform" }
 reqwest = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
 # The in-memory heads, and the temp file a stream downloads into under {cache}/tmp
-# (`download.rs`). Both were already in the lock tree (through reqwest and stream-download).
-bytes = "=1.12.1"
+# (`download.rs`). Both were already in the lock tree.
+bytes = { workspace = true }
 tempfile = "=3.27.0"
 # Locks that survive a panicked holder (`featherplay_core::sync`).
 featherplay-core = { path = "../core" }
@@ -36,12 +41,12 @@ featherplay-core = { path = "../core" }
 log = { workspace = true }
 
 [dev-dependencies]
-featherplay-streams = { path = "../streams" }
 # This thread's CPU time, the process's cycles and its commit charge, for the measurements
 # (`dsp/cost.rs`, `stream_tests.rs`).
 featherplay-platform = { path = "../platform", features = ["perf"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 proptest = { workspace = true }
+# Already in the dependency graph via `featherplay-proxy`; used by `timing.rs` to read yt-dlp JSON.
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

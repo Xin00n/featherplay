@@ -827,9 +827,7 @@ fn a_downloaded_setup_is_offered_until_it_is_installed() {
 
 #[test]
 fn the_stamp_and_the_downloaded_setup_survive_a_restart() {
-    let Some(dir) = crate::test_home("updates-stamp") else {
-        return;
-    };
+    let dir = crate::test_home("updates-stamp");
     let path = dir.join("update-check.json");
     assert_eq!(Stamp::load(&path), Stamp::default(), "none yet");
 
@@ -857,9 +855,7 @@ fn the_stamp_and_the_downloaded_setup_survive_a_restart() {
 
 #[test]
 fn an_old_stamp_with_fetched_still_loads() {
-    let Some(dir) = crate::test_home("updates-old-stamp") else {
-        return;
-    };
+    let dir = crate::test_home("updates-old-stamp");
     let path = dir.join("update-check.json");
     // From before automatic updates.
     std::fs::write(

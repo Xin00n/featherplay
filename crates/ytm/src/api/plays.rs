@@ -20,7 +20,7 @@ use ytmapi_rs::query::PostQuery;
 
 use super::http::cookie_host;
 use super::query::Post;
-use super::{Boxed, Session, YtMusic};
+use super::{Boxed, YtMusic};
 use crate::ApiError;
 use crate::convert::map_error;
 
@@ -153,16 +153,14 @@ impl YtMusic {
     #[inline(never)]
     pub fn report_play<'a>(&'a self, id: &'a TrackId, at: Duration) -> Boxed<'a, ()> {
         Box::pin(async move {
-            let Session::Account { http, .. } = &self.session else {
-                return Err(ApiError::SignInRequired);
-            };
+            let _ = self.account_snapshot()?;
             let query = PlayerQuery {
                 id: &id.0,
                 sts: None,
             };
             let raw = self.account_post(&Post::of(&query)).await?;
             let tracking = PlayTracking::from_player(&raw)?;
-            let (_, token) = self.account()?;
+            let (_, http, token) = self.account_snapshot()?;
             let mut request = http.get(tracking.url(at, &token.client_version()));
             for (name, value) in token.headers().map_err(map_error)? {
                 request = request.header(name, value.as_ref());

@@ -15,7 +15,7 @@ use crate::silence::{BLOCK, THRESHOLD};
 
 /// How much of the end of a stream is read: longer than any trailing silence but a
 /// hidden track's.
-const TAIL: Duration = Duration::from_secs(20);
+pub(crate) const TAIL: Duration = Duration::from_secs(20);
 
 /// Where the music of `media` (`len` bytes, a stream `length` long) ends, counted from the
 /// track's start: the end of the last 10 ms block whose peak reaches −60 dBFS within its

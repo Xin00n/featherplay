@@ -1,8 +1,7 @@
 // The Equalizer dialog, from Sound's Custom… chip.
 import { Theme, Curves } from "../../theme.slint";
-import { Body, Display, TextLink } from "../../parts.slint";
+import { Body, Display, TextLink, Pill } from "../../parts.slint";
 import { SettingsData } from "data.slint";
-import { RowButton } from "rows.slint";
 
 // The Equalizer dialog's measures. Everything in it has a fixed size, so it's placed by
 // these rather than by layouts (each layout costs the exe code).
@@ -217,9 +216,10 @@ export component EqualizerDialog inherits Rectangle {
             x: (root.width - self.width) / 2;
             y: max(Theme.s5, (root.height - self.height) / 2 - Theme.s6);
             border-radius: Theme.r-l;
-            background: Theme.panel;
+            backdrop-blur: Theme.glass-blur;
+            background: Theme.frosted ? Theme.glass-dialog : Theme.panel;
             border-width: 1px;
-            border-color: Theme.card-edge;
+            border-color: Theme.frosted ? Theme.glass-edge : Theme.card-edge;
             transform-scale: root.shown ? 1 : (Theme.moving ? 0.98 : 1);
             animate transform-scale { duration: Theme.t-menu; easing: Curves.ease-out; }
             drop-shadow-blur: 24px;
@@ -227,6 +227,16 @@ export component EqualizerDialog inherits Rectangle {
             drop-shadow-color: Theme.cover-shadow;
             accessible-role: groupbox;
             accessible-label: @tr("Equalizer");
+            Rectangle {
+                visible: Theme.frosted;
+                x: 1px;
+                y: 1px;
+                width: max(0px, parent.width - 2px);
+                height: max(0px, parent.height - 2px);
+                border-radius: max(0px, parent.border-radius - 1px);
+                border-width: 1px;
+                border-color: Theme.glass-rim;
+            }
             // Clicks on the card don't reach the scrim.
             TouchArea { }
             lay := VerticalLayout {
@@ -251,7 +261,8 @@ export component EqualizerDialog inherits Rectangle {
                         text: @tr("Reset");
                         clicked => { SettingsData.eq-reset(); }
                     }
-                    RowButton {
+                    Pill {
+                        height: 32px;
                         x: parent.width - self.width;
                         y: Theme.s2;
                         label: @tr("Done");

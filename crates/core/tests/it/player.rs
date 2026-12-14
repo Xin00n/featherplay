@@ -2,7 +2,9 @@ use std::time::{Duration, SystemTime};
 
 use featherplay_core::failure::{FailKind, Failure, HelperFault, StopCause};
 use featherplay_core::model::{LikeStatus, RepeatMode, Session, Track, VideoType};
-use featherplay_core::player::{Effect, Input, PlaybackPrefs, Player, Status, Stop, StreamInfo};
+use featherplay_core::player::{
+    Effect, Input, LeftBy, PlaybackPrefs, Player, Status, Stop, StreamInfo,
+};
 
 use crate::support::{current, id, ok, resolves, run, t0, track, tracks, upcoming};
 
@@ -142,8 +144,10 @@ fn preload_once_when_the_track_starts() {
         assert!(!fx.iter().any(|e| matches!(e, Effect::Resolve(_))));
     }
 
-    // The preloaded stream is loaded at once when the track ends, without a second resolve.
-    let fx = run(&mut p, Input::AudioEnded);
+    // The preloaded stream is loaded at once when the track ends, without a second resolve,
+    // after the song's listen.
+    let mut fx = run(&mut p, Input::AudioEnded);
+    assert!(matches!(fx.remove(0), Effect::Listened(l) if l.left_by == LeftBy::Ended));
     assert_eq!(
         fx,
         [
@@ -213,6 +217,28 @@ fn radio_fetches_continuation() {
             .collect::<Vec<_>>(),
         [&Effect::FetchContinuation(id("i"))]
     );
+}
+
+#[test]
+fn enqueue_goes_before_radio_autoplay_tracks() {
+    let mut p = Player::new(prefs(true, true));
+    run(
+        &mut p,
+        Input::PlayTracks {
+            tracks: tracks(&["a", "b", "c"]),
+            start: 0,
+            radio: true,
+        },
+    );
+    run(
+        &mut p,
+        Input::ContinuationLoaded(id("c"), tracks(&["d", "e"])),
+    );
+
+    run(&mut p, Input::Enqueue(tracks(&["x", "y"])));
+
+    assert_eq!(upcoming(&p), ["b", "c", "x", "y", "d", "e"]);
+    assert_eq!(p.queue().autoplay_start(), Some(4));
 }
 
 /// Music video "v" whose song version is "s".
@@ -593,6 +619,7 @@ fn restore_is_paused_at_position() {
         &mut p,
         Input::Restore(Session {
             queue: tracks(&["a", "b", "c"]),
+            continued: Vec::new(),
             index: 1,
             position_ms: 61_500,
             radio: false,
@@ -1059,6 +1086,7 @@ fn a_restored_session_is_not_saved_again() {
         &mut p,
         Input::Restore(Session {
             queue: tracks(&["a", "b"]),
+            continued: Vec::new(),
             index: 0,
             position_ms: 5_000,
             radio: false,
@@ -1204,6 +1232,7 @@ fn previous_shows_the_restart_of_a_track_not_loaded() {
         &mut p,
         Input::Restore(Session {
             queue: tracks(&["a", "b"]),
+            continued: Vec::new(),
             index: 1,
             position_ms: 61_500,
             radio: false,
@@ -1494,4 +1523,41 @@ fn heard_fires_after_five_seconds_not_on_a_skip() {
     }
     // b started at the 1 s tick: heard 5 s at the 6 s one.
     assert_eq!(heard, [("b".to_string(), 6)]);
+}
+
+#[test]
+fn stream_expired_pauses_before_re_resolving_and_toggle_while_resolving_pauses() {
+    let mut p = playing(&["a", "b"]);
+    run(&mut p, ok("b"));
+    run(&mut p, Input::Next);
+    assert_eq!(p.status(), &Status::Loading);
+
+    // Load missed the cache: Player pauses before re-resolving "b".
+    let fx = run(&mut p, Input::StreamExpired);
+    assert_eq!(fx, [Effect::Pause, Effect::Resolve(id("b"))]);
+    assert_eq!(p.status(), &Status::Loading);
+
+    // Pressing Pause while resolving still emits Effect::Pause so audio cannot keep playing.
+    let fx = run(&mut p, Input::Toggle);
+    assert_eq!(fx, [Effect::Pause]);
+    assert_eq!(p.status(), &Status::Paused);
+
+    // StreamExpired while a track is actively playing also pauses before re-resolving.
+    let mut p = playing(&["a"]);
+    let fx = run(&mut p, Input::StreamExpired);
+    assert_eq!(fx, [Effect::Pause, Effect::Resolve(id("a"))]);
+}
+
+#[test]
+fn stop_emits_pause_when_playback_fails_while_loaded() {
+    let mut p = playing(&["a"]);
+    let fx = run(&mut p, Input::AudioFailed("decode error".into()));
+    assert!(matches!(p.status(), Status::Stopped(_)));
+    assert_eq!(stop_of(&fx).map(|s| s.cause), Some(StopCause::Other));
+    let pause_at = fx.iter().position(|e| matches!(e, Effect::Pause));
+    let error_at = fx.iter().position(|e| matches!(e, Effect::ShowError(_)));
+    assert!(
+        pause_at.is_some() && pause_at < error_at,
+        "stop must pause before showing the error: {fx:?}"
+    );
 }

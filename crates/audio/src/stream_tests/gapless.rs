@@ -11,8 +11,12 @@
 //! -cluster_time_limit 1000 -cues_to_front 1`: its last block carries the end padding
 //! (`DiscardPadding`), and its `OpusHead` the pre-skip.
 
+use std::num::NonZero;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
+
+use rodio::buffer::SamplesBuffer;
+use rodio::source::UniformSourceIterator;
 
 use super::webm::WEBM;
 use super::{engine_tmp, env, fixture, local, serve, src, wait_event};
@@ -62,26 +66,48 @@ impl Format {
     }
 }
 
-/// The offset `o` in `from..to` at which `left[o + i]` best matches the source from `t0`
-/// on (`sweep(t0 + i / rate)`), over `WINDOW` frames: where the source's time 0 falls in
-/// `left`, judged by that stretch of it. Also the match's correlation (1 is exact).
-fn align(left: &[f32], rate: f64, t0: f64, from: usize, to: usize) -> (usize, f32) {
+/// Fractions of a frame `align` tells apart.
+const STEPS: usize = 20;
+
+/// The offset `o` in `from..to`, to a `STEPS`th of a frame, at which `left[o + i]` best
+/// matches the source from `t0` on (`sweep(t0 + i / rate)`), over `WINDOW` frames: where
+/// the source's time 0 falls in `left`, judged by that stretch of it. Also the match's
+/// correlation (1 is exact).
+///
+/// Resampled, the source's time 0 falls between two frames. Matched on whole frames, a
+/// sweep that starts 0.4 of one off matches a cycle away (~55 frames near the cut) better
+/// than in place, by less than a thousandth, so the match is refined to a fraction around
+/// the best whole frame, a cycle and more either side.
+fn align(left: &[f32], rate: f64, t0: f64, from: usize, to: usize) -> (f64, f32) {
     let start = (t0 * rate).round() as usize;
-    let want: Vec<f32> = (0..WINDOW).map(|i| sweep(t0 + i as f64 / rate)).collect();
-    let energy: f32 = want.iter().map(|w| w * w).sum();
-    let mut best = (from, f32::MIN);
-    for o in from..to {
+    let best_at = |o: usize, frac: f64, best: &mut (f64, f32)| {
         let Some(got) = left.get(o + start..o + start + WINDOW) else {
-            break;
+            return false;
         };
-        let (mut dot, mut e) = (0.0f32, 0.0f32);
-        for (g, w) in got.iter().zip(&want) {
+        let (mut dot, mut e, mut energy) = (0.0f32, 0.0f32, 0.0f32);
+        for (i, g) in got.iter().enumerate() {
+            let w = sweep(t0 + (i as f64 - frac) / rate);
             dot += g * w;
             e += g * g;
+            energy += w * w;
         }
         let r = dot / (energy * e).sqrt().max(f32::MIN_POSITIVE);
         if r > best.1 {
-            best = (o, r);
+            *best = (o as f64 + frac, r);
+        }
+        true
+    };
+    let mut coarse = (from as f64, f32::MIN);
+    for o in from..to {
+        if !best_at(o, 0.0, &mut coarse) {
+            break;
+        }
+    }
+    let around = coarse.0 as usize;
+    let mut best = coarse;
+    for o in around.saturating_sub(80).max(from)..(around + 80).min(to) {
+        for step in 0..STEPS {
+            best_at(o, step as f64 / STEPS as f64, &mut best);
         }
     }
     best
@@ -124,12 +150,13 @@ fn measure(out: &[f32]) -> Join {
     let before = CUT - 0.06;
     let after = CUT + 0.01;
     let (a, fit_a) = align(&left, OUT, before, first.saturating_sub(4000), first + 4000);
-    let (b, fit_b) = align(&left, OUT, after, a.saturating_sub(4000), a + 20_000);
-    let late = b as f64 - a as f64;
+    let at = a as usize;
+    let (b, fit_b) = align(&left, OUT, after, at.saturating_sub(4000), at + 20_000);
+    let late = b - a;
     let silence = longest_silence(
         &left,
-        a + (before * OUT) as usize,
-        b + ((after * OUT) as usize) + WINDOW,
+        at + (before * OUT) as usize,
+        b as usize + ((after * OUT) as usize) + WINDOW,
     );
     Join {
         late_ms: late / OUT * 1000.0,
@@ -207,7 +234,7 @@ fn decode(src: &StreamSource, fmt: Format, second: bool) -> (usize, usize) {
         fit > 0.99,
         "{fmt:?}: the decoded half isn't the source ({fit})"
     );
-    (left.len() - pad, o)
+    (left.len() - pad, o.round() as usize)
 }
 
 #[test]
@@ -222,6 +249,44 @@ fn gapless_halves_decode_to_the_source_with_no_delay_or_padding() {
             (lead_a, lead_b),
             (0, 0),
             "{fmt:?}: the codec's delay left in"
+        );
+    }
+}
+
+/// A sample-exact join at 48 kHz as the null output plays it: the source uncut, after
+/// `steps` of the voice's silence steps (a dry ring at the start), through the mixer's
+/// converter to `OUT`. Each step is 235.2 output frames, so the sound starts between two
+/// output samples, at a fraction that depends on how many steps came first.
+fn converted_join(steps: usize) -> Vec<f32> {
+    let rate = 48_000.0;
+    let mut samples = vec![0.0; steps * crate::voice::SILENCE_FRAMES * 2];
+    for i in 0..((CUT + 0.3) * rate) as usize {
+        let s = sweep(i as f64 / rate);
+        samples.extend([s, s]);
+    }
+    let src = SamplesBuffer::new(
+        NonZero::new(2).unwrap(),
+        NonZero::new(48_000).unwrap(),
+        samples,
+    );
+    UniformSourceIterator::new(
+        src,
+        NonZero::new(2).unwrap(),
+        NonZero::new(OUT as u32).unwrap(),
+    )
+    .collect()
+}
+
+/// Wherever between two output samples the sound starts, a join with no gap measures as
+/// none: the measure aligns to a fraction of a sample, so it never takes a neighbouring
+/// cycle of the sweep (~55 frames at the cut) for the join's place.
+#[test]
+fn gapless_measure_finds_no_gap_at_any_start_phase() {
+    for steps in 0..5 {
+        let join = measure(&converted_join(steps));
+        assert!(
+            join.late_ms.abs() < 0.05 && join.fit.0 > 0.9999 && join.fit.1 > 0.9999,
+            "{steps} silence steps first: {join:?}"
         );
     }
 }

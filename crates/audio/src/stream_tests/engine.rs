@@ -333,8 +333,10 @@ fn engine_reports_a_refused_prefetch() {
 #[test]
 fn engine_seek_into_the_undownloaded_part_plays_on() {
     let data = fixture("tone-10s-frag.m4a");
+    let len = data.len();
     // ~2.6 s for the whole file. A target this close is waited for (a jump costs more).
     let server = serve(data, 32 << 10, Duration::ZERO);
+    let t = Instant::now();
     let engine = crate::AudioEngine::new_null(engine_tmp());
     let events = engine.events();
     engine.load(src(&server.url), Duration::ZERO);
@@ -347,6 +349,14 @@ fn engine_seek_into_the_undownloaded_part_plays_on() {
         &events,
         Duration::from_secs(3),
         crate::AudioEvent::Buffering(true),
+    );
+    // Shown on a failure: how fast the server really sent, as the time to `Ended` grows
+    // if it falls behind (`answer` keeps its average when its sleeps run long).
+    let (sent, s) = (server.log.sent.load(Ordering::SeqCst), t.elapsed());
+    eprintln!(
+        "at the stall: the server had sent {sent} of {len} bytes in {:.2} s, {:.1} KiB/s of 32",
+        s.as_secs_f64(),
+        sent as f64 / 1024.0 / s.as_secs_f64()
     );
     let ended = wait_event(&events, Duration::from_secs(7), crate::AudioEvent::Ended);
     assert!(

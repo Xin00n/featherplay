@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2e668133345cf0b92e363f183a33b2e435346ba738a20b24dafdc5975986593e # shrinks to page = [73, 78, 78, 69, 82, 84, 85, 66, 69, 95, 67, 76, 73, 69, 78, 84, 95, 86, 69, 82, 83, 73, 79, 78, 34, 58, 34, 73, 78, 78, 69, 82, 84, 85, 66, 69, 95, 67, 76, 73, 69, 78, 84, 95, 86, 69, 82, 83, 73, 79, 78, 34, 58, 34, 83, 111, 114, 114, 121, 44, 32, 89, 111, 117, 84, 117, 98, 101, 32, 77, 117, 115, 105, 99, 32, 105, 115, 32, 110, 111, 116, 32, 111, 112, 116, 105, 109, 105, 115, 101, 100, 32, 102, 111, 114, 32, 121, 111, 117, 114, 32, 98, 114, 111, 119, 115, 101, 114, 46, 32, 67, 104, 101, 99, 107, 32, 102, 111, 114, 32, 117, 112, 100, 97, 116, 101, 115, 32, 111, 114, 32, 116, 114, 121, 32, 71, 111, 111, 103, 108, 101, 32, 67, 104, 114, 111, 109, 101, 46], cuts = [Index(6394871278885977894)]

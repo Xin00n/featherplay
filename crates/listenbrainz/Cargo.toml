@@ -15,6 +15,8 @@ reqwest = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+# The listens' reader takes any reply without a panic (`listens.rs`).
+proptest = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 
 [lints]

@@ -187,6 +187,11 @@ impl RenderBuffer for SoftbufferRenderBuffer {
                     })
                 })
                 .collect::<Vec<_>>();
+            // featherplay patch (change 57): skip present/BitBlt when nothing in the window changed
+            // and the existing buffer was already painted at this size.
+            if damage_rects.is_empty() && !resized && age > 0 {
+                return Ok(());
+            }
             // featherplay patch: what this present copies to the window, for its frame log.
             PRESENTED_PIXELS.fetch_add(
                 damage_rects.iter().map(|r| u64::from(r.width.get()) * u64::from(r.height.get())).sum(),
@@ -218,6 +223,18 @@ impl RenderBuffer for SoftbufferRenderBuffer {
             self.painted.set((0, 0));
         }
     }
+}
+
+/// featherplay patch: whether `window`'s background is opaque. On Solid the software target
+/// stays `AlphaType::Opaque` (keeping Skia's opaque-destination fast paths and exact pixels);
+/// on a translucent window (e.g. a Windows system backdrop) it switches to `AlphaType::Premul`
+/// so Skia preserves destination alpha accurately.
+fn window_background_is_opaque(window: &Window) -> bool {
+    let window_inner = i_slint_core::window::WindowInner::from_pub(window);
+    window_inner.window_item_rc().is_none_or(|rc| {
+        rc.downcast::<i_slint_core::items::WindowItem>()
+            .is_none_or(|item| item.as_pin_ref().background().is_opaque())
+    })
 }
 
 /// This surface renders into the given window using Skia's software rasterize.
@@ -308,6 +325,11 @@ impl super::Surface for SoftwareSurface {
             -> Result<Option<DirtyRegion>, i_slint_core::platform::PlatformError>,
         pre_present_callback: &RefCell<Option<Box<dyn FnMut()>>>,
     ) -> Result<DrawOutcome, i_slint_core::platform::PlatformError> {
+        let alpha_type = if window_background_is_opaque(window) {
+            skia_safe::AlphaType::Opaque
+        } else {
+            skia_safe::AlphaType::Premul
+        };
         self.render_buffer.with_buffer(
             window,
             size,
@@ -315,7 +337,7 @@ impl super::Surface for SoftwareSurface {
                 let image_info = crate::image_info(
                     (width.get() as i32, height.get() as i32),
                     pixel_format,
-                    skia_safe::AlphaType::Opaque,
+                    alpha_type,
                 );
                 // A scanout buffer may carry padding at the end of each row:
                 // DRM dumb buffers have their pitch aligned by the driver, so a
@@ -329,9 +351,22 @@ impl super::Surface for SoftwareSurface {
                             "Error wrapping target buffer for rendering into with Skia".to_string()
                         })?;
 
-                let dirty_region = callback(surface_borrow.canvas(), None, age)?;
+                // featherplay patch (change 59): expose the wrapped raster surface to
+                // `snapshot_active_surface` (used by `draw_cached_bar_blur` and downscaled
+                // `draw_backdrop_blur`) strictly inside this block so `ActiveSurfaceGuard` drops
+                // its `Surface` ref before `surface_borrow` drops and before `with_buffer` returns
+                // (even on error or panic). `SkSurface_Raster::onNewImageSnapshot` always copies
+                // pixels for external `wrap_pixels` surfaces, so snapshots never alias `pixels`.
+                let dirty_region = {
+                    let _active_surface = crate::ActiveSurfaceGuard::new((*surface_borrow).clone());
+                    callback(surface_borrow.canvas(), None, age)?
+                };
 
-                if let Some(pre_present_callback) = pre_present_callback.borrow_mut().as_mut() {
+                let skipped = age > 0
+                    && dirty_region.as_ref().is_some_and(|r| r.iter().all(|b| b.is_empty()));
+                if !skipped
+                    && let Some(pre_present_callback) = pre_present_callback.borrow_mut().as_mut()
+                {
                     pre_present_callback();
                 }
 

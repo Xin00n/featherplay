@@ -80,10 +80,20 @@ impl SilenceCache {
         self.songs.drain(..over);
     }
 
+    /// The file path this cache writes to.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Serialises the cache to JSON bytes.
+    pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
+        let file = FileRef { songs: &self.songs };
+        serde_json::to_vec(&file).map_err(io::Error::other)
+    }
+
     /// Writes the cache (atomically, so a crash leaves the old one).
     pub fn save(&self) -> io::Result<()> {
-        let file = FileRef { songs: &self.songs };
-        let bytes = serde_json::to_vec(&file).map_err(io::Error::other)?;
+        let bytes = self.to_bytes()?;
         atomic::write(&self.path, &bytes)
     }
 }

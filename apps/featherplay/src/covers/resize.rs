@@ -68,10 +68,61 @@ pub fn to_rgba(pixels: &[u8], channels: usize, out: &mut [u8]) {
 /// image's Catmull-Rom resize with a pixel's four channels in one SSE2 register.
 #[cfg(target_arch = "x86_64")]
 mod sse2 {
-    /// One output pixel's inputs along an axis: the first one and the normalised weights.
-    struct Taps {
-        left: usize,
-        ws: Vec<f32>,
+    /// One output pixel's span in `Taps::weights`: first input pixel, offset and count of weights.
+    #[derive(Clone, Copy)]
+    pub(super) struct Span {
+        pub(super) start: usize,
+        pub(super) offset: usize,
+        pub(super) len: usize,
+    }
+
+    /// Normalised filter weights for every output pixel along one axis, in one flat buffer.
+    #[derive(Default)]
+    pub(super) struct Taps {
+        pub(super) spans: Vec<Span>,
+        pub(super) weights: Vec<f32>,
+    }
+
+    impl Taps {
+        /// Fills `self` with the weights image's `vertical_sample` and `horizontal_sample` work
+        /// out per output pixel, reusing existing allocations.
+        pub(super) fn fill(&mut self, from: u32, to: u32) {
+            let ratio = from as f32 / to as f32;
+            let sratio = if ratio < 1.0 { 1.0 } else { ratio };
+            let support = 2.0 * sratio;
+            let max_per_out = ((2.0 * support).ceil() as usize + 2).min(from as usize);
+            self.spans.clear();
+            self.weights.clear();
+            self.spans.reserve(to as usize);
+            self.weights.reserve(to as usize * max_per_out);
+            for out in 0..to {
+                let input = (out as f32 + 0.5) * ratio;
+                let left = ((input - support).floor() as i64).clamp(0, i64::from(from) - 1);
+                let right = ((input + support).ceil() as i64).clamp(left + 1, i64::from(from));
+                let input = input - 0.5;
+                let offset = self.weights.len();
+                let mut sum = 0.0f32;
+                for i in left..right {
+                    let w = catmull_rom((i as f32 - input) / sratio);
+                    self.weights.push(w);
+                    sum += w;
+                }
+                for w in &mut self.weights[offset..] {
+                    *w /= sum;
+                }
+                self.spans.push(Span {
+                    start: left as usize,
+                    offset,
+                    len: (right - left) as usize,
+                });
+            }
+        }
+
+        pub(super) fn iter(&self) -> impl Iterator<Item = (usize, &[f32])> {
+            self.spans
+                .iter()
+                .map(|s| (s.start, &self.weights[s.offset..s.offset + s.len]))
+        }
     }
 
     /// image 0.25's `bc_cubic_spline(x, 0.0, 0.5)`, the Catmull-Rom kernel.
@@ -94,29 +145,10 @@ mod sse2 {
     }
 
     /// The weights image's `vertical_sample` and `horizontal_sample` work out per output pixel.
-    fn taps(from: u32, to: u32) -> Vec<Taps> {
-        let ratio = from as f32 / to as f32;
-        let sratio = if ratio < 1.0 { 1.0 } else { ratio };
-        let support = 2.0 * sratio;
-        (0..to)
-            .map(|out| {
-                let input = (out as f32 + 0.5) * ratio;
-                let left = ((input - support).floor() as i64).clamp(0, i64::from(from) - 1);
-                let right = ((input + support).ceil() as i64).clamp(left + 1, i64::from(from));
-                let input = input - 0.5;
-                let mut ws: Vec<f32> = (left..right)
-                    .map(|i| catmull_rom((i as f32 - input) / sratio))
-                    .collect();
-                let sum = ws.iter().fold(0.0, |s, w| s + w);
-                for w in &mut ws {
-                    *w /= sum;
-                }
-                Taps {
-                    left: left as usize,
-                    ws,
-                }
-            })
-            .collect()
+    pub(super) fn taps(from: u32, to: u32) -> Taps {
+        let mut out = Taps::default();
+        out.fill(from, to);
+        out
     }
 
     /// `super::catmull_rom_into`: rows first, then columns, as image does.
@@ -136,6 +168,8 @@ mod sse2 {
     }
 
     /// `catmull_rom_into` from `C` bytes a pixel (3: RGB, read with an opaque alpha).
+    /// Vertical and horizontal passes are fused per output row through a single L1-resident
+    /// `mid_row` buffer (avoiding a multi-megabyte full-image intermediate).
     fn resize<const C: usize>(
         (src, stride): (&[u8], usize),
         (x, y, w, h): (u32, u32, u32, u32),
@@ -143,35 +177,25 @@ mod sse2 {
         nh: u32,
         out: &mut [u8],
     ) {
-        let (x, y, row_len) = (x as usize, y as usize, w as usize * 4);
-        let mut mid = vec![0f32; row_len * nh as usize];
-        for (row, t) in mid.chunks_exact_mut(row_len).zip(taps(h, nh)) {
-            let lines: Vec<&[[u8; C]]> = (0..t.ws.len())
-                .map(|i| {
-                    let at = ((y + t.left + i) * stride + x) * C;
-                    src[at..at + w as usize * C].as_chunks::<C>().0
-                })
-                .collect();
-            for (px, m) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let mut sum = Px::zero();
-                for (line, &wt) in lines.iter().zip(&t.ws) {
-                    let p = &line[px];
-                    let p = [p[0], p[1], p[2], if C == 4 { p[C - 1] } else { 255 }];
-                    sum = sum.add(Px::bytes(p).mul(wt));
+        let (x, y, w_usize) = (x as usize, y as usize, w as usize);
+        let v_taps = taps(h, nh);
+        let h_taps = taps(w, nw);
+        let mut mid_row = vec![[0f32; 4]; w_usize];
+        for (orow, (start, ws)) in out.chunks_exact_mut(nw as usize * 4).zip(v_taps.iter()) {
+            mid_row.fill([0.0; 4]);
+            for (i, &wt) in ws.iter().enumerate() {
+                let vwt = Px::splat(wt);
+                let at = ((y + start + i) * stride + x) * C;
+                let line = src[at..at + w_usize * C].as_chunks::<C>().0;
+                for (m, p) in mid_row.iter_mut().zip(line) {
+                    let rgba = [p[0], p[1], p[2], if C == 4 { p[C - 1] } else { 255 }];
+                    Px::floats(m).add(Px::bytes(rgba).mul_px(vwt)).store(m);
                 }
-                sum.store(m);
             }
-        }
-        let cols = taps(w, nw);
-        for (orow, row) in out
-            .chunks_exact_mut(nw as usize * 4)
-            .zip(mid.chunks_exact(row_len))
-        {
-            for (o, t) in orow.as_chunks_mut::<4>().0.iter_mut().zip(&cols) {
+            for (o, (h_start, h_ws)) in orow.as_chunks_mut::<4>().0.iter_mut().zip(h_taps.iter()) {
                 let mut sum = Px::zero();
-                for (i, &wt) in t.ws.iter().enumerate() {
-                    let at = (t.left + i) * 4;
-                    sum = sum.add(Px::floats(&row[at..at + 4]).mul(wt));
+                for (p, &wt) in mid_row[h_start..h_start + h_ws.len()].iter().zip(h_ws) {
+                    sum = sum.add(Px::floats(p).mul(wt));
                 }
                 sum.to_bytes(o);
             }
@@ -183,12 +207,20 @@ mod sse2 {
     pub(super) struct Px(std::arch::x86_64::__m128);
 
     impl Px {
+        #[inline(always)]
         fn zero() -> Px {
             // SAFETY: SSE2 is part of x86-64's baseline; this only reads registers.
             Px(unsafe { std::arch::x86_64::_mm_setzero_ps() })
         }
 
+        #[inline(always)]
+        fn splat(v: f32) -> Px {
+            // SAFETY: SSE2 is part of x86-64's baseline; this only works on registers.
+            Px(unsafe { std::arch::x86_64::_mm_set1_ps(v) })
+        }
+
         /// Four bytes, each to f32 (exact).
+        #[inline(always)]
         fn bytes(p: [u8; 4]) -> Px {
             use std::arch::x86_64::*;
             let four = i32::from_le_bytes(p);
@@ -200,22 +232,31 @@ mod sse2 {
             })
         }
 
-        pub(super) fn floats(p: &[f32]) -> Px {
-            // SAFETY: SSE2 is part of x86-64's baseline; this only works on registers.
-            Px(unsafe { std::arch::x86_64::_mm_set_ps(p[3], p[2], p[1], p[0]) })
+        #[inline(always)]
+        pub(super) fn floats(p: &[f32; 4]) -> Px {
+            // SAFETY: SSE2 is part of x86-64's baseline; `p` holds four `f32` values (an
+            // unaligned load).
+            Px(unsafe { std::arch::x86_64::_mm_loadu_ps(p.as_ptr()) })
         }
 
+        #[inline(always)]
         fn mul(self, w: f32) -> Px {
-            use std::arch::x86_64::*;
-            // SAFETY: SSE2 is part of x86-64's baseline; these only work on registers.
-            Px(unsafe { _mm_mul_ps(self.0, _mm_set1_ps(w)) })
+            self.mul_px(Px::splat(w))
         }
 
+        #[inline(always)]
+        fn mul_px(self, w: Px) -> Px {
+            // SAFETY: SSE2 is part of x86-64's baseline; these only work on registers.
+            Px(unsafe { std::arch::x86_64::_mm_mul_ps(self.0, w.0) })
+        }
+
+        #[inline(always)]
         fn add(self, o: Px) -> Px {
             // SAFETY: SSE2 is part of x86-64's baseline; this only works on registers.
             Px(unsafe { std::arch::x86_64::_mm_add_ps(self.0, o.0) })
         }
 
+        #[inline(always)]
         fn store(self, m: &mut [f32; 4]) {
             // SAFETY: SSE2 is part of x86-64's baseline; `m` holds the four floats written (an
             // unaligned store).
@@ -225,6 +266,7 @@ mod sse2 {
         /// Clamped to 0..=255 and rounded half away from zero, as image's `FloatNearest`: for
         /// these values that's a half less a hair added, then truncated (0.49999997 is the
         /// largest f32 below a half: adding a half would take it to 1).
+        #[inline(always)]
         pub(super) fn to_bytes(self, o: &mut [u8; 4]) {
             use std::arch::x86_64::*;
             // SAFETY: SSE2 is part of x86-64's baseline; these only work on registers.
@@ -238,7 +280,6 @@ mod sse2 {
     }
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     /// The SSE2 path and image's resize (`with_image`, the other architectures' path) give
@@ -290,6 +331,35 @@ mod tests {
                 let v = f32::from_bits(bits);
                 super::sse2::Px::floats(&[v; 4]).to_bytes(&mut out);
                 assert_eq!(out[0], v.clamp(0.0, 255.0).round() as u8, "{v}");
+            }
+        }
+    }
+
+    /// Flattened `Taps` spans partition the flat weight buffer cleanly, stay in bounds, sum to 1,
+    /// and reuse their backing buffers across refills.
+    #[test]
+    fn flattened_taps_partition_weights_and_reuse_buffers() {
+        let mut axis = super::sse2::taps(544, 300);
+        let spans_ptr = axis.spans.as_ptr();
+        let weights_ptr = axis.weights.as_ptr();
+        for (from, to) in [(544, 300), (544, 300), (121, 60), (60, 121), (1, 1)] {
+            axis.fill(from, to);
+            assert_eq!(axis.spans.len(), to as usize);
+            let mut cursor = 0;
+            for (span, (start, ws)) in axis.spans.iter().zip(axis.iter()) {
+                assert_eq!(span.offset, cursor);
+                assert_eq!(span.start, start);
+                assert_eq!(span.len, ws.len());
+                assert!(span.len > 0);
+                assert!(start + span.len <= from as usize);
+                let sum: f32 = ws.iter().sum();
+                assert!((sum - 1.0).abs() < 1e-5, "{from}->{to} sum={sum}");
+                cursor += span.len;
+            }
+            assert_eq!(cursor, axis.weights.len());
+            if from == 544 && to == 300 {
+                assert_eq!(axis.spans.as_ptr(), spans_ptr);
+                assert_eq!(axis.weights.as_ptr(), weights_ptr);
             }
         }
     }

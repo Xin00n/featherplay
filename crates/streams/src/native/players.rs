@@ -127,7 +127,7 @@ pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// in ~15 ms instead of compiling 4 MB of JS (~190 ms).
 pub(super) async fn warm(player: &Player) {
     let path = player.path.clone();
-    let warmed = tokio::task::spawn_blocking(move || js::warm(&path)).await;
+    let warmed = crate::task::blocking(move || js::warm(&path)).await;
     if let Err(e) = warmed.map_err(|e| e.to_string()).and_then(|w| w) {
         log::warn!("player {} didn't answer once loaded: {e}", player.id);
     }
@@ -149,7 +149,7 @@ pub(super) enum PreprocessError {
 async fn blocking(
     work: impl FnOnce() -> Result<String, String> + Send + 'static,
 ) -> Result<String, PreprocessError> {
-    tokio::task::spawn_blocking(work)
+    crate::task::blocking(work)
         .await
         .map_err(|e| PreprocessError::NotStarted(failed(e)))?
         .map_err(|e| PreprocessError::Unsolved(failed(e)))
@@ -167,7 +167,7 @@ async fn run_with_stdin(
         |e: String| PreprocessError::NotStarted(failed(format!("starting the preprocessor: {e}")));
     // Starting a process blocks for as long as an antivirus checks the exe, and a 30 MB one
     // can take a few hundred ms: not on an async thread, where resolves run.
-    let mut child = tokio::task::spawn_blocking(move || crate::sidecars::spawn(cmd))
+    let mut child = crate::task::blocking(move || crate::sidecars::spawn(cmd))
         .await
         .map_err(|e| not_started(e.to_string()))?
         .map_err(|e| not_started(e.to_string()))?;
@@ -273,9 +273,7 @@ mod tests {
 
     #[test]
     fn the_transform_cache_keeps_the_newest_players() {
-        let Some(root) = home("cache") else {
-            return;
-        };
+        let root = home("cache");
         let dir = root.join("players");
         assert_eq!(installed(&dir, "aaaa0001"), None);
         let p = install(&dir, "aaaa0001", 20000, FAKE_PLAYER).unwrap();

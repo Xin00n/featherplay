@@ -251,26 +251,22 @@ async fn an_error_body_keeps_its_code_whatever_the_status() {
 }
 
 #[tokio::test]
-async fn a_reply_that_is_not_json_or_fails_without_a_code_is_a_bad_response() {
-    let cases = [
-        (
-            "an HTML error page",
-            502,
-            "<html>Bad Gateway</html>",
-            "HTTP 502",
-        ),
-        ("an error status with no code", 500, "{}", "HTTP 500"),
-        ("text with status 200", 200, "not json", "HTTP 200"),
-    ];
-    let (url, _seen) = serve(cases.iter().map(|c| (c.1, c.2)).collect());
+async fn a_reply_that_is_not_json_or_fails_without_a_code_is_a_status_or_bad_response() {
+    let (url, _seen) = serve(vec![
+        (502, "<html>Bad Gateway</html>"),
+        (500, "{}"),
+        (200, "not json"),
+    ]);
     let lastfm = signed_in(&url);
-    for (case, _, _, start) in cases {
-        let got = lastfm.scrobble(&[pending(0)]).await;
-        assert!(
-            matches!(&got, Err(LastFmError::BadResponse(why)) if why.starts_with(start)),
-            "{case}: {got:?}"
-        );
-    }
+    let got = lastfm.scrobble(&[pending(0)]).await;
+    assert!(matches!(got, Err(LastFmError::Status(502))), "{got:?}");
+    let got = lastfm.scrobble(&[pending(0)]).await;
+    assert!(matches!(got, Err(LastFmError::Status(500))), "{got:?}");
+    let got = lastfm.scrobble(&[pending(0)]).await;
+    assert!(
+        matches!(&got, Err(LastFmError::BadResponse(why)) if why.starts_with("HTTP 200")),
+        "{got:?}"
+    );
 }
 
 #[tokio::test]

@@ -3,6 +3,7 @@
 //! Run with `RUSTFLAGS="--cfg ci"` to skip them on machines without one.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -25,8 +26,25 @@ fn tone() -> StreamSource {
     }
 }
 
-fn tmp_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("featherplay-audio")
+/// A per-test temp folder under `CARGO_TARGET_TMPDIR` (never on C:), removed on drop.
+struct TestTmp(PathBuf);
+
+impl TestTmp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("featherplay-audio-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TestTmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Waits for the first event matching `want`, failing on `Error` or after `timeout`.
@@ -50,7 +68,8 @@ fn wait_for(
 #[test]
 #[cfg_attr(ci, ignore = "needs an output device")]
 fn seek_moves_position() {
-    let engine = AudioEngine::new(None, tmp_dir()).expect("engine");
+    let tmp = TestTmp::new();
+    let engine = AudioEngine::new(None, &tmp.0).expect("engine");
     let events = engine.events();
     engine.set_volume(QUIET);
     engine.load(tone(), Duration::ZERO);
@@ -77,7 +96,8 @@ fn seek_moves_position() {
 #[test]
 #[cfg_attr(ci, ignore = "needs an output device")]
 fn unknown_device_falls_back_to_default() {
-    let engine = AudioEngine::new(Some("featherplay test: no such device"), tmp_dir())
+    let tmp = TestTmp::new();
+    let engine = AudioEngine::new(Some("featherplay test: no such device"), &tmp.0)
         .expect("falls back to default");
     let events = engine.events();
     // Silent: the check is that samples flow through the fallback device.
@@ -115,7 +135,8 @@ fn resume_latency(engine: &AudioEngine, from: Duration) -> Duration {
 #[test]
 #[cfg_attr(ci, ignore = "needs an output device")]
 fn pause_then_resume_plays_to_the_end() {
-    let engine = AudioEngine::new(None, tmp_dir()).expect("engine");
+    let tmp = TestTmp::new();
+    let engine = AudioEngine::new(None, &tmp.0).expect("engine");
     let events = engine.events();
     engine.set_volume(0.0);
     engine.load(tone(), Duration::from_secs(6));
@@ -147,7 +168,8 @@ fn pause_then_resume_plays_to_the_end() {
 #[test]
 #[cfg_attr(ci, ignore = "needs an output device")]
 fn seek_and_device_change_while_paused_then_resume() {
-    let engine = AudioEngine::new(None, tmp_dir()).expect("engine");
+    let tmp = TestTmp::new();
+    let engine = AudioEngine::new(None, &tmp.0).expect("engine");
     let events = engine.events();
     engine.set_volume(0.0);
     engine.load(tone(), Duration::ZERO);

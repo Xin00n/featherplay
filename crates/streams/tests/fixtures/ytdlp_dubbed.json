@@ -1,0 +1,46 @@
+{
+ "id": "_ArzSEWJVcE",
+ "title": "We Ranked Every Single US State | The Group Chat Podcast #170",
+ "formats": [
+  {
+   "format_id": "251-0",
+   "ext": "webm",
+   "acodec": "opus",
+   "vcodec": "none",
+   "language": "fr-FR",
+   "language_preference": -1,
+   "format_note": "French (FR), medium",
+   "url": "https://media.example.invalid/videoplayback?expire=1796944696&ei=x&ip=192.0.2.1&id=x&itag=251&source=youtube&requiressl=yes&xtags=acont%3Ddubbed-auto%3Alang%3Dfr-FR&mime=audio%2Fwebm&clen=71252101&dur=5144.021&c=TVHTML5&n=x&sparams=x&lsig=x&sig=x"
+  },
+  {
+   "format_id": "251-12",
+   "ext": "webm",
+   "acodec": "opus",
+   "vcodec": "none",
+   "language": "en-US",
+   "language_preference": 10,
+   "format_note": "English (US) original (default), medium",
+   "url": "https://media.example.invalid/videoplayback?expire=1796944696&ei=x&ip=192.0.2.1&id=x&itag=251&source=youtube&requiressl=yes&xtags=acont%3Doriginal%3Alang%3Den-US&mime=audio%2Fwebm&clen=71252101&dur=5144.021&c=TVHTML5&n=x&sparams=x&lsig=x&sig=x"
+  }
+ ],
+ "tags": [
+  "yumi",
+  "isaacwhy",
+  "softwilly"
+ ],
+ "duration": 5144,
+ "format_id": "251-12",
+ "format_note": "English (US) original (default), medium",
+ "language": "en-US",
+ "language_preference": 10,
+ "ext": "webm",
+ "acodec": "opus",
+ "vcodec": "none",
+ "abr": 110.818,
+ "tbr": 110.818,
+ "filesize": 71252101,
+ "has_drm": false,
+ "available_at": 1796923096,
+ "protocol": "https",
+ "url": "https://media.example.invalid/videoplayback?expire=1796944696&ei=x&ip=192.0.2.1&id=x&itag=251&source=youtube&requiressl=yes&xtags=acont%3Doriginal%3Alang%3Den-US&mime=audio%2Fwebm&clen=71252101&dur=5144.021&c=TVHTML5&n=x&sparams=x&lsig=x&sig=x"
+}

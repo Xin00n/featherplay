@@ -2,13 +2,13 @@ use featherplay_core::failure::{
     FailKind, HelperFault, Notice, StopCause, getting_ready, notice, stop_cause,
 };
 
-use FailKind::{Broken, Other, Setup, Unavailable};
+use FailKind::{BotCheck, Broken, Other, Setup, Unavailable};
 use HelperFault::{Blocked, Damaged, NoSpace, Unreachable};
 
 /// What a streak of failures stops as.
 #[test]
 fn the_streak_gives_the_stop_its_cause() {
-    let cases: [(&str, &[FailKind], StopCause); 10] = [
+    let cases: [(&str, &[FailKind], StopCause); 12] = [
         (
             "a broken resolver",
             &[Broken, Broken, Broken],
@@ -46,6 +46,16 @@ fn the_streak_gives_the_stop_its_cause() {
             "the last helpers failure says why",
             &[Setup(Unreachable), Other, Setup(Damaged)],
             StopCause::Setup(Damaged),
+        ),
+        (
+            "bot check signed out",
+            &[BotCheck { signed_in: false }],
+            StopCause::BotCheck { signed_in: false },
+        ),
+        (
+            "bot check beats broken",
+            &[Broken, BotCheck { signed_in: true }],
+            StopCause::BotCheck { signed_in: true },
         ),
     ];
     for (case, streak, want) in cases {
@@ -91,6 +101,14 @@ fn the_stop_and_the_helpers_pick_the_notice() {
                 Notice::HelpersFailed(fault),
             ));
         }
+        for signed_in in [false, true] {
+            cases.push((
+                "a bot-check stop tells the user to sign in or switch VPN/proxy",
+                StopCause::BotCheck { signed_in },
+                tried,
+                Notice::BotCheck { signed_in },
+            ));
+        }
     }
     for (case, cause, tried, want) in cases {
         assert_eq!(
@@ -112,6 +130,8 @@ fn notices_are_plain_words_without_tool_names() {
         Notice::HelpersFailed(Blocked),
         Notice::HelpersFailed(Damaged),
         Notice::HelpersFailed(NoSpace),
+        Notice::BotCheck { signed_in: false },
+        Notice::BotCheck { signed_in: true },
     ]
     .map(Notice::text)
     .into_iter()

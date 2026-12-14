@@ -16,12 +16,17 @@ pub const PAGES: &[&str] = &[
     // Home playing a title too long for the band's line, by many artists.
     "home-long",
     "library",
+    "library-songs",
     "library-playlists",
     "library-albums",
     "library-artists",
     "album",
-    // The album with the song menu open on its third track.
+    // The album with the song menu open on its third track; the same with the song saved to
+    // the library.
     "album-menu",
+    "album-menu-saved",
+    // The album saved to the library: its bookmark filled.
+    "album-saved",
     // The album with a toast above the bar: with a button; a short confirmation; an error
     // with a button; a line too long for the toast.
     "album-toast",
@@ -32,8 +37,14 @@ pub const PAGES: &[&str] = &[
     "album-actions",
     "album-actions-confirm",
     "playlist",
+    // Someone else's playlist (the recording under its own id): the header's bookmark; and
+    // saved.
+    "playlist-other",
+    "playlist-other-saved",
     "liked",
     "artist",
+    // The artist subscribed to: the pill a ring with a tick.
+    "artist-subscribed",
     // The artist's albums, all of them (Albums' "Show all"), and its songs (Top songs').
     "discography",
     "artist-songs",
@@ -128,8 +139,14 @@ pub const PAGES: &[&str] = &[
     "settings-scripts",
     // Settings scrolled to Local API, on and running: its port and masked token.
     "settings-local-api",
-    // Settings scrolled to Scrobbling with Last.fm and ListenBrainz connected, both open.
+    // Settings scrolled to Scrobbling with Last.fm and ListenBrainz connected, both open;
+    // neither connected; and Last.fm refusing the built-in key or the user's, scrobbles
+    // waiting; and the built-in key's one-time note.
     "settings-scrobbling",
+    "settings-scrobbling-new",
+    "settings-scrobbling-refused",
+    "settings-scrobbling-own-refused",
+    "lastfm-dialog",
     // Settings scrolled to the Discord group, with Discord status on: the profile card
     // beside its options.
     "settings-discord",
@@ -141,6 +158,8 @@ pub const PAGES: &[&str] = &[
     // As `settings-window` with the graphics card unusable: Performance says the processor
     // draws, its "Why?" open.
     "settings-window-gpu-fallback",
+    // As `settings-window` with the Theme row's gallery open.
+    "settings-window-themes",
     // Settings scrolled to the Lyrics group with desktop lyrics on, its text size at Large;
     // and as on Wayland, where the row says it isn't available, its "Why?" open.
     "settings-lyrics",
@@ -288,6 +307,16 @@ pub const PAGES: &[&str] = &[
     "mini-player-disliked",
     "mini-player-idle",
     "mini-player-pinned",
+    // The expanded mini player (368 x 332) showing synced lyrics (mid-song, line 0 start,
+    // enriched with romaji+translation+words+effects, pinned), plain unsynced lyrics,
+    // no lyrics, and the 5-bar loading skeleton.
+    "mini-player-lyrics",
+    "mini-player-lyrics-start",
+    "mini-player-lyrics-enriched",
+    "mini-player-lyrics-pinned",
+    "mini-player-lyrics-plain",
+    "mini-player-lyrics-none",
+    "mini-player-lyrics-loading",
     // The desktop lyrics' strip alone (its own window, Medium): a line being sung with the
     // next under it; pointed at (its controls); its first opening (the hint); Small and
     // Large; a song with no lyrics, plain lyrics only, still looking, LRCLIB down, and
@@ -347,6 +376,12 @@ pub const PAGES: &[&str] = &[
     "home-shortcuts-fresh",
     // Settings scrolled to Window's Home group.
     "settings-home",
+    // Stats over the demo plays: the month, the year with its card, the week, and nothing
+    // played yet. Check a narrow `--size` too.
+    "stats",
+    "stats-year",
+    "stats-week",
+    "stats-empty",
 ];
 
 pub(super) fn page(name: &str, f: &Fixtures) -> Result<Page, String> {
@@ -364,6 +399,13 @@ pub(super) fn page(name: &str, f: &Fixtures) -> Result<Page, String> {
         | "mini-player-disliked"
         | "mini-player-idle"
         | "mini-player-pinned"
+        | "mini-player-lyrics"
+        | "mini-player-lyrics-start"
+        | "mini-player-lyrics-enriched"
+        | "mini-player-lyrics-pinned"
+        | "mini-player-lyrics-plain"
+        | "mini-player-lyrics-none"
+        | "mini-player-lyrics-loading"
         | "desktop-lyrics"
         | "desktop-lyrics-hover"
         | "desktop-lyrics-first"
@@ -419,6 +461,9 @@ pub(super) fn page(name: &str, f: &Fixtures) -> Result<Page, String> {
         "library" => Page::Library {
             tab: LibraryTab::Liked,
         },
+        "library-songs" => Page::Library {
+            tab: LibraryTab::Songs,
+        },
         "library-playlists" => Page::Library {
             tab: LibraryTab::Playlists,
         },
@@ -430,6 +475,8 @@ pub(super) fn page(name: &str, f: &Fixtures) -> Result<Page, String> {
         },
         "album"
         | "album-menu"
+        | "album-menu-saved"
+        | "album-saved"
         | "album-toast"
         | "album-toast-short"
         | "album-toast-error"
@@ -443,10 +490,13 @@ pub(super) fn page(name: &str, f: &Fixtures) -> Result<Page, String> {
         "playlist" => Page::Playlist {
             id: f.library_playlists().map_err(e)?.remove(0).id,
         },
+        "playlist-other" | "playlist-other-saved" => Page::Playlist {
+            id: PlaylistId("PLoQ2yyK6btZ8tlpaz4E2owmMT9yOUNM1q".into()),
+        },
         "liked" => Page::Playlist {
             id: PlaylistId("LM".into()),
         },
-        "artist" => Page::Artist {
+        "artist" | "artist-subscribed" => Page::Artist {
             id: f.artist().map_err(e)?.summary.id,
         },
         "discography" | "artist-songs" => {
@@ -533,10 +583,15 @@ pub(super) fn page(name: &str, f: &Fixtures) -> Result<Page, String> {
         | "settings-scripts"
         | "settings-local-api"
         | "settings-scrobbling"
+        | "settings-scrobbling-new"
+        | "settings-scrobbling-refused"
+        | "settings-scrobbling-own-refused"
+        | "lastfm-dialog"
         | "settings-discord"
         | "settings-window"
         | "settings-window-no-tray"
         | "settings-window-gpu-fallback"
+        | "settings-window-themes"
         | "settings-lyrics"
         | "settings-lyrics-wayland"
         | "settings-lyrics-reset"
@@ -591,6 +646,7 @@ pub(super) fn page(name: &str, f: &Fixtures) -> Result<Page, String> {
             title: "Chill".into(),
         },
         "history" => Page::History,
+        "stats" | "stats-year" | "stats-week" | "stats-empty" => Page::Stats,
         other => {
             return Err(format!(
                 "unknown page {other:?}; pages: {}",

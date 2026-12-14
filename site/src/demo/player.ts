@@ -7,7 +7,7 @@
 import type { Song } from "../data/songs";
 
 /** Now playing (cover or lyrics), or one of the pages the sidebar and the search open. */
-export type View = "home" | "now" | "lyrics" | "search" | "library" | "explore" | "history";
+export type View = "home" | "now" | "lyrics" | "search" | "library" | "explore" | "history" | "stats";
 export type Theme = "dark" | "light";
 export type Repeat = "off" | "all" | "one";
 export type QueueTab = "next" | "related" | "lyrics";

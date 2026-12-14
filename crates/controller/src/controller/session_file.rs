@@ -236,11 +236,9 @@ fn report(copy: &SessionCopy, result: &io::Result<()>) {
             session.index,
             session.position_ms as f64 / 1000.0
         ),
-        (SessionCopy::Position(p, _), Ok(())) => log!(
-            "session position saved: index {}, at {:.1}s",
-            p.index,
-            p.position_ms as f64 / 1000.0
-        ),
+        // Every 10 s while playing: logged, it was a fifth of a day's log and pushed the
+        // lines worth reading out of it sooner. A failure still is.
+        (SessionCopy::Position(..), Ok(())) => {}
         (_, Err(e)) => log!("saving the session failed: {e}"),
     }
 }
@@ -248,7 +246,6 @@ fn report(copy: &SessionCopy, result: &io::Result<()>) {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
     use std::time::Duration;
 
     use featherplay_core::model::{LikeStatus, RepeatMode, Session, Track, TrackId, VideoType};
@@ -260,6 +257,7 @@ mod tests {
     fn session(position_ms: u64) -> SessionCopy {
         let session = Session {
             queue: Vec::new(),
+            continued: Vec::new(),
             index: 0,
             position_ms,
             radio: false,
@@ -280,6 +278,7 @@ mod tests {
             thumbnail: None,
             like: LikeStatus::Indifferent,
             counterpart: None,
+            library: None,
         }
     }
 
@@ -296,12 +295,11 @@ mod tests {
         })
     }
 
-    /// A fresh home of its own (`crate::test_home`); `None` (the test skips) without
-    /// `FEATHERPLAY_HOME`.
-    fn home(name: &str) -> Option<(PathBuf, Paths)> {
-        let root = crate::test_home(&format!("session-file-{name}"))?;
+    /// A fresh home of its own (`crate::test_home`), removed on drop.
+    fn home(name: &str) -> (crate::TestHome, Paths) {
+        let root = crate::test_home(&format!("session-file-{name}"));
         let paths = Paths::from_home(&root);
-        Some((root, paths))
+        (root, paths)
     }
 
     fn saved_at(paths: &Paths) -> Option<u64> {
@@ -316,9 +314,7 @@ mod tests {
 
     #[test]
     fn sessions_given_while_one_waits_come_down_to_one_write_of_the_last() {
-        let Some((root, paths)) = home("latest") else {
-            return;
-        };
+        let (root, paths) = home("latest");
         let file = SessionFile::session(paths.clone());
         let write = file.queue(session(1)).expect("the first starts a write");
         assert!(file.queue(session(2)).is_none());
@@ -332,9 +328,7 @@ mod tests {
 
     #[test]
     fn the_session_written_at_quit_stays_when_an_older_write_runs_after() {
-        let Some((root, paths)) = home("quit") else {
-            return;
-        };
+        let (root, paths) = home("quit");
         let file = SessionFile::session(paths.clone());
         let late = file.queue(session(1)).expect("starts a write");
         file.save_now(&session(2));
@@ -349,11 +343,10 @@ mod tests {
     /// the small file only.
     #[test]
     fn playback_writes_the_position_alone_and_a_queue_edit_the_whole_session() {
-        let Some((root, paths)) = home("position") else {
-            return;
-        };
+        let (root, paths) = home("position");
         let restored = Session {
             queue: vec![track("a"), track("b")],
+            continued: Vec::new(),
             index: 1,
             position_ms: 5_000,
             radio: false,
@@ -396,9 +389,7 @@ mod tests {
     /// position file; with nothing changed in the queue since the last whole save too.
     #[test]
     fn quit_writes_both_files() {
-        let Some((root, paths)) = home("quit-both") else {
-            return;
-        };
+        let (root, paths) = home("quit-both");
         let mut player = player();
         player.handle(Input::Enqueue(vec![track("a"), track("b")]));
         let mut saves = SessionSaves::new(paths.clone(), None);
@@ -421,9 +412,7 @@ mod tests {
     /// waiting at quit is written then.
     #[test]
     fn a_burst_of_settings_comes_down_to_the_last_and_quit_writes_what_waits() {
-        let Some((root, paths)) = home("settings") else {
-            return;
-        };
+        let (root, paths) = home("settings");
         let file = SettingsFile::settings(paths.clone());
         let volume = |v: f32| Settings {
             volume: v,

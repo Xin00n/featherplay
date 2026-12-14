@@ -81,14 +81,16 @@ Royalty-free Desktop, Mobile, and Web Applications License 2.0, or the Slint Sof
 License 3.0. featherplay uses them under the **Royalty-free License 2.0**
 (https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md),
 which is why the About page shows the "Made with Slint" badge. `i-slint-renderer-skia` is
-built from a modified copy in `vendor/i-slint-renderer-skia/` that leaves out its wgpu
-support; that licence allows modified copies, and the copy keeps its `LICENSES/`.
+built from a modified copy in `vendor/i-slint-renderer-skia/` (see its `VENDORED.md`):
+Windows release builds enable its wgpu Direct3D 12 renderer (`--features gpu`), while Linux
+and software-only builds omit wgpu; that licence allows modified copies, and the copy keeps
+its `LICENSES/`.
 
 ## Skia
 
 The window is drawn by Skia, a C++ library linked into the binary through the `skia-bindings`
-crate, from rust-skia's prebuilt binaries: skia-bindings 0.153.3, Skia commit
-`61e7ca4e99062cdd0ab69445d5963fb3365778f6` (github.com/rust-skia/skia), built with the
+crate, from rust-skia's prebuilt binaries: skia-bindings 0.157.0, Skia commit
+`6a8fe80eadfac737c12e64229a1b9530bc78f3d1` (m157.2, github.com/rust-skia/skia), built with the
 features `d3d`, `ganesh`, `gl`, `jpeg` and `pdf` for Windows, and `ganesh`, `gl`, `jpeg`,
 `pdf` and `vulkan` for Linux. The crate itself is MIT; Skia is under the BSD 3-Clause License:
 
@@ -131,20 +133,24 @@ Skia's build compiles these libraries into the same binary. The versions are the
 
 | Library | Version | Licence | Used for |
 |---|---|---|---|
-| zlib (Chromium's copy) | 1.3.0.1 | Zlib | compression in PNG and PDF |
-| libpng | 1.6.56 | PNG Reference Library License version 2 | PNG images |
+| zlib (Chromium's copy) | 1.3.2.1 | Zlib | compression in PNG and PDF |
+| libpng | 1.6.58 | PNG Reference Library License version 2 | PNG images |
 | libjpeg-turbo | 3.1.0 | IJG License, BSD 3-Clause, Zlib | JPEG images |
-| Wuffs | 0.3.3 | Apache License 2.0 | GIF images |
-| Expat | 2.7.4 | MIT License | XML |
+| Wuffs | 0.3.5 | Apache License 2.0 | GIF images |
+| Expat | 2.10.0 | MIT License | XML |
+| D3D12MemoryAllocator | 2.0.0-development (`169895d5`) | MIT License | Direct3D 12 memory allocation (Windows `--features gpu`) |
+| SPIRV-Cross | commit `b8fcf307` | Apache License 2.0 / MIT | SkSL-to-HLSL shader translation (Windows `--features gpu`) |
 
 This software is based in part on the work of the Independent JPEG Group.
 
 HarfBuzz, ICU and FreeType are not in featherplay.exe: the prebuilt Skia includes them only
-with the `textlayout` feature, or on platforms other than Windows. D3D12MemoryAllocator and
-SPIRV-Cross are in the prebuilt library, but nothing featherplay calls reaches them, so the
-linker leaves them out. (Checked on 2026-11-01 against the object files in the prebuilt
-`skia.lib` and the strings in a release `featherplay.exe`. Check again when skia-bindings
-changes version or features.)
+with the `textlayout` feature, or on platforms other than Windows. Windows release builds
+(`--features gpu`) link Skia's Ganesh Direct3D 12 backend — including D3D12MemoryAllocator and
+SPIRV-Cross — together with wgpu (listed under Crates below). Builds without `--features gpu`
+(Linux builds and software-only Windows builds) leave Ganesh, D3D12MemoryAllocator,
+SPIRV-Cross and wgpu out, because nothing they call reaches them. (Updated for skia-bindings
+0.157.0 on 2026-11-29 against Skia's `DEPS`, `skia.lib` object files and Ganesh D3D12
+sources; check again when skia-bindings changes version or features.)
 
 On Linux, Skia draws text with the system's FreeType and Fontconfig, shared libraries that
 every Linux desktop has; featherplay links to them and doesn't ship them. HarfBuzz and ICU
@@ -157,9 +163,9 @@ Their notices stay here, as the Windows builds need them.
 #### zlib
 
 ```
-version 1.3.0.1, August xxth, 2023
+version 1.3.2.1, February xxth, 2026
 
-Copyright (C) 1995-2023 Jean-loup Gailly and Mark Adler
+Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
 
 This software is provided 'as-is', without any express or implied
 warranty.  In no event will the authors be held liable for any damages
@@ -437,6 +443,36 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+#### D3D12MemoryAllocator
+
+```
+Copyright (c) 2019-2020 Advanced Micro Devices, Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+#### SPIRV-Cross
+
+Copyright 2015-2021 Arm Limited, 2016-2021 Robert Konrad and contributors. Licensed under the
+Apache License, Version 2.0 (or MIT); the full Apache 2.0 text is under
+[Licence texts](#licence-texts) below.
 
 ## Opus decoder
 

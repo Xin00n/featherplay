@@ -8,12 +8,12 @@
 // rows (`SettingsSearch`): only the sections with rows found stay, the index lists them with
 // their counts, and with none found the page says so. After the results (or the empty state)
 // a link searches music for the text instead.
-import { Nav } from "../nav.slint";
-import { Theme, Icons } from "../theme.slint";
-import { Body, PageTitle, TextLink } from "../parts.slint";
+import { Nav, PageTop } from "../nav.slint";
+import { Theme, Icons, Curves } from "../theme.slint";
+import { Body, Icon, PageTitle, TextLink } from "../parts.slint";
 import { EmptyState } from "content.slint";
 import { ListenBrainzState, SettingId, SettingsData, SettingsDialog, SettingsSearch } from "settings/data.slint";
-import { Rows } from "settings/rows.slint";
+import { Rows, SettingsIcons } from "settings/rows.slint";
 import { Dialog, DialogField } from "settings/dialog.slint";
 import { EqualizerDialog } from "settings/equalizer.slint";
 import { ShortcutsDialog } from "settings/shortcuts.slint";
@@ -30,48 +30,74 @@ import { SessionStore, SignInData } from "sign_in.slint";
 export { SettingKey, DiscordState, LocalApiState, LastfmState, ListenBrainzState, AccentSwatch, DiscordPreview, DiscordPart, SettingsDialog, SettingsData, SettingId, SettingsSearch, TextMark, RowHit } from "settings/data.slint";
 export { Dialog, DialogField } from "settings/dialog.slint";
 
-// An entry of Settings' section index: the section's name, marked while it's in view.
-// The marked entry wears the accent's tonal fill, as the selected chip and tab do. While
-// the search filters the page, the rows it found in the section are counted on the right.
+// An entry of Settings' section index: a 16 px section icon and the section's name, marked
+// while it's in view by the gliding neutral pill behind the list. While the search filters
+// the page, the rows it found in the section are counted in a quiet pill badge on the right.
 component SectionLink inherits Rectangle {
     in property <string> text;
+    in property <string> icon;
     in property <bool> active;
     // 0 for none shown.
     in property <int> count;
     callback clicked();
     height: Rows.link-h;
-    border-radius: Theme.r-m;
-    background: ta.pressed ? Theme.pressed
-        : root.active ? (ta.has-hover ? Theme.tonal-hover : Theme.selected)
-        : (ta.has-hover ? Theme.hover : transparent);
     accessible-role: button;
     accessible-label: root.text;
     accessible-item-selected: root.active;
     accessible-action-default => { root.clicked(); }
-    animate background { duration: Theme.t-hover; }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-    Body {
-        x: Theme.s3;
-        width: parent.width - 2 * Theme.s3 - (root.count > 0 ? 24px : 0px);
-        height: parent.height;
-        text: root.text;
-        color: root.active ? Theme.text1 : Theme.text2;
-        font-weight: root.active ? 600 : 400;
-        vertical-alignment: center;
-    }
-    if root.count > 0: Body {
-        x: parent.width - Theme.s3 - self.width;
-        width: 24px;
-        height: parent.height;
-        text: root.count;
-        font-size: Theme.t-meta;
-        color: root.active ? Theme.text2 : Theme.text3;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-        accessible-role: none;
+    // Face inside the root so press scale and hover stay one shared component.
+    Rectangle {
+        border-radius: Theme.r-m;
+        background: ta.pressed ? Theme.over(0.094, 0.078)
+            : (ta.has-hover && !root.active ? Theme.over(0.047, 0.035) : transparent);
+        transform-scale: ta.pressed && Theme.moving ? 0.985 : 1.0;
+        animate background { duration: Theme.t-hover; }
+        animate transform-scale {
+            duration: ta.pressed ? Theme.t-press : Theme.t-release;
+            easing: ta.pressed ? Curves.ease-out : Curves.release;
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+        Icon {
+            x: 12px;
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            commands: root.icon;
+            stroke: root.active ? Theme.text1 : (ta.has-hover ? Theme.text2 : Theme.text3);
+            stroke-width: root.active ? 1.8px : 1.6px;
+            animate stroke { duration: Theme.t-hover; }
+        }
+        Body {
+            x: 36px;
+            width: parent.width - 36px - Theme.s3 - (root.count > 0 ? 30px : 0px);
+            height: parent.height;
+            text: root.text;
+            color: root.active || ta.has-hover ? Theme.text1 : Theme.text2;
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+            animate color { duration: Theme.t-hover; }
+        }
+        Rectangle {
+            visible: root.count > 0;
+            x: parent.width - Theme.s3 - self.width;
+            y: (parent.height - self.height) / 2;
+            width: max(22px, badge.preferred-width + 10px);
+            height: 20px;
+            border-radius: 10px;
+            background: root.active ? Theme.hover : Theme.selected;
+            badge := Body {
+                text: root.count;
+                font-size: Theme.t-meta;
+                font-weight: root.active ? 600 : 500;
+                color: root.active ? Theme.text1 : Theme.text2;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
     }
 }
 
@@ -140,19 +166,23 @@ export component SettingsPage inherits Rectangle {
     property <int> made-early: flick.height > Rows.lyrics-least-y || SettingsSearch.active ? 5 : root.made;
 
     // Where each section's title is in the scrolled content, in the index's order (a
-    // section the search hides is where the next one shown starts). The index lists Window's
-    // Home group as an entry of its own (7), though the search counts its rows with Window's.
-    property <[length]> tops: [
-        col.y + playback-section.y + Rows.gap,
-        col.y + sound-section.y + Rows.gap,
-        col.y + lyrics-section.y + Rows.gap,
-        col.y + scrobbling-section.y + Rows.gap,
-        col.y + discord-section.y + Rows.gap,
-        col.y + local-api-section.y + Rows.gap,
-        col.y + window-section.y + Rows.gap,
-        col.y + home-section.y + Rows.gap,
-        col.y + account-section.y + Rows.gap,
-    ];
+    // section the search hides is where the next one shown starts). Computed directly instead
+    // of allocating an array so expander animations and 240 Hz scrolling allocate nothing.
+    // The index lists Window's Home group as an entry of its own (7), though the search
+    // counts its rows with Window's.
+    pure function section-top(i: int) -> length {
+        return col.y + Rows.gap + (
+            i == 0 ? playback-section.y
+            : i == 1 ? sound-section.y
+            : i == 2 ? lyrics-section.y
+            : i == 3 ? scrobbling-section.y
+            : i == 4 ? discord-section.y
+            : i == 5 ? local-api-section.y
+            : i == 6 ? window-section.y
+            : i == 7 ? home-section.y
+            : account-section.y
+        );
+    }
     // The rows the search found in entry `i` of the index.
     pure function found(i: int) -> int {
         return i < 6 ? SettingsSearch.counts[i] : i == 6 ? SettingsSearch.counts[6] - HomeRows.found
@@ -162,6 +192,18 @@ export component SettingsPage inherits Rectangle {
     pure function shown(i: int) -> bool {
         return !SettingsSearch.active || root.found(i) > 0;
     }
+    // The 0-based visible row slot of entry `target` in the index (skipping search-hidden
+    // sections) so the gliding pill always aligns cleanly with the visible entries.
+    pure function visible-slot(target: int) -> int {
+        return (target > 0 && root.shown(0) ? 1 : 0)
+            + (target > 1 && root.shown(1) ? 1 : 0)
+            + (target > 2 && root.shown(2) ? 1 : 0)
+            + (target > 3 && root.shown(3) ? 1 : 0)
+            + (target > 4 && root.shown(4) ? 1 : 0)
+            + (target > 5 && root.shown(5) ? 1 : 0)
+            + (target > 6 && root.shown(6) ? 1 : 0)
+            + (target > 7 && root.shown(7) ? 1 : 0);
+    }
     // The first and the last section shown.
     property <int> first-shown: root.shown(0) ? 0 : root.shown(1) ? 1 : root.shown(2) ? 2
         : root.shown(3) ? 3 : root.shown(4) ? 4 : root.shown(5) ? 5 : root.shown(6) ? 6
@@ -170,14 +212,16 @@ export component SettingsPage inherits Rectangle {
         : root.shown(5) ? 5 : root.shown(4) ? 4 : root.shown(3) ? 3 : root.shown(2) ? 2
         : root.shown(1) ? 1 : 0;
     // The section in view, derived from the scroll position (nothing is timed): the last one
-    // shown whose top has passed a third of the way down the visible page, or the last one
-    // shown once the page is scrolled to its end.
+    // shown whose top has passed `spy-offset` below the top of the page, or the last one
+    // shown once the page is scrolled to its end. Capped at 160 px so tall 4K screens don't
+    // skip short sections like Local API (~200 px tall).
     property <length> scrolled: -flick.content-y;
     property <length> max-scroll: max(0px, flick.content-height - flick.height);
     property <length> reading-offset: (flick.height - Theme.bar-clear) / 3;
-    property <length> reading-line: root.scrolled + root.reading-offset;
+    property <length> spy-offset: min(160px, max(48px, (flick.height - Theme.bar-clear) / 4));
+    property <length> reading-line: root.scrolled + root.spy-offset;
     pure function passed(i: int) -> bool {
-        return root.shown(i) && root.reading-line >= root.tops[i];
+        return root.shown(i) && root.reading-line >= root.section-top(i);
     }
     property <int> in-view: root.max-scroll > 0 && root.scrolled >= root.max-scroll - 1px ? root.last-shown
         : root.passed(8) ? 8
@@ -188,14 +232,131 @@ export component SettingsPage inherits Rectangle {
         : root.passed(3) ? 3
         : root.passed(2) ? 2
         : root.passed(1) ? 1 : root.first-shown;
-    // Brings section `i`'s title near the top (as far as the page scrolls).
+    // Smooth programmatic scroll for index clicks and search jumps. Clicking a section locks
+    // `locked-section` both during the glide AND after landing (critical for short sections
+    // like Local API and bottom-of-page sections like Home where `max-scroll` or the next
+    // section would otherwise yank the pill to Window/Account). Any manual scroll (> 8 px)
+    // clears the lock and hands control right back to scroll-spy.
+    property <bool> gliding: false;
+    property <duration> glide-ms: 260ms;
+    property <length> glide-target: 0px;
+    property <length> glide-last: 0px;
+    property <length> glide-y: 0px;
+    property <int> locked-section: -1;
+    property <length> lock-scroll: 0px;
+    property <int> pending-go: -1;
+    // Brief arrival pulse on the clicked section's chapter badge so your eye locks onto it
+    // immediately even when multiple sections fit on a tall 4K screen (e.g. Home + Account).
+    property <int> pulse-section: -1;
+    property <int> marked-section: root.locked-section >= 0 && root.shown(root.locked-section) ? root.locked-section : root.in-view;
+    animate glide-y {
+        duration: root.gliding && Theme.moving ? root.glide-ms : 0ms;
+        easing: Curves.ease-drawer;
+    }
+    changed glide-y => {
+        if root.gliding {
+            root.glide-last = root.glide-y;
+            flick.content-y = root.glide-y;
+            if abs(root.glide-y - root.glide-target) <= 0.5px {
+                root.gliding = false;
+                root.lock-scroll = root.scrolled;
+            }
+        }
+    }
+    Timer {
+        interval: 650ms;
+        running: root.pulse-section >= 0;
+        triggered => { root.pulse-section = -1; }
+    }
+    // If an index entry was clicked before below-the-fold sections finished staggered build,
+    // wait one tick for layout after forcing `made = 5`, then scroll to its true position.
+    Timer {
+        interval: 1ms;
+        running: root.pending-go >= 0 && root.made >= 5;
+        triggered => {
+            let i = root.pending-go;
+            root.pending-go = -1;
+            root.scroll-to-section(i);
+        }
+    }
+    function cancel-glide() {
+        root.gliding = false;
+        root.locked-section = -1;
+        root.pending-go = -1;
+    }
+    function glide-to(target: length, lock: int) {
+        let clamped = -min(max(0px, -target), root.max-scroll);
+        if lock >= 0 && Theme.moving {
+            root.pulse-section = lock;
+        }
+        if !Theme.moving || abs(clamped - flick.content-y) < 1px {
+            root.gliding = false;
+            root.pending-go = -1;
+            flick.content-y = clamped;
+            root.locked-section = lock;
+            root.lock-scroll = -clamped;
+            return;
+        }
+        let dist = abs(clamped - flick.content-y);
+        // Snappy 220 ms for nearby sections, up to 360 ms for full-page jumps.
+        let ms = clamp(210 + round(dist / 12px), 220, 360);
+        if !root.gliding {
+            root.glide-y = flick.content-y;
+        }
+        root.glide-ms = ms * 1ms;
+        root.glide-target = clamped;
+        root.glide-last = flick.content-y;
+        root.locked-section = lock;
+        root.gliding = true;
+        root.glide-y = clamped;
+    }
+    // The sections far out of view clip (`Group.away`), so a frame of a scroll skips them
+    // and their rows: with every row of every section walked twice a frame (the damage and
+    // the drawing), a frame of Settings cost about twice another page's. A section is away
+    // while it's more than `reach` past the view as it was at `seen`, which follows the view
+    // in steps of `step`: the sections' `away` changes every few hundred pixels of a scroll,
+    // not with each frame of it (each change has the renderer walk them all again, as every
+    // frame did). Only far out: a clip under the page's Flickable around a control under the
+    // player bar would keep Tab from it. The step comes after the frame that scrolled
+    // (`changed`), which a section's clip doesn't mind (it takes in all the section draws).
+    property <length> reach: 400px;
+    property <length> step: 300px;
+    property <length> seen: 0px;
+    changed scrolled => {
+        PageTop.scrolled = root.scrolled;
+        if root.gliding && abs(flick.content-y - root.glide-last) > 2px {
+            root.cancel-glide();
+        } else if !root.gliding && root.locked-section >= 0 && abs(root.scrolled - root.lock-scroll) > 8px {
+            root.locked-section = -1;
+        }
+        if abs(root.scrolled - root.seen) > root.step {
+            root.seen = root.scrolled;
+        }
+    }
+    pure function away(top: length, h: length) -> bool {
+        return col.y + top + h < root.seen - root.reach
+            || col.y + top > root.seen + flick.height + root.reach;
+    }
+    function scroll-to-section(i: int) {
+        root.glide-to(-(root.section-top(i) - Theme.s5), i);
+    }
+    // Brings section `i`'s title near the top smoothly (or at once when motion is off).
     function go-to(i: int) {
-        flick.content-y = -min(max(0px, root.tops[i] - Theme.s5), root.max-scroll);
+        if root.made < 5 {
+            root.made = 5;
+            root.locked-section = i;
+            root.pending-go = i;
+            return;
+        }
+        root.scroll-to-section(i);
     }
 
     // Typing in the top bar's field puts the page back at its top.
     property <string> query: SettingsSearch.query;
-    changed query => { flick.content-y = 0; }
+    changed query => {
+        root.cancel-glide();
+        flick.content-y = 0;
+    }
 
     // A search suggestion picked: once every section is made and laid out, the page asks
     // the row where it is, and the next tick brings it to the reading line (a third of the
@@ -205,6 +366,7 @@ export component SettingsPage inherits Rectangle {
     property <int> revealed;
     property <int> scrolled-for;
     init => {
+        PageTop.scrolled = root.scrolled;
         if !SettingsSearch.lit-on {
             root.revealed = SettingsSearch.lit-asks;
         }
@@ -225,7 +387,7 @@ export component SettingsPage inherits Rectangle {
             root.scrolled-for = SettingsSearch.lit-measure;
             // The row's top in the scrolled content, against the column it's in.
             let top = SettingsSearch.lit-y - col.absolute-position.y + col.y;
-            flick.content-y = -min(max(0px, top - root.reading-offset), root.max-scroll);
+            root.glide-to(-(top - root.reading-offset), -1);
             SettingsSearch.lit-shown = true;
         }
     }
@@ -277,19 +439,36 @@ export component SettingsPage inherits Rectangle {
                 }
             }
 
-            playback-section := PlaybackSection { }
+            playback-section := PlaybackSection {
+                icon: SettingsIcons.playback;
+                chapter-rule: false;
+                pulse: root.pulse-section == 0;
+                away: root.away(self.y, self.height);
+            }
 
-            sound-section := SoundSection { }
+            sound-section := SoundSection {
+                icon: SettingsIcons.sound;
+                pulse: root.pulse-section == 1;
+                away: root.away(self.y, self.height);
+            }
 
             lyrics-section := LyricsSection {
+                icon: SettingsIcons.lyrics;
+                pulse: root.pulse-section == 2;
                 made: root.made-early;
+                away: root.away(self.y, self.height);
             }
 
             scrobbling-section := ScrobblingSection {
+                icon: SettingsIcons.scrobbling;
+                pulse: root.pulse-section == 3;
                 made: root.made-early;
+                away: root.away(self.y, self.height);
             }
 
             discord-section := DiscordSection {
+                icon: SettingsIcons.discord;
+                pulse: root.pulse-section == 4;
                 extend: root.card-beside ? root.wide-panel - root.col-w : 0px;
                 made: root.made;
                 card-beside: root.card-beside;
@@ -298,20 +477,34 @@ export component SettingsPage inherits Rectangle {
                 view-h: root.view-h;
                 scrolled: root.scrolled;
                 discord-top: root.discord-top;
+                away: root.away(self.y, self.height);
             }
 
-            local-api-section := LocalApiSection { }
+            local-api-section := LocalApiSection {
+                icon: SettingsIcons.local-api;
+                pulse: root.pulse-section == 5;
+                away: root.away(self.y, self.height);
+            }
 
             window-section := WindowSection {
+                icon: SettingsIcons.window;
+                pulse: root.pulse-section == 6;
                 made: root.made;
+                away: root.away(self.y, self.height);
             }
 
             home-section := HomeSection {
+                icon: SettingsIcons.home;
+                pulse: root.pulse-section == 7;
                 made: root.made;
+                away: root.away(self.y, self.height);
             }
 
             account-section := AccountSection {
+                icon: SettingsIcons.account;
+                pulse: root.pulse-section == 8;
                 made: root.made;
+                away: root.away(self.y, self.height);
             }
 
             // After the results: music is a click away.
@@ -340,40 +533,103 @@ export component SettingsPage inherits Rectangle {
     // the page's top, then stays there while the sections scroll past.
     // Its first entry's label is level with the first group's title.
     // While the search filters the page, only the sections shown, each with its count.
-    if root.indexed: VerticalLayout {
+    if root.indexed: Rectangle {
         x: root.block-x;
-        y: max(Theme.page-top, root.tops[0] + flick.content-y + (Rows.title-h - Rows.link-h) / 2);
+        y: max(Theme.page-top, root.section-top(0) + flick.content-y + (Rows.title-h - Rows.link-h) / 2);
         width: root.index-w;
-        accessible-role: list;
-        accessible-label: @tr("Settings sections");
-        for name[i] in [@tr("Playback"), @tr("Sound"), @tr("Lyrics"), @tr("Scrobbling"), @tr("Discord"), @tr("Local API"), @tr("Window"), @tr("Home"), @tr("Account")]: Rectangle {
-            property <bool> shown: root.shown(i);
-            // The 2 px between the entries is below each one.
-            height: self.shown ? Rows.link-h + 2px : 0px;
-            visible: self.shown;
-            SectionLink {
-                y: 0;
-                height: Rows.link-h;
-                text: name;
-                count: SettingsSearch.active ? root.found(i) : 0;
-                active: i == root.in-view;
-                clicked => { root.go-to(i); }
+        height: index-list.preferred-height;
+        // Quiet borderless gliding neutral pill behind the entries, matching the sidebar's
+        // surface language while keeping the 2 px gaps between entries clear.
+        Rectangle {
+            visible: !SettingsSearch.active || SettingsSearch.total > 0;
+            x: 0;
+            y: root.visible-slot(root.marked-section) * (Rows.link-h + 2px);
+            width: parent.width;
+            height: Rows.link-h;
+            border-radius: Theme.r-m;
+            background: Theme.over(0.094, 0.071);
+            animate y {
+                duration: Theme.t-morph;
+                easing: Curves.ease-drawer;
+            }
+        }
+        index-list := VerticalLayout {
+            width: parent.width;
+            accessible-role: list;
+            accessible-label: @tr("Settings sections");
+            for name[i] in [@tr("Playback"), @tr("Sound"), @tr("Lyrics"), @tr("Scrobbling"), @tr("Discord"), @tr("Local API"), @tr("Window"), @tr("Home"), @tr("Account")]: Rectangle {
+                property <bool> shown: root.shown(i);
+                // The 2 px between the entries is below each one.
+                height: self.shown ? Rows.link-h + 2px : 0px;
+                visible: self.shown;
+                SectionLink {
+                    y: 0;
+                    height: Rows.link-h;
+                    text: name;
+                    icon: SettingsIcons.for-index(i);
+                    count: SettingsSearch.active ? root.found(i) : 0;
+                    active: i == root.marked-section;
+                    clicked => { root.go-to(i); }
+                }
             }
         }
     }
 
-    // A quiet scroll indicator, shown only when the page is taller than the window.
-    // Its track ends above the floating bar.
+    // Interactive scrollbar along the right edge, ending above the floating player bar.
+    // Quiet 4 px at rest; widens smoothly on hover/drag and supports track clicks and dragging.
     Rectangle {
         visible: flick.content-height > flick.height;
-        property <length> track: flick.height - Theme.bar-clear - 8px;
-        property <length> thumb: max(32px, self.track * flick.height / flick.content-height);
-        x: parent.width - 8px;
-        y: 4px + (self.track - self.thumb) * (-flick.content-y / (flick.content-height - flick.height));
-        width: 4px;
-        height: self.thumb;
-        border-radius: 2px;
-        background: Theme.track;
+        property <length> track: max(1px, flick.height - Theme.bar-clear - 8px);
+        property <length> thumb: max(36px, self.track * flick.height / flick.content-height);
+        property <length> travel: max(1px, self.track - self.thumb);
+        property <length> thumb-y: self.travel * clamp(-flick.content-y / max(1px, root.max-scroll), 0, 1);
+        property <bool> hot: sb-ta.has-hover || sb-ta.pressed;
+        property <bool> dragging: false;
+        property <length> drag-grab: 0px;
+        x: parent.width - 14px;
+        y: 4px;
+        width: 14px;
+        height: self.track;
+        function scroll-to-thumb(ty: length) {
+            let frac = clamp(ty / self.travel, 0, 1);
+            root.cancel-glide();
+            flick.content-y = -frac * root.max-scroll;
+        }
+        sb-ta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                    if self.mouse-y >= parent.thumb-y && self.mouse-y <= parent.thumb-y + parent.thumb {
+                        parent.drag-grab = self.mouse-y - parent.thumb-y;
+                    } else {
+                        parent.drag-grab = parent.thumb / 2;
+                        parent.scroll-to-thumb(self.mouse-y - parent.drag-grab);
+                    }
+                    parent.dragging = true;
+                } else if e.button == PointerEventButton.left && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                    parent.dragging = false;
+                }
+            }
+            moved => {
+                if parent.dragging {
+                    parent.scroll-to-thumb(self.mouse-y - parent.drag-grab);
+                }
+            }
+        }
+        Rectangle {
+            property <length> bar-w: parent.hot ? 7px : 4px;
+            x: parent.width - self.bar-w - 4px;
+            y: parent.thumb-y;
+            width: self.bar-w;
+            height: parent.thumb;
+            border-radius: self.bar-w / 2;
+            background: sb-ta.pressed ? Theme.text2 : sb-ta.has-hover ? Theme.text3 : Theme.track;
+            animate bar-w {
+                duration: Theme.moving ? Theme.t-hover : 0ms;
+                easing: Curves.ease-out;
+            }
+            animate background { duration: Theme.t-hover; }
+        }
     }
 }
 
@@ -384,30 +640,26 @@ export component SettingsDialogLayer inherits Rectangle {
         width: root.width;
         height: root.height;
         title: @tr("Last.fm API settings");
-        // Two sentences: whose API account is in use, then how to make one.
+        // Whose API account is in use, how to make one, and what a new one needs.
         detail: (SettingsData.lastfm-custom-key ? @tr("Your own API account is in use.")
             : SettingsData.lastfm-builtin-key ? @tr("featherplay's own API account is in use; you can use yours instead.")
             : @tr("This build has no API account of its own, so Last.fm needs yours."))
-            + " " + @tr("Create one at last.fm/api/account/create, leaving the callback URL empty. Saving signs you out of Last.fm.");
+            + " " + @tr("Create one at last.fm/api/account/create, leaving the callback URL empty. Saving signs you out of Last.fm.")
+            + " " + @tr("Creating a new Last.fm API key needs Last.fm Pro; existing keys keep working.");
         error: SettingsData.dialog-error;
         extra: SettingsData.lastfm-custom-key ? @tr("Remove your key") : "";
         ok => { SettingsData.lastfm-keys-save(SettingsData.dialog-key, SettingsData.dialog-secret); }
         cancel => { SettingsData.close-dialog(); }
         extra-clicked => { SettingsData.lastfm-keys-remove(); }
-        DialogField {
-            init => { self.grab-focus(); }
-            label: @tr("API key");
-            placeholder: SettingsData.lastfm-custom-key ? @tr("Enter a new key to replace yours") : @tr("32 letters and digits");
-            text <=> SettingsData.dialog-key;
-            accepted => { SettingsData.lastfm-keys-save(SettingsData.dialog-key, SettingsData.dialog-secret); }
-        }
-        DialogField {
-            label: @tr("Shared secret");
-            placeholder: @tr("Shown below the key on Last.fm");
-            input-type: InputType.password;
-            text <=> SettingsData.dialog-secret;
-            accepted => { SettingsData.lastfm-keys-save(SettingsData.dialog-key, SettingsData.dialog-secret); }
-        }
+        // Its fields as the dialog's own (Enter in either is OK): with children, the whole
+        // dialog would be copied in here.
+        field-label: @tr("API key");
+        field-placeholder: SettingsData.lastfm-custom-key ? @tr("Enter a new key to replace yours") : @tr("32 letters and digits");
+        field-text <=> SettingsData.dialog-key;
+        second-label: @tr("Shared secret");
+        second-placeholder: @tr("Shown below the key on Last.fm");
+        second-type: InputType.password;
+        second-text <=> SettingsData.dialog-secret;
     }
 
     if SettingsData.dialog == SettingsDialog.listenbrainz-token: Dialog {
@@ -416,18 +668,15 @@ export component SettingsDialogLayer inherits Rectangle {
         title: @tr("ListenBrainz token");
         // Where the token is kept: the same store as the session (`SignInData`).
         detail: SignInData.session-store == SessionStore.credential-manager ? @tr("Paste the user token from listenbrainz.org/settings. featherplay checks it with ListenBrainz, then keeps it in Windows Credential Manager.")
+            : SignInData.session-store == SessionStore.keychain ? @tr("Paste the user token from listenbrainz.org/settings. featherplay checks it with ListenBrainz, then keeps it in your login keychain.")
             : @tr("Paste the user token from listenbrainz.org/settings. featherplay checks it with ListenBrainz, then keeps it in your keyring.");
         error: SettingsData.dialog-error;
         ok => { SettingsData.listenbrainz-save(SettingsData.dialog-token); }
         cancel => { SettingsData.close-dialog(); }
-        DialogField {
-            init => { self.grab-focus(); }
-            label: @tr("User token");
-            placeholder: SettingsData.listenbrainz-state == ListenBrainzState.signed-in ? @tr("Paste a new token to replace yours") : @tr("Paste your user token");
-            input-type: InputType.password;
-            text <=> SettingsData.dialog-token;
-            accepted => { SettingsData.listenbrainz-save(SettingsData.dialog-token); }
-        }
+        field-label: @tr("User token");
+        field-placeholder: SettingsData.listenbrainz-state == ListenBrainzState.signed-in ? @tr("Paste a new token to replace yours") : @tr("Paste your user token");
+        field-type: InputType.password;
+        field-text <=> SettingsData.dialog-token;
     }
 
     if SettingsData.dialog == SettingsDialog.equalizer: EqualizerDialog {

@@ -155,7 +155,7 @@ Type: dirifempty; Name: "{app}"
 const
   // The secrets' names (crates/store/src/secrets.rs: SecretKey::name). A long value is
   // split into chunks named <name>#1, <name>#2 and so on.
-  SecretNames = 'yt-cookies,lastfm-session,lastfm-api-key,lastfm-api-secret,listenbrainz-token,local-api-token';
+  SecretNames = 'yt-cookies,lastfm-session,lastfm-api-key,lastfm-api-secret,listenbrainz-token,local-api-token,proxy-auth';
   // More chunks than any cookie header needs (2560 bytes each).
   MaxChunks = 64;
   CRED_TYPE_GENERIC = 1;

@@ -4,9 +4,10 @@ export const icons = {
   search: "M10.5 4.5 a6 6 0 1 0 0.01 0 Z M15 15 L19.5 19.5",
   home: "M4.5 10 L12 4 L19.5 10 V19 A1 1 0 0 1 18.5 20 H14.5 V14.5 H9.5 V20 H5.5 A1 1 0 0 1 4.5 19 Z",
   library: "M5 4.5 V19.5 M9.5 4.5 V19.5 M13.5 5.5 L18.5 19",
-  // The sidebar's own two (sidebar.slint, SideIcons).
+  // The sidebar's own (sidebar.slint, SideIcons; Stats is Icons.stats).
   explore: "M12 3.5 a8.5 8.5 0 1 0 0.01 0 Z M14.8 9.2 L13.2 13.2 L9.2 14.8 L10.8 10.8 Z",
   history: "M4.6 9 A8 8 0 1 1 4 12 M4.6 9 L4.4 5.5 M4.6 9 L8 8.6 M12 8 V12 L14.8 13.8",
+  stats: "M5.5 19.5 V13.5 M10 19.5 V6.5 M14.5 19.5 V10 M19 19.5 V4.5",
   plus: "M12 5.5 V18.5 M5.5 12 H18.5",
   chevronUp: "M7.5 14 L12 9.5 L16.5 14",
   chevronDown: "M7.5 10 L12 14.5 L16.5 10",

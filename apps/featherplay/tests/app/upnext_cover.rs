@@ -3,7 +3,6 @@
 //! screen before the track started); and a queue played from Liked songs says so. On the
 //! offscreen platform with the fixtures and generated covers: nothing is fetched.
 
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,32 +15,12 @@ use featherplay_controller::catalog::Source;
 use featherplay_controller::fixtures::Fixtures;
 use featherplay_core::model::{PlaylistId, Track};
 use featherplay_store::Paths;
-use sha1::{Digest, Sha1};
 use slint::{ComponentHandle, Model};
 use tokio::sync::mpsc;
 
 use crate::support;
 
 const WAIT: Duration = Duration::from_secs(10);
-
-/// The design-covers file name the fixtures look for: 12 hex digits of the URL's SHA-1.
-fn cover_name(url: &str) -> String {
-    let digest = Sha1::digest(url.as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{}.jpg", &hex[..12])
-}
-
-/// A home whose design-covers folder has a plain cover for every radio track.
-fn home_with_covers(tracks: &[Track]) -> PathBuf {
-    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("upnext-cover-home");
-    let covers = home.join("design-covers");
-    std::fs::create_dir_all(&covers).expect("covers dir");
-    let img = image::RgbImage::from_pixel(64, 64, image::Rgb([200, 60, 40]));
-    for url in tracks.iter().filter_map(|t| t.thumbnail.as_deref()) {
-        img.save(covers.join(cover_name(url))).expect("cover");
-    }
-    home
-}
 
 fn state(current: &Track, upcoming: &[Track]) -> PlayerState {
     PlayerState {
@@ -88,9 +67,12 @@ fn current_row_cover_and_liked_songs_label() {
         .filter(|t| t.thumbnail.is_some())
         .collect();
     assert!(tracks.len() >= 4, "the radio fixture has covers");
-    let home = home_with_covers(&tracks);
-    // SAFETY: set before any other thread of this test process starts.
-    unsafe { std::env::set_var("FEATHERPLAY_HOME", &home) };
+    let img = image::RgbImage::from_pixel(64, 64, image::Rgb([200, 60, 40]));
+    let covers: Vec<(&str, image::RgbImage)> = tracks
+        .iter()
+        .filter_map(|t| t.thumbnail.as_deref().map(|u| (u, img.clone())))
+        .collect();
+    support::home_with_covers("upnext-cover-home", &covers);
 
     let fixtures = Arc::new(Fixtures::load().expect("fixtures"));
     let mut bare = support::bare(Paths::resolve().cache, Some(fixtures.clone()));

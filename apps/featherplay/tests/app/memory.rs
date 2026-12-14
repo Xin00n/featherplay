@@ -44,7 +44,7 @@ const MINIMISED_MB: f64 = 80.0;
 /// The recorded fixtures with a Home as big as a real one, written once: every shelf
 /// `SHELF_COPIES` times and its cards `CARD_COPIES` times, each copy with its own ids and
 /// thumbnail URLs (so its own decoded cover, as on a real Home).
-fn big_fixtures() -> PathBuf {
+pub(crate) fn big_fixtures() -> PathBuf {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/ytm/tests/fixtures");
     // Named for this version of `grow`: tests in parallel processes share it, each file written
     // once (to a file of its own, then renamed) and never changed after.
@@ -365,13 +365,28 @@ fn a_pages_covers_go_while_it_is_not_shown_and_come_back() {
 
     let home_bytes = home_art(ui).2 as usize;
     minimise(&scene, true);
-    assert_eq!(home_art(ui).1, 0, "Home's covers stayed while minimised");
     // The shown page's decoded covers stay in memory, for the restore (this Home fills the
-    // cache on its own, so nothing else is left in it to go).
+    // cache on its own, so nothing else is left in it to go), and its cards keep those, no
+    // more, so the first frame back draws them.
     let kept = scene.ctx.covers.cached_bytes();
     assert!(
         kept > 0 && kept <= home_bytes,
         "{kept} bytes of covers kept while minimised, Home's are {home_bytes}"
+    );
+    // Each picture once: cards may share one.
+    let mut seen = std::collections::HashSet::new();
+    let held: usize = ui
+        .global::<HomeData>()
+        .get_shelves()
+        .iter()
+        .flat_map(|s| s.items.iter().collect::<Vec<_>>())
+        .filter_map(|c| c.cover.to_rgba8())
+        .filter(|p| seen.insert(p.as_bytes().as_ptr() as usize))
+        .map(|p| p.as_bytes().len())
+        .sum();
+    assert!(
+        !seen.is_empty() && held <= kept,
+        "Home's cards hold {held} bytes of covers while minimised, the cache {kept}"
     );
     let drawn: u64 = frames(w, 10, |_| {}).iter().map(|f| f.damaged).sum();
     assert_eq!(drawn, 0, "frames were drawn while minimised");
@@ -413,6 +428,57 @@ fn the_glow_fading_through_colours_keeps_one_image_of_it() {
     assert!(
         grew < 8.0,
         "24 frames of the glow's colour fade took {grew:.1} MB more private memory"
+    );
+}
+
+/// While hidden past `KEEP_FOR_RESTORE`, Slint's item tree must not keep stale references to the
+/// released `NowPlayingData.backdrop` or cleared shelf covers inside hidden (`visible: false`)
+/// or parked `Image` property bindings.
+#[test]
+fn hiding_drops_stale_image_bindings_for_backdrop_and_covers() {
+    let scene = scene_at(1280, 800, 1.0, "home", true);
+    let ui = &scene.ui;
+    let w = ui.window();
+    // Ensure software-bar field pieces and Home shelf covers have been painted at least once.
+    ui.global::<Theme>().set_frosted(false);
+    settle_in_frames(&scene);
+    frames(w, 10, |_| {});
+
+    let mut backdrop = ui
+        .global::<NowPlayingData>()
+        .get_backdrop()
+        .to_rgba8()
+        .expect("backdrop should be built while playing");
+    let backdrop_ptr = backdrop.as_bytes().as_ptr();
+
+    let mut shelf_cover = ui
+        .global::<HomeData>()
+        .get_shelves()
+        .iter()
+        .flat_map(|s| s.items.iter().collect::<Vec<_>>())
+        .find_map(|c| c.cover.to_rgba8())
+        .expect("at least one Home shelf card should have a cover");
+    let cover_ptr = shelf_cover.as_bytes().as_ptr();
+
+    // Hide and let `KEEP_FOR_RESTORE` elapse so `let_go_of_kept` clears the shelf covers too.
+    minimise(&scene, true);
+    featherplay::offscreen::advance(
+        featherplay::memory::KEEP_FOR_RESTORE + std::time::Duration::from_secs(1),
+    );
+    scene.run_queued();
+
+    // If any Slint `Image` item (including `visible: false` `FieldPiece`s or parked `Card`s)
+    // still holds a clone of the `SharedPixelBuffer`, `make_mut_bytes` will copy-on-write to a
+    // new address instead of mutating our sole remaining reference in place.
+    assert_eq!(
+        backdrop.make_mut_bytes().as_ptr(),
+        backdrop_ptr,
+        "a hidden Slint Image binding still retains the released NowPlayingData.backdrop buffer"
+    );
+    assert_eq!(
+        shelf_cover.make_mut_bytes().as_ptr(),
+        cover_ptr,
+        "a parked Slint Image binding still retains a cleared Home shelf cover buffer"
     );
 }
 

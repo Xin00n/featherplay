@@ -55,6 +55,11 @@ i-slint-core = { workspace = true }
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
 # Reads the HWND out of `slint::WindowHandle`; slint doesn't re-export the trait.
 raw-window-handle = { workspace = true }
+# The log takes Info and up (`diagnostics::init` in the controller crate), so in a release
+# build the debug and trace records of every crate (wgpu, naga, symphonia, reqwest, ...) are
+# left out at compile time instead of being checked and dropped at run time. Here, in the
+# app only: the crates' own release test harnesses (`timing`) still see reqwest's debug lines.
+log = { workspace = true, features = ["release_max_level_info"] }
 # Covers are fetched with it. Its TLS is `featherplay-proxy`'s, as for every crate.
 reqwest = { workspace = true }
 serde = { workspace = true }
@@ -67,10 +72,12 @@ sha2 = { workspace = true }
 # `unstable-winit-030` reaches winit's window: the wheel filter, and the tray's mini player
 # (a borderless popup with no taskbar button, closed when it loses the activation).
 slint = { workspace = true, features = ["std", "compat-1-2", "backend-winit", "renderer-skia-software", "raw-window-handle-06", "unstable-winit-030"] }
-# `signal` for Ctrl+C, so the session is saved on exit.
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
 
-[target.'cfg(windows)'.dependencies]
+# The user's colour themes, a TOML file each (`palettes::custom`); the store's own.
+toml = { workspace = true }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 # The tray's menu events go to the one muda handler that Slint's native menus (the search
 # field's Cut, Copy, Paste, Select all) share (vendor/i-slint-backend-winit/VENDORED.md).
 i-slint-backend-winit = { workspace = true }

@@ -1,5 +1,5 @@
-// Artist page: a full-width photo banner with the name, Play, Radio and a ⋯ (Play next, Add
-// to queue, Pin) over its foot (a round photo header when the artist has no photo), then top
+// Artist page: a full-width photo banner with the name, Play, Radio, Subscribe and a ⋯ (Play
+// next, Add to queue, Pin, Copy link) over its foot (a round photo header when the artist has no photo), then top
 // songs, albums, singles and EPs, videos (as song rows), the playlists it's featured on and
 // the artists its fans also like (round). A row YouTube Music gives nothing for is left out
 // (hidden: each is placed by hand, so it takes no room in a layout).
@@ -9,7 +9,7 @@ import { Theme, Curves, Icons } from "../theme.slint";
 import { TrackRow, CardItem, ItemKind, ShelfTitle, Shelf, Display, Body, Pill, IconButton, RowsShown, SongList, TextLink } from "../parts.slint";
 import { ItemMenu } from "../item_menu.slint";
 import { SongMenu } from "../song_menu.slint";
-import { CollectionHeader, SongListRow, Skeleton, SkeletonBlock, SkeletonBar, SkeletonRow, ErrorState, FadeIn, Grid, Open, TopScrim } from "content.slint";
+import { CollectionHeader, SubscribePill, SongListRow, Skeleton, SkeletonBlock, SkeletonBar, SkeletonRow, ErrorState, FadeIn, Grid, Open, TopScrim } from "content.slint";
 
 export global ArtistData {
     in property <bool> loading;
@@ -24,6 +24,12 @@ export global ArtistData {
     in property <image> banner;
     // The artist has a photo (it may still be loading): the page opens on a banner.
     in property <bool> has-photo;
+    // The account subscribes to the artist.
+    in property <bool> subscribed;
+    // A podcast channel's page: the top songs are its latest episodes.
+    in property <bool> podcast;
+    // The page offers no Subscribe (a channel's page without the button).
+    in property <bool> no-subscribe;
     in property <[TrackRow]> top-songs;
     in property <[CardItem]> albums;
     in property <[CardItem]> singles;
@@ -36,6 +42,8 @@ export global ArtistData {
     callback play(int);
     // The radio of the first top song.
     callback radio();
+    // Subscribe, or Unsubscribe.
+    callback subscribe();
     callback like(int);
     // The same for the videos.
     callback play-video(int);
@@ -79,22 +87,25 @@ component NearCards {
     in property <float> at;
     in property <int> per-row;
     in property <int> count;
+    in property <bool> panel-sliding: false;
     property <bool> near: root.count > 0 && root.top < 2 * root.view && root.top + root.span > -root.view;
     property <int> first: root.near ? max(0, floor(root.at) - root.per-row) : 0;
     property <int> last: root.near ? min(root.count - 1, ceil(root.at) + 2 * root.per-row - 1) : -1;
     function tell() {
-        if root.last >= root.first {
+        if !root.panel-sliding && root.last >= root.first {
             ArtistData.near(root.shelf, root.first, root.last);
         }
     }
     init => { root.tell(); }
     changed first => { root.tell(); }
     changed last => { root.tell(); }
+    changed panel-sliding => { root.tell(); }
 }
 
 // The banner: the photo across the page, cropped from the top, fading into the ground
 // under the name, the meta line and the actions. Until the photo arrives it's a quiet grey.
 component Banner inherits Rectangle {
+    in property <bool> panel-sliding: false;
     // The ⋯: where its menu opens (window coordinates), and the ⋯'s top for one that opens up.
     callback more-clicked(length, length, length);
     property <length> pad: Theme.pad-for(root.width);
@@ -107,19 +118,22 @@ component Banner inherits Rectangle {
     // The photo's size and ground, told to Rust, which makes the photo for them.
     property <int> px-w: ceil(root.width / 1phx);
     property <int> px-h: ceil(root.height / 1phx);
-    property <color> ground: Theme.ground;
+    property <color> ground: Theme.solid-ground;
     function tell() {
-        ArtistData.banner-size(root.px-w, root.px-h, root.ground);
+        if !root.panel-sliding {
+            ArtistData.banner-size(root.px-w, root.px-h, root.ground);
+        }
     }
     init => { root.tell(); }
     changed px-w => { root.tell(); }
     changed px-h => { root.tell(); }
     changed ground => { root.tell(); }
+    changed panel-sliding => { root.tell(); }
     // Keeps the name readable on any photo: clear at the top, the ground at the foot. The
     // photo has it baked in; this one is for the grey until then, the photo fading in over it.
     Rectangle {
         visible: photo.opacity < 1;
-        background: @linear-gradient(180deg, Theme.ground.transparentize(1) 0%, Theme.ground.transparentize(0.9) 30%, Theme.ground.transparentize(0.3) 65%, Theme.ground 100%);
+        background: @linear-gradient(180deg, root.ground.transparentize(1) 0%, root.ground.transparentize(0.9) 30%, root.ground.transparentize(0.3) 65%, root.ground 100%);
     }
     // Drawn at its own size, opaque and unscaled: it's made for the banner. Until one for a
     // new size comes (a resize), the last one covers the banner from the top, scaled.
@@ -167,12 +181,17 @@ component Banner inherits Rectangle {
             enabled: ArtistData.top-songs.length > 0;
             clicked => { ArtistData.play(0); }
         }
-        Pill {
+        // A podcast has no radio: one from an episode is unrelated music.
+        if !ArtistData.podcast: Pill {
             label: @tr("Radio");
             icon: Icons.radio;
             icon-filled: false;
             enabled: ArtistData.top-songs.length > 0;
             clicked => { ArtistData.radio(); }
+        }
+        if !ArtistData.no-subscribe: SubscribePill {
+            subscribed: ArtistData.subscribed;
+            clicked => { ArtistData.subscribe(); }
         }
         IconButton {
             width: 40px;
@@ -186,6 +205,7 @@ component Banner inherits Rectangle {
 }
 
 export component ArtistPage inherits Rectangle {
+    in property <bool> panel-sliding: false;
     // Either header's ⋯: the artist's menu, as its tiles have it (`ItemMenu`: Play next, Add
     // to queue, Pin).
     function more(x: length, y: length, top: length) {
@@ -203,8 +223,14 @@ export component ArtistPage inherits Rectangle {
     property <length> songs-h: ArtistData.top-songs.length == 0 ? 0px : 48px + ArtistData.top-songs.length * Theme.row-h + Theme.section-gap;
     property <int> per-row: Grid.per-row(root.inner);
     property <length> card: Grid.card(root.inner, root.per-row);
-    init => { ArtistData.card-size(root.card); }
-    changed card => { ArtistData.card-size(root.card); }
+    function tell-card-size() {
+        if !root.panel-sliding {
+            ArtistData.card-size(root.card);
+        }
+    }
+    init => { root.tell-card-size(); }
+    changed card => { root.tell-card-size(); }
+    changed panel-sliding => { root.tell-card-size(); }
     property <length> shelf-h: 48px + root.card + Theme.card-text-gap + 40px;
     property <length> albums-y: root.songs-y + root.songs-h;
     property <length> albums-h: ArtistData.albums.length == 0 ? 0px : root.shelf-h + Theme.section-gap;
@@ -279,6 +305,7 @@ export component ArtistPage inherits Rectangle {
                 y: 0;
                 width: root.width;
                 height: root.inset + root.banner-h;
+                panel-sliding: root.panel-sliding;
                 more-clicked(x, y, top) => { root.more(x, y, top); }
             }
             // No photo: the round header.
@@ -290,9 +317,12 @@ export component ArtistPage inherits Rectangle {
                 round: true;
                 title: ArtistData.name;
                 meta: ArtistData.meta;
-                secondary: @tr("Radio");
+                secondary: ArtistData.podcast ? "" : @tr("Radio");
                 secondary-icon: Icons.radio;
                 enabled: ArtistData.top-songs.length > 0;
+                subscribe: !ArtistData.no-subscribe;
+                subscribed: ArtistData.subscribed;
+                subscribe-clicked => { ArtistData.subscribe(); }
                 more: true;
                 more-clicked(x, y, top) => { root.more(x, y, top); }
                 primary-clicked => { ArtistData.play(0); }
@@ -303,7 +333,7 @@ export component ArtistPage inherits Rectangle {
                 x: root.pad;
                 y: root.songs-y;
                 width: root.inner - (songs-all.visible ? songs-all.width + Theme.s4 : 0px);
-                text: @tr("Top songs");
+                text: ArtistData.podcast ? @tr("Episodes") : @tr("Top songs");
             }
             songs-all := RowsShowAll {
                 shelf: 0;
@@ -347,6 +377,7 @@ export component ArtistPage inherits Rectangle {
                 at: albums-shelf.at;
                 per-row: root.per-row;
                 count: ArtistData.albums.length;
+                panel-sliding: root.panel-sliding;
             }
             singles-shelf := Shelf {
                 visible: ArtistData.singles.length > 0;
@@ -370,6 +401,7 @@ export component ArtistPage inherits Rectangle {
                 at: singles-shelf.at;
                 per-row: root.per-row;
                 count: ArtistData.singles.length;
+                panel-sliding: root.panel-sliding;
             }
             ShelfTitle {
                 visible: ArtistData.videos.length > 0;
@@ -397,7 +429,7 @@ export component ArtistPage inherits Rectangle {
                 x: root.pad;
                 y: root.featured-y;
                 width: root.inner;
-                title: @tr("Featured on");
+                title: ArtistData.podcast ? @tr("Podcasts") : @tr("Featured on");
                 items: ArtistData.featured;
                 per-row: root.per-row;
                 playable: true;
@@ -412,6 +444,7 @@ export component ArtistPage inherits Rectangle {
                 at: featured-shelf.at;
                 per-row: root.per-row;
                 count: ArtistData.featured.length;
+                panel-sliding: root.panel-sliding;
             }
             related-shelf := Shelf {
                 visible: ArtistData.related.length > 0;
@@ -433,6 +466,7 @@ export component ArtistPage inherits Rectangle {
                 at: related-shelf.at;
                 per-row: root.per-row;
                 count: ArtistData.related.length;
+                panel-sliding: root.panel-sliding;
             }
         }
         TopScrim {

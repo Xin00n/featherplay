@@ -14,6 +14,7 @@ use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, SharedString};
 
 use crate::support::{self, label};
+use featherplay::offscreen;
 
 /// The fixtures' own playlist (the library's first), its keys in the window.
 fn own_playlist() -> Scene {
@@ -241,6 +242,42 @@ fn a_drag_held_in_the_bottom_band_scrolls_the_list() {
     support::release(&scene, band);
     scene.settle();
     assert_eq!(picked(&scene).len(), 1);
+}
+
+#[test]
+fn the_bands_scroll_moves_the_list_every_frame_and_stops_with_the_drag() {
+    let scene = own_playlist();
+    let w = scene.ui.window();
+    let height = w.size().to_logical(w.scale_factor()).height;
+    let t = scene.ui.global::<Theme>();
+    let band = LogicalPosition::new(
+        row_at(&scene, 0).x,
+        height - t.get_bar_h() - t.get_bar_inset() - 20.0,
+    );
+    drag_to(&scene, row_at(&scene, 0), band);
+    support::run_for(w, 100);
+    // 240 Hz frames: the list moves in each one, not in one of four as on a 16 ms timer.
+    let mut moved = 0;
+    let mut y = row_at(&scene, 3).y;
+    for _ in 0..20 {
+        offscreen::advance(support::FRAME_240);
+        w.take_snapshot().expect("snapshot");
+        let now = row_at(&scene, 3).y;
+        if now != y {
+            moved += 1;
+        }
+        y = now;
+    }
+    assert!(moved >= 18, "the list moved in {moved} of 20 frames");
+    // Let go: nothing is left animating, so the window stops drawing.
+    support::release(&scene, band);
+    scene.settle();
+    support::run_for(w, 300);
+    slint::platform::update_timers_and_animations();
+    assert!(
+        !w.has_active_animations(),
+        "the scroll's frame clock still runs"
+    );
 }
 
 #[test]

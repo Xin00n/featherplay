@@ -34,8 +34,11 @@ export component SongRow inherits Rectangle {
         id: root.track.id;
     }
     // The selected row (the current track in Up next) isn't a button; the playing row rests
-    // on a light tile, hover and press over it.
-    background: root.selected ? Theme.selected : (root.track.playing ? Theme.playing-row : transparent);
+    // on a light tile, hover and press over it. On a backdrop's raw panel the selected row has
+    // an edge as well (`Theme.current-row-edge`).
+    background: root.selected ? Theme.current-row : (root.track.playing ? Theme.playing-row : transparent);
+    border-width: root.selected && Theme.side-raw ? 1px : 0px;
+    border-color: Theme.current-row-edge;
     accessible-role: list-item;
     accessible-label: root.track.title + ", " + root.track.artist;
     accessible-description: root.refused ? @tr("YouTube won't play this song in featherplay right now") : "";
@@ -255,8 +258,10 @@ export component TrackListRow inherits Rectangle {
         horizontal-alignment: right;
         vertical-alignment: center;
     }
-    // Centred where a one-digit number sits (right-aligned at 40 px, about 8 px wide).
-    if root.track.playing && !root.cell-hovered: PlayingMark {
+    // Centred where a one-digit number sits (right-aligned at 40 px, about 8 px wide). Hidden,
+    // not unmade, while play takes its place: hovering the number made and dropped it each time.
+    if root.track.playing: PlayingMark {
+        visible: !root.cell-hovered;
         x: 27px;
         width: 18px;
         height: 18px;
@@ -309,7 +314,7 @@ export component ChoiceList inherits Rectangle {
     min-height: lay.min-height;
     preferred-height: lay.preferred-height;
     border-radius: Theme.r-l;
-    background: Theme.panel;
+    background: Theme.settings-card;
     border-width: 1px;
     border-color: Theme.card-edge;
     clip: true;
@@ -428,7 +433,7 @@ export component ChoiceRow inherits Rectangle {
                     width: root.tile;
                     height: root.tile;
                     border-radius: Theme.r-m;
-                    background: (root.lit ? Theme.solid : Theme.card).transparentize(1 - root.alpha);
+                    background: (root.lit ? Theme.solid : Theme.page-card).transparentize(1 - root.alpha);
                     Icon {
                         commands: root.icon;
                         stroke: (root.lit ? Theme.on-solid : Theme.text1).transparentize(1 - root.alpha);

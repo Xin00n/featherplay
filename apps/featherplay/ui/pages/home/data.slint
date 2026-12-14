@@ -68,6 +68,8 @@ export global HomeData {
     // mark on its art's corner, and the card's pill opens it. `song` and "" for none (a radio).
     in property <ItemKind> playing-kind: ItemKind.song;
     in property <string> playing-id;
+    // A Shortcuts tile is that page's, so it shows the mark (`home.rs::mark_tile`).
+    in property <bool> playing-tile;
     in property <[HomeShelfRow]> shelves;
     in property <MoreState> more;
     // How many rows the page has: the top, the shelves, then the next page's row while it
@@ -102,6 +104,12 @@ export global HomeData {
     callback play-card(CardItem);
     // The user scrolled near the end: the next page, if one may load now.
     callback near-end();
+    // Shelf `shelf`'s row is made (it shows, or is about to), or its rail moved: its cards
+    // from `first` to `last` are within a page of what it shows (`per-row` cards a page). Its
+    // row's top is `top` below the view's (`height` high, the view `view`). Rust asks for the
+    // covers of the cards near, on this shelf and the ones within a screen of the view, and
+    // lets go of those farther off (`src/pages/home.rs`).
+    callback shelf-near(/* shelf */ int, /* first */ int, /* last */ int, /* per-row */ int, /* top */ length, /* height */ length, /* view */ length);
     // Try again after the next page failed.
     callback retry-more();
     // The page needs `count` rows: `rows` grows or shrinks to that many at its end.

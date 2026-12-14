@@ -10,12 +10,14 @@
 // typed filters the page (`SettingsSearch`), and nothing drops down under it.
 // In a window without a sidebar (below `Theme.drawer-below`) a menu button at the row's start
 // opens the sidebar as a drawer (app.slint); it takes Tab's focus, and Enter or Space opens it.
+// From 560 px a quiet button before Back folds and unfolds the sidebar (`SidebarToggle`).
 import { Theme, Icons, Curves } from "theme.slint";
 import { Icon, Body, Cover } from "parts.slint";
 import { Nav, Frame } from "nav.slint";
-import { SmallLogo } from "logo.slint";
 import { Divider } from "song_menu.slint";
 import { SettingsSearch } from "pages/settings/data.slint";
+import { SmallLogo } from "logo.slint";
+import { SidebarToggle } from "sidebar_toggle.slint";
 
 // What a suggestion row is.
 export enum SuggestionKind { query, history, song, album, artist, playlist, setting }
@@ -82,154 +84,188 @@ component SuggestionRow inherits Rectangle {
     callback hovered(bool);
     property <bool> completion: root.item.kind == SuggestionKind.query || root.item.kind == SuggestionKind.history;
     height: root.completion ? 40px : 56px;
-    border-radius: Theme.r-s;
-    background: Theme.state(ta.pressed, root.highlighted);
-    animate background { duration: Theme.t-hover; }
     accessible-role: list-item;
     accessible-label: root.completion ? root.item.title + root.item.rest : (root.item.subtitle != "" ? root.item.title + ", " + root.item.subtitle : root.item.title);
     accessible-action-default => { root.clicked(); }
-    ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-        changed has-hover => { root.hovered(self.has-hover); }
-    }
-    // The icon and the text line up with the field's, above.
-    Icon {
-        visible: root.completion;
-        x: Theme.s2;
-        width: 20px;
-        height: 20px;
-        commands: root.item.kind == SuggestionKind.history ? SuggestIcons.history : Icons.search;
-        stroke: Theme.text3;
-    }
-    HorizontalLayout {
-        visible: root.completion;
-        x: 40px;
-        width: parent.width - self.x - Theme.s3;
-        alignment: start;
-        Body {
-            text: root.item.title;
-            font-weight: 700;
-            vertical-alignment: center;
-            overflow: clip;
-            horizontal-stretch: 0;
-        }
-        Body {
-            text: root.item.rest;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
-    }
-    if !root.completion && root.item.kind != SuggestionKind.setting: Cover {
-        x: Theme.s2;
-        y: (parent.height - self.height) / 2;
-        width: 40px;
-        height: 40px;
-        radius: Theme.r-s;
-        round: root.item.kind == SuggestionKind.artist;
-        source: root.item.cover;
-    }
-    // A setting: Settings' own gear from the sidebar, on a tile in the cover's place.
     Rectangle {
-        visible: root.item.kind == SuggestionKind.setting;
-        x: Theme.s2;
-        y: (parent.height - self.height) / 2;
-        width: 40px;
-        height: 40px;
         border-radius: Theme.r-m;
-        background: Theme.selected;
+        background: Theme.state(ta.pressed, root.highlighted);
+        transform-scale: ta.pressed && root.enabled ? 0.99 : 1.0;
+        animate background { duration: Theme.t-hover; }
+        animate transform-scale {
+            duration: ta.pressed ? Theme.t-press : Theme.t-release;
+            easing: ta.pressed ? Curves.ease-out : Curves.release;
+        }
+        ta := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            changed has-hover => { root.hovered(self.has-hover); }
+        }
+        // The icon and the text line up with the field's, above.
         Icon {
+            visible: root.completion;
+            x: Theme.s2;
             width: 20px;
             height: 20px;
-            commands: Icons.gear;
-            stroke: Theme.text2;
-            stroke-width: 1.5px;
+            commands: root.item.kind == SuggestionKind.history ? SuggestIcons.history : Icons.search;
+            stroke: root.highlighted ? Theme.text1 : Theme.text3;
+            animate stroke { duration: Theme.t-hover; }
         }
-    }
-    VerticalLayout {
-        visible: !root.completion;
-        x: 60px;
-        width: parent.width - self.x - Theme.s3;
-        alignment: center;
-        spacing: 2px;
-        Body {
-            text: root.item.title;
-            font-weight: 600;
+        HorizontalLayout {
+            visible: root.completion;
+            x: 40px;
+            width: parent.width - self.x - Theme.s3;
+            alignment: start;
+            Body {
+                text: root.item.title;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: clip;
+                horizontal-stretch: 0;
+            }
+            Body {
+                text: root.item.rest;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
         }
-        if root.item.subtitle != "": Body {
-            text: root.item.subtitle;
-            font-size: Theme.t-meta;
-            color: Theme.text3;
+        if !root.completion && root.item.kind != SuggestionKind.setting: Cover {
+            x: Theme.s2;
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            radius: Theme.r-s;
+            round: root.item.kind == SuggestionKind.artist;
+            source: root.item.cover;
+        }
+        // A setting: Settings' own gear from the sidebar, on a tile in the cover's place.
+        Rectangle {
+            visible: root.item.kind == SuggestionKind.setting;
+            x: Theme.s2;
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            border-radius: Theme.r-m;
+            background: Theme.selected;
+            border-width: 1px;
+            border-color: Theme.settings-card-edge;
+            Icon {
+                width: 20px;
+                height: 20px;
+                commands: Icons.gear;
+                stroke: root.highlighted ? Theme.text1 : Theme.text2;
+                stroke-width: 1.5px;
+                animate stroke { duration: Theme.t-hover; }
+            }
+        }
+        VerticalLayout {
+            visible: !root.completion;
+            x: 60px;
+            width: parent.width - self.x - Theme.s3;
+            alignment: center;
+            // No second line: hidden at no height, and no spacing over it, so the title sits as it
+            // would alone; not an `if` (a component of its own in the exe).
+            spacing: root.item.subtitle != "" ? 2px : 0px;
+            Body {
+                text: root.item.title;
+                font-weight: 600;
+            }
+            Body {
+                visible: root.item.subtitle != "";
+                height: self.visible ? self.preferred-height : 0px;
+                text: root.item.subtitle;
+                font-size: Theme.t-meta;
+                color: Theme.text3;
+            }
         }
     }
 }
 
-// The rows under the field. Stays instantiated so it can fade out; hidden once it has.
+// The rows under the field. It opens as the app's menus do (`MenuPanel` in menu_panel.slint):
+// the card unfolds from the field's side over `t-expand`, the rows riding its moving edge,
+// clipped by it, drawn whole from the first frame, so the page never shows through them as it
+// would through a fade; closing, it folds back over `t-fast`, Escape quicker (`quick`). With
+// Windows' animation effects off it shows and goes at once, whole. Its own look stays: the panel's
+// fill and edge, Frosted glass's blur. Emptied (the field cleared), it goes at once.
 component SuggestionsPanel inherits Rectangle {
     in property <bool> open;
-    // Closed by a key or a pick: keyboard actions don't animate.
-    in property <bool> snap;
+    // Closed by Escape: it folds at 0.8 of its opening's time, never slower than a click outside.
+    in property <bool> quick;
     in property <length> room;
     callback picked(int);
 
-    // Opening, it snaps to its start (clear, a little up toward the field), then eases
-    // down into place; closing, it fades. Nothing runs once it's in place or gone.
-    property <bool> settled: true;
-    changed open => {
-        if root.open {
-            root.settled = false;
-            settle.running = true;
-        }
+    // 0 folded, 1 open.
+    property <float> reveal: root.open ? 1 : 0;
+    // Without motion, none: it's there or gone in one frame.
+    animate reveal {
+        duration: !Theme.moving ? 0ms : root.open ? Theme.t-expand : (root.quick ? min(Theme.t-expand * 0.8, Theme.t-fast) : Theme.t-fast);
+        easing: Curves.ease-drawer;
     }
-    settle := Timer {
-        interval: 1ms;
-        running: false;
-        triggered => {
-            self.running = false;
-            root.settled = true;
-        }
-    }
-    property <length> nudge: root.open && !root.settled ? -Theme.nudge : 0px;
-    animate nudge { duration: root.open && root.settled ? Theme.t-menu : 0ms; easing: Curves.ease-out; }
-    opacity: root.open && root.settled ? 1 : 0;
-    animate opacity {
-        duration: root.open ? (root.settled ? Theme.t-menu : 0ms) : (root.snap ? 0ms : Theme.t-fast);
-        easing: Curves.ease-out;
-    }
-    visible: self.opacity > 0;
-    height: min(rows.preferred-height, root.room);
-    border-radius: Theme.r-l;
-    background: Theme.panel;
-    border-width: 1px;
-    border-color: Theme.card-edge;
-    drop-shadow-blur: 24px;
-    drop-shadow-offset-y: 8px;
-    drop-shadow-color: Theme.cover-shadow;
-    clip: true;
+    property <length> full-h: min(rows.preferred-height, root.room);
+    height: root.reveal > 0 ? root.full-h : 0px;
+    // Hidden while folded, so nothing in it repaints.
+    visible: root.reveal > 0 && TopBarData.suggestions.length > 0;
     accessible-role: list;
     accessible-label: @tr("Search suggestions");
 
-    // Swallows clicks on the padding, and the wheel, which would scroll the page under it.
-    TouchArea {
-        enabled: root.open;
-        scroll-event(e) => { accept }
-    }
-    rows := VerticalLayout {
-        y: root.nudge;
-        padding: Theme.s2;
-        for item[i] in TopBarData.suggestions: VerticalLayout {
-            if (i == TopBarData.completions || i == TopBarData.settings-from) && i > 0: Divider { }
-            SuggestionRow {
-                item: item;
-                enabled: root.open;
-                highlighted: TopBarData.highlighted == i;
-                clicked => { root.picked(i); }
-                hovered(over) => {
-                    if over {
-                        TopBarData.highlighted = i;
-                    } else if TopBarData.highlighted == i {
-                        TopBarData.highlighted = -1;
+    card := Rectangle {
+        y: 0px;
+        height: Theme.moving ? root.full-h * root.reveal : root.full-h;
+        border-radius: Theme.r-l;
+        background: Theme.frosted ? transparent : Theme.panel;
+        border-width: 1px;
+        border-color: Theme.frosted ? Theme.glass-edge : Theme.card-edge;
+        drop-shadow-blur: 20px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: Theme.cover-shadow;
+        clip: true;
+        Rectangle {
+            visible: Theme.frosted;
+            border-radius: Theme.r-l;
+            backdrop-blur: Theme.glass-blur;
+            background: Theme.glass-popover;
+        }
+        Rectangle {
+            visible: Theme.frosted;
+            x: 1px;
+            y: 1px;
+            width: max(0px, parent.width - 2px);
+            height: max(0px, parent.height - 2px);
+            border-radius: max(0px, parent.border-radius - 1px);
+            border-width: 1px;
+            border-color: Theme.glass-rim;
+        }
+        // Swallows clicks on the padding, and the wheel, which would scroll the page under it.
+        TouchArea {
+            enabled: root.open;
+            scroll-event(e) => { accept }
+        }
+        // What's inside rides the edge that moves.
+        Rectangle {
+            y: card.height - root.full-h;
+            height: root.full-h;
+            rows := VerticalLayout {
+                padding: Theme.s2;
+                for item[i] in TopBarData.suggestions: VerticalLayout {
+                    // Always there, 0 px where it isn't wanted (the column has no spacing): an
+                    // `if` is a component of its own, made and dropped as the rows change.
+                    Divider {
+                        visible: (i == TopBarData.completions || i == TopBarData.settings-from) && i > 0;
+                        height: self.visible ? 9px : 0px;
+                    }
+                    SuggestionRow {
+                        item: item;
+                        enabled: root.open;
+                        highlighted: TopBarData.highlighted == i;
+                        clicked => { root.picked(i); }
+                        hovered(over) => {
+                            if over {
+                                TopBarData.highlighted = i;
+                            } else if TopBarData.highlighted == i {
+                                TopBarData.highlighted = -1;
+                            }
+                        }
                     }
                 }
             }
@@ -243,8 +279,9 @@ export component Keycap inherits Rectangle {
     height: 20px;
     min-width: self.height;
     border-radius: Theme.r-s;
+    background: Theme.frosted ? Theme.glass-pill : Theme.over(0.047, 0.031);
     border-width: 1px;
-    border-color: Theme.field-edge-hover;
+    border-color: Theme.frosted ? Theme.glass-pill-edge : Theme.field-edge-hover;
     accessible-role: none;
     HorizontalLayout {
         padding-left: 6px;
@@ -270,6 +307,8 @@ component RoundButton inherits Rectangle {
     in property <string> label;
     in property <string> description;
     in property <bool> filled;
+    in property <bool> glass: false;
+    in property <bool> clear: false;
     in property <bool> enabled: true;
     // The menu button: what it opens is open.
     in property <bool> expandable;
@@ -283,12 +322,14 @@ component RoundButton inherits Rectangle {
     }
     property <bool> ring;
     property <bool> lit: root.enabled && (ta.has-hover || root.open);
+    property <bool> pill-glass: root.glass && Theme.frosted;
     width: Theme.top-control;
     height: Theme.top-control;
     border-radius: self.height / 2;
-    background: root.filled ? Theme.field-solid : transparent;
-    border-width: root.filled ? 1px : 0px;
-    border-color: root.lit ? Theme.field-edge-hover : Theme.field-edge;
+    // Eased as a private property: Slint copies a component whose root animates a public one
+    // into each place it's used.
+    property <brush> edge: root.lit ? Theme.field-edge-hover : (root.pill-glass ? Theme.glass-pill-edge : (Theme.frosted ? Theme.glass-edge : Theme.field-edge));
+    animate edge { duration: Theme.t-hover; easing: Curves.ease-hover; }
     accessible-role: button;
     accessible-label: root.label;
     accessible-description: root.description;
@@ -296,7 +337,6 @@ component RoundButton inherits Rectangle {
     accessible-expandable: root.expandable;
     accessible-expanded: root.open;
     accessible-action-default => { root.activated(false); }
-    animate border-color { duration: Theme.t-hover; easing: Curves.ease-hover; }
     fs := FocusScope {
         enabled: root.visible && root.enabled;
         focus-on-click: false;
@@ -318,16 +358,39 @@ component RoundButton inherits Rectangle {
     }
     Rectangle {
         border-radius: root.border-radius;
-        background: Theme.state(ta.pressed, ta.has-hover);
-        animate background { duration: Theme.t-hover; }
-    }
-    Icon {
-        width: 20px;
-        height: 20px;
-        commands: root.icon;
-        stroke: Frame.contrast ? Frame.hc-text : (!root.enabled ? Theme.text3 : (root.lit || !root.filled ? Theme.text1 : Theme.text2));
-        stroke-width: root.filled ? 1.6px : 1.8px;
-        opacity: root.enabled ? 1 : 0.55;
+        background: root.filled
+            ? (Theme.frosted ? Theme.glass-search : (root.clear ? Theme.field-solid : Theme.search-field))
+            : (root.pill-glass ? Theme.glass-pill : transparent);
+        border-width: root.filled || root.pill-glass ? 1px : 0px;
+        border-color: root.edge;
+        transform-scale: ta.pressed && root.enabled ? Theme.press-scale : 1.0;
+        animate transform-scale {
+            duration: ta.pressed ? Theme.t-press : Theme.t-release;
+            easing: ta.pressed ? Curves.ease-out : Curves.release;
+        }
+        Rectangle {
+            visible: Theme.frosted && (root.filled || root.pill-glass);
+            x: 1px;
+            y: 1px;
+            width: max(0px, parent.width - 2px);
+            height: max(0px, parent.height - 2px);
+            border-radius: max(0px, parent.border-radius - 1px);
+            border-width: 1px;
+            border-color: Theme.glass-rim;
+        }
+        Rectangle {
+            border-radius: root.border-radius;
+            background: Theme.state(ta.pressed, ta.has-hover);
+            animate background { duration: Theme.t-hover; }
+        }
+        Icon {
+            width: 20px;
+            height: 20px;
+            commands: root.icon;
+            stroke: Frame.contrast ? Frame.hc-text : (!root.enabled ? (root.filled ? Theme.text3 : Theme.side-text3) : (root.lit || !root.filled ? Theme.text1 : Theme.text2));
+            stroke-width: root.filled ? 1.6px : 1.8px;
+            opacity: root.enabled ? 1 : 0.55;
+        }
     }
     Rectangle {
         visible: fs.has-focus && root.ring;
@@ -346,6 +409,7 @@ component RoundButton inherits Rectangle {
 // does nothing, and no suggestions show.
 component SearchField inherits Rectangle {
     in property <bool> settings;
+    in property <bool> clear: false;
     callback submitted(string);
     // A suggestion picked with Enter.
     callback picked-by-key(int);
@@ -373,17 +437,41 @@ component SearchField inherits Rectangle {
     property <length> lead: 48px;
     // The Ctrl K keycaps step aside in a short field (a narrow window), for the placeholder.
     property <bool> hinted: !root.has-text && !input.has-focus && root.width >= 400px;
-    // Room on the right: the × button, or the Ctrl K keycaps.
-    property <length> trail: root.has-text ? 44px : (root.hinted ? keycaps.width + Theme.s3 + Theme.s2 : Theme.s4);
+    // Keep the text input's trailing margin constant (44 px) once focused so typing the very
+    // first letter never resizes `TextInput` or causes a 1-frame layout/reflow skip.
+    property <length> placeholder-trail: root.hinted ? keycaps.width + Theme.s3 + Theme.s2 : 44px;
     height: Theme.top-control;
     border-radius: self.height / 2;
-    // Opaque, so it reads the same over a page's wash or an artist's photo as on the ground,
-    // with a neutral 1 px edge that keeps its shape there. The fill never changes, so the
-    // placeholder keeps its contrast; hover lifts the edge, focus makes it a 2 px accent ring.
-    background: Theme.field-solid;
-    border-width: input.has-focus ? 2px : 1px;
-    border-color: input.has-focus ? Theme.accent : (root.hovered ? Theme.field-edge-hover : Theme.field-edge);
-    animate border-color { duration: Theme.t-hover; easing: Curves.ease-hover; }
+    // Opaque over cover washes/photos (`clear`), translucent WinUI control fill over raw Mica
+    // (`Theme.search-field`), or frosted glass pill (`Theme.glass-search-*`, no per-frame blur
+    // or focus shadow-mask churn so typing the first letter stays 240 Hz silky).
+    background: Theme.frosted
+        ? (input.has-focus ? Theme.glass-search-focus : (root.hovered ? Theme.glass-search-hover : Theme.glass-search))
+        : (root.clear ? Theme.field-solid : Theme.search-field);
+    border-width: input.has-focus ? 1.5px : 1px;
+    border-color: input.has-focus ? Theme.accent : (root.hovered ? Theme.field-edge-hover : (Theme.frosted ? Theme.glass-edge : Theme.field-edge));
+    animate background, border-color { duration: Theme.t-hover; easing: Curves.ease-hover; }
+    // Subtle outer accent glow ring on focus (zero A8 shadow-mask rasterization).
+    Rectangle {
+        visible: input.has-focus;
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-radius: self.height / 2;
+        border-width: 2px;
+        border-color: Theme.accent.transparentize(0.68);
+    }
+    Rectangle {
+        visible: Theme.frosted && !input.has-focus;
+        x: 1px;
+        y: 1px;
+        width: max(0px, parent.width - 2px);
+        height: max(0px, parent.height - 2px);
+        border-radius: max(0px, parent.border-radius - 1px);
+        border-width: 1px;
+        border-color: Theme.glass-rim;
+    }
     ta := TouchArea {
         mouse-cursor: text;
         clicked => { input.focus(); }
@@ -393,12 +481,13 @@ component SearchField inherits Rectangle {
             height: 20px;
             commands: Icons.search;
             stroke: input.has-focus ? Theme.text1 : (root.hovered ? Theme.text2 : Theme.text3);
+            animate stroke { duration: Theme.t-hover; }
         }
         Body {
             visible: !root.has-text;
             // Starts just past the text cursor, so the cursor never draws over its first letter.
             x: root.lead + input.text-cursor-width + 2px;
-            width: parent.width - self.x - root.trail;
+            width: max(0px, parent.width - self.x - root.placeholder-trail);
             height: parent.height;
             // A short field (a narrow window) says only what it does.
             text: root.settings ? @tr("Search settings") : (root.width < 360px ? @tr("Search") : @tr("Search songs, albums, artists, playlists"));
@@ -442,11 +531,12 @@ component SearchField inherits Rectangle {
             }
             input := TextInput {
                 x: root.lead;
-                width: parent.width - root.lead - root.trail;
+                width: max(0px, parent.width - root.lead - 44px);
                 height: parent.height;
                 text <=> TopBarData.query;
                 single-line: true;
                 vertical-alignment: center;
+                text-cursor-width: 1.5px;
                 font-family: Theme.body-font;
                 font-size: Theme.t-body;
                 color: Theme.text1;
@@ -528,22 +618,30 @@ component SearchField inherits Rectangle {
             Keycap { text: @tr("Ctrl"); }
             Keycap { text: "K"; }
         }
-        // Clears the field and keeps (or puts) the cursor in it.
+        // Clears the field and keeps (or puts) the cursor in it; eases in smoothly on letter 1.
         Rectangle {
-            visible: root.has-text;
+            property <float> show: root.has-text ? 1.0 : 0.0;
+            visible: self.show > 0;
             x: parent.width - self.width - 4px;
             width: 32px;
             height: 32px;
             border-radius: self.width / 2;
-            background: Theme.state(cta.pressed, cta.has-hover);
+            background: Theme.state(cta.pressed, cta.has-hover).transparentize(1 - self.show);
+            transform-scale: cta.pressed ? Theme.press-scale : (root.has-text || !Theme.moving ? 1.0 : 0.88);
             accessible-role: button;
             accessible-label: @tr("Clear search");
             accessible-action-default => {
                 root.set("");
                 input.focus();
             }
+            animate show { duration: Theme.t-hover; easing: Curves.ease-out; }
             animate background { duration: Theme.t-hover; }
+            animate transform-scale {
+                duration: cta.pressed ? Theme.t-press : Theme.t-release;
+                easing: cta.pressed ? Curves.ease-out : Curves.release;
+            }
             cta := TouchArea {
+                enabled: root.has-text;
                 mouse-cursor: pointer;
                 clicked => {
                     root.set("");
@@ -554,7 +652,7 @@ component SearchField inherits Rectangle {
                 width: 18px;
                 height: 18px;
                 commands: Icons.close;
-                stroke: cta.has-hover ? Theme.text1 : Theme.text2;
+                stroke: (cta.has-hover ? Theme.text1 : Theme.text2).transparentize(1 - parent.show);
             }
         }
     }
@@ -572,8 +670,29 @@ export component TopBar inherits Rectangle {
     // The sidebar beside the page (0 without one), and the page's width beside it.
     in property <length> side-w;
     in property <length> page-w;
-    // The sidebar is the icon rail: the field is narrower.
+    // The Up next panel's left edge as it slides in or out (root.width while closed or sheet),
+    // so the search field eases its width in lockstep when the panel nears it.
+    in property <length> panel-edge: root.width;
+    // The sidebar is the icon rail; `forced`, because the window is too narrow for the full
+    // one (the field is narrower then).
     in property <bool> narrow: false;
+    in property <bool> forced: false;
+    // The sidebar's width as it eases (`side-w` moves once, at the slide's start), how
+    // far it is toward the rail (0 full, 1 the rail), and its labels' opacity: the row's part
+    // over it, the icon, the name and the toggle's symbol follow them.
+    in property <length> strip-w;
+    in property <float> k;
+    in property <float> o: 1;
+    // While the sidebar folds or unfolds, how far the page is from its place (`side-w`): the
+    // row's part over it glides with it, and the search field from where it was to its place.
+    in property <length> glide-x;
+    // Where the field was as the slide began (`hold-field`).
+    property <length> field-from;
+    public function hold-field() {
+        root.field-from = root.field-x;
+    }
+    // The sidebar is full, or open over the rail: the toggle folds it.
+    in property <bool> expanded: true;
     // Over a page that runs up under it (album, playlist, artist, Sign in): no ground of its
     // own over the page, so the page's wash shows through; the page's `TopScrim` covers what
     // scrolls under it.
@@ -590,10 +709,14 @@ export component TopBar inherits Rectangle {
     // drawer is open).
     in property <bool> menu: false;
     in property <bool> menu-open: false;
-    // The menu button was pressed, by a click or a key (`by-key`).
+    // The menu button or the sidebar toggle was pressed, by a click or a key (`by-key`).
     callback menu-pressed(bool);
     public function focus-menu() {
-        menu-button.focus-by-key();
+        if toggle.visible {
+            toggle.focus-by-key();
+        } else {
+            menu-button.focus-by-key();
+        }
     }
     out property <bool> searching: field.focused;
     out property <bool> suggestions-open: field.suggestions-open;
@@ -603,15 +726,16 @@ export component TopBar inherits Rectangle {
     callback picked(int, bool);
     // A click outside the suggestions closed them: the field lets the keys go.
     callback dismissed();
-    public function close-suggestions(by-key: bool) {
-        root.snap = by-key;
+    // Escape closes them quicker (`quick`); a pick, Enter or a click outside fade them alike.
+    public function close-suggestions(quick: bool) {
+        root.quick-close = quick;
         TopBarData.suggesting = false;
         TopBarData.highlighted = -1;
     }
-    property <bool> snap;
+    property <bool> quick-close;
     changed suggestions-open => {
         if root.suggestions-open {
-            root.snap = false;
+            root.quick-close = false;
         }
     }
     public function focus-search() {
@@ -629,19 +753,19 @@ export component TopBar inherits Rectangle {
     property <length> room-end: root.own ? root.width - 3 * Theme.caption-w - Theme.s8 : root.width;
     property <bool> drawer: root.menu && !root.stage;
     property <bool> wide: !root.stage && !root.drawer && !root.narrow;
-    // The sidebar's part, in its colour.
-    Rectangle {
-        visible: !root.stage && root.side-w > 0;
-        x: 0;
-        width: root.side-w;
-        background: Frame.contrast ? Frame.hc-ground : Theme.surface;
-    }
     // The page's part.
     Rectangle {
         visible: !root.stage && (!root.clear || Frame.contrast);
-        x: root.side-w;
-        width: root.width - root.side-w;
-        background: Frame.contrast ? Frame.hc-ground : Theme.ground;
+        x: root.side-w + root.glide-x;
+        width: root.width - self.x;
+        background: Frame.contrast ? Frame.hc-ground : Theme.ground-fill;
+    }
+    // The sidebar's part, in its colour, over the page's while the sidebar slides over it.
+    Rectangle {
+        visible: !root.stage && root.strip-w > 0;
+        x: 0;
+        width: root.strip-w;
+        background: Frame.contrast ? Frame.hc-ground : Theme.surface;
     }
     // A contrast theme: a line under the row.
     Rectangle {
@@ -677,10 +801,12 @@ export component TopBar inherits Rectangle {
         }
     }
     // The icon and "featherplay", as Windows' apps name themselves in their title bar; on the
-    // rail the icon alone, centred on it. It drags the window too. Inactive, it fades.
+    // rail the icon alone, centred on it. The icon glides with the sidebar's edge as its own
+    // icons do (axis 24 to 36), the name fades with its labels. It drags the window too.
+    // Inactive, it fades.
     Rectangle {
         visible: root.own && !root.drawer && !root.stage;
-        x: root.wide ? Theme.s4 : (root.side-w - 16px) / 2;
+        x: Theme.s4 + 12px * root.k;
         width: 16px;
         SmallLogo {
             y: (parent.height - self.height) / 2;
@@ -688,23 +814,25 @@ export component TopBar inherits Rectangle {
             height: 16px;
             opacity: Frame.active ? 1 : 0.45;
         }
-        Text {
-            visible: root.wide;
-            x: 16px + 10px;
-            width: self.preferred-width;
-            text: "featherplay";
-            font-size: Theme.t-meta;
-            color: Frame.contrast ? Frame.hc-text : (Frame.active ? Theme.text1 : Theme.caption-off);
-            vertical-alignment: center;
-            accessible-role: none;
-        }
     }
-    // Before Back and the field, so Tab goes menu, Back, Forward, search.
+    Text {
+        visible: root.own && !root.drawer && !root.stage && root.o > 0;
+        x: Theme.s4 + 16px + 10px;
+        width: self.preferred-width;
+        height: root.height;
+        text: "featherplay";
+        font-size: Theme.t-meta;
+        color: (Frame.contrast ? Frame.hc-text : (Frame.active ? Theme.text1 : Theme.caption-off)).transparentize(1 - root.o);
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    // Below `drawer-below`, the menu button opens the drawer, before Back.
     menu-button := RoundButton {
         x: Theme.s3;
         y: root.y-in;
         visible: root.drawer;
         filled: true;
+        clear: root.clear;
         icon: "M5 7.5 H19 M5 12 H19 M5 16.5 H19";
         label: @tr("Menu");
         description: @tr("Shows the sidebar");
@@ -712,9 +840,23 @@ export component TopBar inherits Rectangle {
         open: root.menu-open;
         activated(by-key) => { root.menu-pressed(by-key); }
     }
-    // On a wide window over the sidebar, right of the name (first without it); beside the
-    // rail in front of the field; without a sidebar after the menu button.
-    property <length> back-x: root.stage || (root.wide && !root.own) ? Theme.s3 : (root.wide ? 156px : (root.drawer ? 52px : root.side-w + Theme.s3));
+    // The sidebar's toggle, then Back and Forward: one group that stands still while the
+    // sidebar's edge slides under it, at 116, 156 and 196 after the name beside the full
+    // sidebar and the rail alike; with the system's title bar leading the row (12, 52, 92; on
+    // the rail the toggle on its axis, 18, 84, 124). Beside the rail in a narrow window, where
+    // the field after them would fall under 240 px, the three slide left together, 32 px at
+    // most. Tab goes toggle, Back, Forward, search.
+    property <length> lead: root.own ? 116px - root.squeeze : (root.narrow ? (root.side-w - Theme.top-control) / 2 : Theme.s3);
+    property <length> squeeze: root.own && root.narrow ? max(0px, min(32px, 240px - (root.field-end - 244px))) : 0px;
+    toggle := SidebarToggle {
+        visible: !root.drawer && !root.stage;
+        x: root.lead;
+        y: root.y-in;
+        expanded: root.expanded;
+        k: root.k;
+        activated(by-key) => { root.menu-pressed(by-key); }
+    }
+    property <length> back-x: root.stage ? Theme.s3 : (root.drawer ? 52px : (root.own || !root.narrow ? root.lead + Theme.top-control + Theme.s1 : root.side-w + Theme.s3));
     property <bool> back-shown: !root.stage || root.own;
     property <bool> forward-shown: !root.stage && !root.drawer;
     property <length> forward-x: root.back-x + Theme.top-control + Theme.s1;
@@ -722,13 +864,14 @@ export component TopBar inherits Rectangle {
         x: root.back-x;
         y: root.y-in;
         visible: root.back-shown;
+        glass: root.stage;
         icon: Icons.back;
         label: @tr("Back");
         description: @tr("Alt+Left");
         enabled: Nav.can-back;
         activated(by-key) => {
             if by-key {
-                Frame.instant = true;
+                Frame.nav-by-key = true;
             }
             Nav.back();
         }
@@ -743,7 +886,7 @@ export component TopBar inherits Rectangle {
         enabled: Nav.can-forward;
         activated(by-key) => {
             if by-key {
-                Frame.instant = true;
+                Frame.nav-by-key = true;
             }
             Nav.forward();
         }
@@ -751,21 +894,25 @@ export component TopBar inherits Rectangle {
     // On a wide window the pages' padding (`Theme.pad-for`), so the field lines up with their
     // content; beside the rail after Forward, without a sidebar after Back.
     property <length> pad: Theme.pad-for(root.page-w);
-    property <length> field-x: root.wide ? root.side-w + root.pad : (root.drawer ? root.back-x + Theme.top-control + Theme.s2 : root.forward-x + Theme.top-control + Theme.s3);
-    property <length> field-end: min(root.side-w + root.page-w - root.pad, root.room-end);
+    property <length> field-x: root.wide ? max(root.forward-x + Theme.top-control + Theme.s3, root.side-w + root.pad) : (root.drawer ? root.back-x + Theme.top-control + Theme.s2 : root.forward-x + Theme.top-control + Theme.s3);
+    property <length> field-end: min(root.panel-edge - root.pad, root.room-end);
     field := SearchField {
         settings: root.settings;
+        clear: root.clear;
         visible: !root.stage && root.searchable;
-        x: root.field-x;
+        // The share of the slide still to go, from the page's offset; its width is the one
+        // at its place, so the field moves and is laid out once.
+        x: root.glide-x == 0px ? root.field-x : root.field-x + (root.field-from - root.field-x) * abs(root.glide-x / (Theme.sidebar-w - Theme.rail-w));
         y: root.y-in;
-        width: max(0px, min(root.wide ? Theme.top-search-w : Theme.top-search-narrow, root.field-end - root.field-x));
+        // Beside a rail the user chose, as wide as beside the full sidebar.
+        width: max(0px, min(root.wide || !root.forced ? Theme.top-search-w : Theme.top-search-narrow, root.field-end - root.field-x));
         submitted(q) => {
-            root.close-suggestions(true);
+            root.close-suggestions(false);
             TopBarData.dismissed();
             root.submitted(q);
         }
         picked-by-key(i) => {
-            root.close-suggestions(true);
+            root.close-suggestions(false);
             root.picked(i, true);
         }
         escaped => {
@@ -780,6 +927,7 @@ export component TopBar inherits Rectangle {
         Frame.np-controls-x, Frame.np-controls-w,
         Frame.np-source-x, Frame.np-source-w] : [
         menu-button.visible ? menu-button.x : 0px, menu-button.visible ? menu-button.width : 0px,
+        toggle.visible ? toggle.x : 0px, toggle.visible ? toggle.width : 0px,
         root.back-shown ? root.back-x : 0px, root.back-shown ? Theme.top-control : 0px,
         root.forward-shown ? root.forward-x : 0px, root.forward-shown ? Theme.top-control : 0px,
         field.visible ? field.x : 0px, field.visible ? field.width : 0px];
@@ -789,9 +937,9 @@ export component TopBar inherits Rectangle {
         width: field.width;
         room: max(0px, root.area-h - self.y - Theme.s4);
         open: field.suggestions-open;
-        snap: root.snap;
+        quick: root.quick-close;
         picked(i) => {
-            root.close-suggestions(true);
+            root.close-suggestions(false);
             root.picked(i, false);
         }
     }

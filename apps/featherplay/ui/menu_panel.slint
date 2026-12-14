@@ -3,9 +3,10 @@
 // edge and shadow, and its motion. Opening, it unfolds from the edge at what opened it, as an expander does
 // (`ExpanderBody` in pages/settings/rows.slint): it grows from nothing to its height over
 // `t-expand` and its rows ride the edge that moves, clipped by the card, so nothing is
-// see-through on the way; closing, it folds back over `t-fast`, and a key closes it at once
-// (`snap`). Reopened while it folds, it unfolds again from where it is. With Windows'
-// animation effects off it fades in place instead. Its height follows the content's while
+// see-through on the way; closing, it folds back over `t-fast`, and Escape folds it quicker, at 0.8 of its
+// opening (`quick`). Reopened while it folds, it unfolds again from where it is. With Windows'
+// animation effects off it shows and goes at once, whole: no fade, so the page never shows
+// through it (2026-12-04). Its height follows the content's while
 // it's open (the song menu's playlist list), eased once it has unfolded. What's inside is
 // laid out on the panel's full size (`parent` is the panel to it).
 import { Theme, Curves } from "theme.slint";
@@ -15,16 +16,17 @@ export component MenuPanel inherits Rectangle {
     // Opens upward: the card grows from its foot (the layer places its foot at the anchor,
     // from `height`).
     in property <bool> up;
-    // Closed by a key: no motion.
-    in property <bool> snap;
+    // Closed by Escape: it folds at 0.8 of its opening's time, never slower than a click outside (`t-fast`).
+    in property <bool> quick;
     // The content's height, open.
     in property <length> full-h;
     // 0 folded, 1 open.
     property <float> reveal: root.open ? 1 : 0;
     // All the way open (not unfolding): a change inside may animate.
     out property <bool> unfolded: root.reveal >= 1;
+    // Without motion, none: it's there or gone in one frame.
     animate reveal {
-        duration: root.open ? (Theme.moving ? Theme.t-expand : Theme.t-menu) : (root.snap ? 0ms : Theme.t-fast);
+        duration: !Theme.moving ? 0ms : root.open ? Theme.t-expand : (root.quick ? min(Theme.t-expand * 0.8, Theme.t-fast) : Theme.t-fast);
         easing: Curves.ease-drawer;
     }
     // Eased only once unfolded, so the content's height at opening isn't an animation.
@@ -36,7 +38,6 @@ export component MenuPanel inherits Rectangle {
     // coming with a song's synced lines) merged with what else changed into a third of a 4K
     // window's top, in the frame a song's lyrics arrived (2026-11-21).
     height: root.reveal > 0 ? root.content-h : 0px;
-    opacity: Theme.moving ? 1 : root.reveal;
     // Hidden while folded, so nothing in it repaints.
     visible: root.reveal > 0;
     card := Rectangle {
@@ -44,12 +45,23 @@ export component MenuPanel inherits Rectangle {
         y: root.up ? root.content-h - self.height : 0px;
         clip: true;
         border-radius: Theme.r-l;
-        background: Theme.menu;
+        backdrop-blur: Theme.glass-blur;
+        background: Theme.frosted ? Theme.glass-menu : Theme.menu;
         border-width: 1px;
-        border-color: Theme.card-edge;
+        border-color: Theme.frosted ? Theme.glass-edge : Theme.card-edge;
         drop-shadow-blur: 24px;
         drop-shadow-offset-y: 8px;
         drop-shadow-color: Theme.cover-shadow;
+        Rectangle {
+            visible: Theme.frosted;
+            x: 1px;
+            y: 1px;
+            width: max(0px, parent.width - 2px);
+            height: max(0px, parent.height - 2px);
+            border-radius: max(0px, parent.border-radius - 1px);
+            border-width: 1px;
+            border-color: Theme.glass-rim;
+        }
         // What's inside rides the edge that moves.
         Rectangle {
             y: root.up ? 0px : card.height - root.content-h;

@@ -4,16 +4,6 @@
 //! value, then nothing runs; instant with Windows' animation effects off. Frames come from the
 //! renderer's own presents on a frozen clock (`offscreen::install_presenting`); no window is
 //! shown.
-//!
-//! `toggle_frames_at_4k` (ignored) prices the frames at 4K 150 % and, with
-//! `LYRICS_TOGGLE_SHOTS=<dir>`, writes `toggle-strip.png` (every fourth frame of the opening
-//! and of the closing). Run it optimised:
-//!
-//! ```sh
-//! CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-//!   FEATHERPLAY_HOME=<dir> RUSTFLAGS="--cfg ci" \
-//!   cargo test --release -p featherplay --test app -- lyrics_toggle:: --ignored --nocapture
-//! ```
 
 use std::time::Duration;
 

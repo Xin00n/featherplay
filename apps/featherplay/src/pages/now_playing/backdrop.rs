@@ -21,17 +21,21 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer};
 
 use crate::app::Ctx;
-use crate::follow::backdrop::{self, Layout, Lines, Request, Strip};
+use crate::follow::backdrop::{self, Layout, Lines};
 use crate::follow::colour::Rgb;
 use crate::ui::{AppWindow, FieldBands, HomeData, Nav, NowPlayingData, PageKind, Player, Theme};
 
 /// How long a run of sizes waits after its last before its size is made.
 const SETTLE: Duration = Duration::from_millis(300);
+
+/// One theme's pre-blurred `GRID` × `GRID` field grid.
+type FieldGrid = Arc<[Rgb]>;
 
 /// What a bank is made from: the cover, the theme and the page's size in physical pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,8 +47,8 @@ struct Key {
 
 #[derive(Default)]
 struct State {
-    /// The cover's field for this URL, dark then light (`backdrop::Field::small`).
-    field: Option<(String, Rc<[Vec<Rgb>; 2]>)>,
+    /// The cover's pre-blurred `GRID` × `GRID` field for this URL, dark then light.
+    field: Option<(String, Rc<[FieldGrid; 2]>)>,
     /// The bank on screen and what it was made from, and what's being made.
     shown: Option<(Key, SharedPixelBuffer<Rgba8Pixel>)>,
     making: Option<Key>,
@@ -69,6 +73,8 @@ struct Turn {
     from: SharedPixelBuffer<Rgba8Pixel>,
     to: (Key, SharedPixelBuffer<Rgba8Pixel>),
     spare: [Option<SharedPixelBuffer<Rgba8Pixel>>; 2],
+    /// Double-buffered top and bottom fade strips, reused across turn steps when dimensions match.
+    strip_spare: [[Option<SharedPixelBuffer<Rgba8Pixel>>; 2]; 2],
     frame: usize,
     /// The field cards (dark, light) at the start and the end.
     cards: ([slint::Color; 2], [slint::Color; 2]),
@@ -90,9 +96,13 @@ pub fn init(ctx: &Rc<Ctx>) {
 
 /// The field of the cover at `url` is known (`now_playing::set_field`), dark then light.
 pub fn field_in(ctx: &Rc<Ctx>, url: &str, small: [Vec<Rgb>; 2]) {
+    let (Some(dark), Some(light)) = (backdrop::grid_for(&small[0]), backdrop::grid_for(&small[1]))
+    else {
+        return;
+    };
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.field = Some((url.to_owned(), Rc::new(small)));
+        s.field = Some((url.to_owned(), Rc::new([dark, light])));
         s.banded = None;
     });
     changed(ctx, false);
@@ -112,22 +122,65 @@ fn changed(ctx: &Rc<Ctx>, settled: bool) {
         release(&ui);
         return;
     }
-    let Some((want, small)) = wanted(&ui) else {
+    let Some((want, grid)) = wanted(&ui) else {
         return;
     };
-    bands(&ui, &want);
-    // A crossfade's turn lands on this bank itself; for another (a new size, the other
-    // theme) it gives way, and the page's bank is made as ever.
-    let turning = STATE.with(|s| s.borrow().turn.as_ref().map(|t| t.to.0 == want));
-    match turning {
-        Some(true) => return,
-        Some(false) => drop_turn(&ui),
-        None => {}
-    }
     let (shown, making) = STATE.with(|s| {
         let s = s.borrow();
         (s.shown.as_ref().map(|(k, _)| k.clone()), s.making.clone())
     });
+    // A new size is made at once, then, if more follow (a window being sized), once they
+    // stop; the last one is stretched meanwhile.
+    let resized = shown
+        .as_ref()
+        .is_some_and(|k| k.url == want.url && k.dark == want.dark && k.size != want.size);
+    if !resized || settled {
+        bands(&ui, &want);
+    }
+    // A crossfade's turn lands on this bank itself; for another (a new size, the other
+    // theme) it gives way, and the page's bank is made as ever.
+    let turning = STATE.with(|s| s.borrow().turn.as_ref().map(|t| t.to.0 == want));
+    match turning {
+        Some(true) => {
+            if !data.get_page_shown() {
+                clear_strips(&ui);
+            } else if data.get_backdrop_top().size().width == 0 {
+                let window_size = ui.window().size();
+                let l = lines(&ui);
+                if l.w > 0 {
+                    let strips = STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        let t = s.turn.as_mut()?;
+                        let size = t.to.0.size;
+                        if window_size != slint::PhysicalSize::new(size.0, size.1) {
+                            return None;
+                        }
+                        let slot = t.frame.saturating_sub(1) % 2;
+                        let bank = if t.frame > 0 {
+                            t.spare[slot].as_ref().unwrap_or(&t.from)
+                        } else {
+                            &t.from
+                        };
+                        let layout = Layout::for_page(size.0, size.1);
+                        Some(cut_strips_into(
+                            &layout,
+                            bank.as_bytes(),
+                            l,
+                            &mut t.strip_spare[slot],
+                        ))
+                    });
+                    if let Some((top, bottom)) = strips {
+                        data.set_backdrop_top(top);
+                        data.set_backdrop_bottom(bottom);
+                        STATE.with(|s| s.borrow_mut().cut = None);
+                    }
+                }
+            }
+            return;
+        }
+        Some(false) => drop_turn(&ui),
+        None => {}
+    }
     if shown.as_ref() == Some(&want) {
         strips(&ui);
         return;
@@ -157,7 +210,7 @@ fn changed(ctx: &Rc<Ctx>, settled: bool) {
             s.generation += 1;
             s.making = None;
         });
-        if let Some(bank) = bake(&small, &want, backdrop::IN_FRAME) {
+        if let Some(bank) = bake(&grid, &want, backdrop::IN_FRAME) {
             show(&ui, want, bank);
         }
         return;
@@ -165,11 +218,6 @@ fn changed(ctx: &Rc<Ctx>, settled: bool) {
     if making.as_ref() == Some(&want) {
         return;
     }
-    // A new size is made at once, then, if more follow (a window being sized), once they
-    // stop; the last one is stretched meanwhile.
-    let resized = shown
-        .as_ref()
-        .is_some_and(|k| k.url == want.url && k.dark == want.dark);
     if resized && !settled {
         let running = SETTLING.with(Timer::running);
         let c = ctx.clone();
@@ -182,12 +230,12 @@ fn changed(ctx: &Rc<Ctx>, settled: bool) {
             return;
         }
     }
-    make(ctx, want, small);
+    make(ctx, want, grid);
 }
 
-/// What the picture would be made from now, and the field's small picture for the theme. The
+/// What the picture would be made from now, and the field's pre-blurred grid for the theme. The
 /// page is the window's size (it runs under the bar, with no sidebar).
-fn wanted(ui: &AppWindow) -> Option<(Key, Vec<Rgb>)> {
+fn wanted(ui: &AppWindow) -> Option<(Key, Arc<[Rgb]>)> {
     let (url, fields) = STATE.with(|s| s.borrow().field.clone())?;
     let dark = ui.global::<Theme>().get_dark();
     let s = ui.window().size();
@@ -195,8 +243,8 @@ fn wanted(ui: &AppWindow) -> Option<(Key, Vec<Rgb>)> {
     if size.0 == 0 || size.1 == 0 {
         return None;
     }
-    let small = fields[usize::from(!dark)].clone();
-    Some((Key { url, dark, size }, small))
+    let grid = fields[usize::from(!dark)].clone();
+    Some((Key { url, dark, size }, grid))
 }
 
 /// The bands for the field and the page's size, both themes: the field's own colours down the
@@ -209,8 +257,8 @@ fn bands(ui: &AppWindow, want: &Key) {
     let Some(fields) = STATE.with(|s| s.borrow().field.as_ref().map(|(_, f)| f.clone())) else {
         return;
     };
-    let made = |small: &[Rgb]| {
-        backdrop::bands(small, want.size.0, want.size.1).map(|stops| {
+    let made = |grid: &[Rgb]| {
+        backdrop::bands_from_grid(grid, want.size.0, want.size.1).map(|stops| {
             let [top, mid, low] = stops.map(crate::follow::to_color);
             FieldBands { top, mid, low }
         })
@@ -224,7 +272,7 @@ fn bands(ui: &AppWindow, want: &Key) {
 }
 
 /// Makes the bank for `want` on the blocking pool, then shows it.
-fn make(ctx: &Rc<Ctx>, want: Key, small: Vec<Rgb>) {
+fn make(ctx: &Rc<Ctx>, want: Key, grid: Arc<[Rgb]>) {
     let generation = STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.making = Some(want.clone());
@@ -233,7 +281,7 @@ fn make(ctx: &Rc<Ctx>, want: Key, small: Vec<Rgb>) {
     let key = want.clone();
     ctx.load(
         move |_| async move {
-            tokio::task::spawn_blocking(move || bake(&small, &key, 1))
+            featherplay_controller::task::blocking(move || bake(&grid, &key, 1))
                 .await
                 .ok()
                 .flatten()
@@ -255,16 +303,11 @@ fn make(ctx: &Rc<Ctx>, want: Key, small: Vec<Rgb>) {
 }
 
 /// The work itself: the bank straight into the buffer Slint draws, on `threads` threads.
-fn bake(small: &[Rgb], key: &Key, threads: usize) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+fn bake(grid: &[Rgb], key: &Key, threads: usize) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     let began = Instant::now();
     let layout = Layout::for_page(key.size.0, key.size.1);
     let mut bank = SharedPixelBuffer::new(layout.row_width(), layout.rows());
-    let request = Request {
-        small,
-        layout,
-        threads,
-    };
-    backdrop::bake_into(&request, bank.make_mut_bytes())?;
+    backdrop::bake_into_from_grid(grid, layout, threads, bank.make_mut_bytes())?;
     log!(
         "now playing: the field's rows, {}x{} for {}x{}, made in {} ms",
         layout.row_width(),
@@ -309,11 +352,29 @@ fn lines(ui: &AppWindow) -> Lines {
     }
 }
 
-/// Cuts the strips the lines fade into from the bank on screen, if the lyrics' box (as the
-/// page last laid it out) or the bank changed: under a millisecond at 4K. Not from a bank
-/// made for another size: the last strips stay until the bank for this one is in.
+/// Releases the fade strips when Now playing is not on screen.
+fn clear_strips(ui: &AppWindow) {
+    let had = STATE.with(|s| s.borrow_mut().cut.take().is_some());
+    let data = ui.global::<NowPlayingData>();
+    if had
+        || data.get_backdrop_top().size().width > 0
+        || data.get_backdrop_bottom().size().width > 0
+    {
+        data.set_backdrop_top(Image::default());
+        data.set_backdrop_bottom(Image::default());
+    }
+}
+
+/// Cuts the strips the lines fade into from the bank on screen, if Now playing is shown and
+/// the lyrics' box (as the page last laid it out) or the bank changed: under a millisecond at
+/// 4K. Not from a bank made for another size: the last strips stay until the bank for this one
+/// is in.
 fn strips(ui: &AppWindow) {
     let data = ui.global::<NowPlayingData>();
+    if !data.get_page_shown() {
+        clear_strips(ui);
+        return;
+    }
     let window = ui.window().size();
     let lines = lines(ui);
     let cut = STATE.with(|s| {
@@ -326,25 +387,49 @@ fn strips(ui: &AppWindow) {
             return None;
         }
         let layout = Layout::for_page(key.size.0, key.size.1);
-        Some((
-            key.clone(),
-            backdrop::strips(&layout, bank.as_bytes(), lines),
-        ))
+        Some((key.clone(), cut_strips(&layout, bank.as_bytes(), lines)))
     });
     let Some((key, (top, bottom))) = cut else {
         return;
     };
-    data.set_backdrop_top(strip(top));
-    data.set_backdrop_bottom(strip(bottom));
+    data.set_backdrop_top(top);
+    data.set_backdrop_bottom(bottom);
     STATE.with(|s| s.borrow_mut().cut = Some((key, lines)));
 }
 
-fn strip(s: Strip) -> Image {
-    if s.width == 0 || s.height == 0 {
-        return Image::default();
-    }
-    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&s.pixels, s.width, s.height);
-    Image::from_rgba8_premultiplied(buffer)
+fn cut_strips(layout: &Layout, bank: &[u8], lines: Lines) -> (Image, Image) {
+    backdrop::strips_with(layout, bank, lines, |w, h, fill| {
+        if w == 0 || h == 0 {
+            return Image::default();
+        }
+        let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+        fill(buffer.make_mut_bytes());
+        Image::from_rgba8_premultiplied(buffer)
+    })
+}
+
+fn cut_strips_into(
+    layout: &Layout,
+    bank: &[u8],
+    lines: Lines,
+    spare: &mut [Option<SharedPixelBuffer<Rgba8Pixel>>; 2],
+) -> (Image, Image) {
+    let mut idx = 0;
+    backdrop::strips_with(layout, bank, lines, |w, h, fill| {
+        let slot = &mut spare[idx];
+        idx += 1;
+        if w == 0 || h == 0 {
+            *slot = None;
+            return Image::default();
+        }
+        let mut buffer = slot
+            .take()
+            .filter(|b| b.width() == w && b.height() == h)
+            .unwrap_or_else(|| SharedPixelBuffer::<Rgba8Pixel>::new(w, h));
+        fill(buffer.make_mut_bytes());
+        *slot = Some(buffer.clone());
+        Image::from_rgba8_premultiplied(buffer)
+    })
 }
 
 /// The cover at `url` is coming in by a crossfade (`crate::turn`): its bank is made now, off
@@ -360,6 +445,9 @@ pub fn prepare(ctx: &Rc<Ctx>, url: &str, small: [Vec<Rgb>; 2], cards: [Rgb; 2]) 
     if s.width == 0 || s.height == 0 {
         return;
     }
+    let Some(grid) = backdrop::grid_for(&small[usize::from(!dark)]) else {
+        return;
+    };
     let key = Key {
         url: url.to_owned(),
         dark,
@@ -370,11 +458,10 @@ pub fn prepare(ctx: &Rc<Ctx>, url: &str, small: [Vec<Rgb>; 2], cards: [Rgb; 2]) 
         s.next = Some((key.clone(), cards));
         s.next_bank = None;
     });
-    let small = small[usize::from(!dark)].clone();
     let made_for = key.clone();
     ctx.load(
         move |_| async move {
-            tokio::task::spawn_blocking(move || bake(&small, &made_for, 1))
+            featherplay_controller::task::blocking(move || bake(&grid, &made_for, 1))
                 .await
                 .ok()
                 .flatten()
@@ -414,6 +501,7 @@ pub fn turn_begin(ctx: &Rc<Ctx>, url: &str) {
             from,
             to: (key, bank),
             spare: [None, None],
+            strip_spare: [[None, None], [None, None]],
             frame: 0,
             cards: (
                 [theme.get_field_card_dark(), theme.get_field_card_light()],
@@ -424,9 +512,17 @@ pub fn turn_begin(ctx: &Rc<Ctx>, url: &str) {
 }
 
 /// A frame of the turn: the page's bank `amount` of the way (eased) to the next one, its
-/// strips cut from it, and the field cards' colours.
+/// strips cut from it while Now playing is shown, and the field cards' colours.
 pub fn turn_step(ctx: &Rc<Ctx>, amount: f32) {
     let Some(ui) = ctx.window() else { return };
+    let data = ui.global::<NowPlayingData>();
+    let page_shown = data.get_page_shown();
+    let window_size = ui.window().size();
+    let lines = if page_shown {
+        lines(&ui)
+    } else {
+        Lines::default()
+    };
     let made = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let t = s.turn.as_mut()?;
@@ -441,13 +537,19 @@ pub fn turn_step(ctx: &Rc<Ctx>, amount: f32) {
             t.to.1.as_bytes(),
             amount,
             out.make_mut_bytes(),
-            backdrop::IN_FRAME,
         )?;
+        let size = t.to.0.size;
+        let strips =
+            (page_shown && lines.w > 0 && window_size == slint::PhysicalSize::new(size.0, size.1))
+                .then(|| {
+                    let layout = Layout::for_page(size.0, size.1);
+                    cut_strips_into(&layout, out.as_bytes(), lines, &mut t.strip_spare[i])
+                });
         t.spare[i] = Some(out.clone());
         let mix = |k: usize| crate::follow::mix(t.cards.0[k], t.cards.1[k], amount);
-        Some((t.to.0.size, out, [mix(0), mix(1)]))
+        Some((size, out, strips, [mix(0), mix(1)]))
     });
-    let Some((size, bank, [dark, light])) = made else {
+    let Some((size, bank, strips, [dark, light])) = made else {
         return;
     };
     let layout = Layout::for_page(size.0, size.1);
@@ -458,14 +560,13 @@ pub fn turn_step(ctx: &Rc<Ctx>, amount: f32) {
         size.0,
         size.1,
     )));
-    let data = ui.global::<NowPlayingData>();
-    data.set_backdrop(Image::from_rgba8(bank.clone()));
-    let lines = lines(&ui);
-    if lines.w > 0 && ui.window().size() == slint::PhysicalSize::new(size.0, size.1) {
-        let (top, bottom) = backdrop::strips(&layout, bank.as_bytes(), lines);
-        data.set_backdrop_top(strip(top));
-        data.set_backdrop_bottom(strip(bottom));
+    data.set_backdrop(Image::from_rgba8(bank));
+    if let Some((top, bottom)) = strips {
+        data.set_backdrop_top(top);
+        data.set_backdrop_bottom(bottom);
         STATE.with(|s| s.borrow_mut().cut = None);
+    } else if !page_shown {
+        clear_strips(&ui);
     }
     let theme = ui.global::<Theme>();
     theme.set_field_card_dark(dark);
@@ -500,6 +601,18 @@ fn drop_turn(ui: &AppWindow) {
     }
 }
 
+/// Releases the field backdrop immediately when the window is hidden (`memory::hidden`), even
+/// before a Slint frame observes `NowPlayingData.backdrop-keep`.
+pub fn release_for_hide(ui: &AppWindow) {
+    release(ui);
+}
+
+/// Rebuilds the field backdrop when the window shows again (`memory::hidden(ctx, false)`), in
+/// case `release_for_hide` released it without a `backdrop-keep` transition.
+pub fn restore_after_hide(ctx: &Rc<Ctx>) {
+    changed(ctx, false);
+}
+
 /// Lets the picture go.
 fn release(ui: &AppWindow) {
     drop_turn(ui);
@@ -509,6 +622,8 @@ fn release(ui: &AppWindow) {
         s.generation += 1;
         s.making = None;
         s.cut = None;
+        s.next = None;
+        s.next_bank = None;
         s.shown.take().is_some()
     });
     let data = ui.global::<NowPlayingData>();

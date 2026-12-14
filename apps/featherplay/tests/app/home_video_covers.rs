@@ -2,15 +2,15 @@
 //! letterbox), not a square whose middle band the tile would show. Square shelves keep square
 //! art. On the offscreen platform with the fixtures and generated covers: nothing is fetched.
 
-use std::path::Path;
-
 use featherplay::snapshot::Scene;
 use featherplay::ui::{HomeData, ShelfShape};
 use slint::{ComponentHandle, Model};
 
+use crate::support;
+
 /// A 640×480 thumbnail for every fixture URL, its picture between letterbox bands.
 fn letterboxed_covers() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("home-video-covers");
+    let dir = support::own_home().join("home-video-covers");
     std::fs::create_dir_all(&dir).expect("covers dir");
     let img = image::RgbImage::from_fn(640, 480, |_, y| {
         if !(60..420).contains(&y) {

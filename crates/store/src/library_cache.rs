@@ -19,6 +19,8 @@ use crate::{Paths, atomic};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryList {
     Liked,
+    /// The songs saved to the library (the Library's Songs).
+    Songs,
     Playlists,
     Albums,
     Artists,
@@ -41,14 +43,29 @@ impl LibraryList {
     fn file_name(self) -> &'static str {
         match self {
             LibraryList::Liked => "liked.json",
+            LibraryList::Songs => "songs.json",
             LibraryList::Playlists => "playlists.json",
             LibraryList::Albums => "albums.json",
-            LibraryList::Artists => "artists.json",
+            // The subscriptions since 0.9.1; `artists.json` held the artists of the library's
+            // songs (`older_file_name`).
+            LibraryList::Artists => "subscriptions.json",
             LibraryList::Recent => "recent.json",
             LibraryList::Played => "played.json",
             LibraryList::Hidden => "hidden.json",
             LibraryList::Pinned => "pinned.json",
             LibraryList::Home => "home.json",
+        }
+    }
+}
+
+impl LibraryList {
+    /// The file an older version kept this list's place in, read until this version saves
+    /// its own: after the upgrade the list shows what it showed before rather than nothing,
+    /// until its first fetch.
+    fn older_file_name(self) -> Option<&'static str> {
+        match self {
+            LibraryList::Artists => Some("artists.json"),
+            _ => None,
         }
     }
 }
@@ -66,9 +83,17 @@ impl LibraryCache {
         }
     }
 
-    /// The list last saved for `identity`. Missing, unreadable or from an older format: `None`.
+    /// The list last saved for `identity`, else what an older version kept in its place
+    /// (`LibraryList::older_file_name`). Missing, unreadable or from an older format: `None`.
     pub fn load<T: DeserializeOwned>(&self, identity: &str, list: LibraryList) -> Option<T> {
-        let bytes = fs::read(self.file(identity, list)).ok()?;
+        let bytes = fs::read(self.file(identity, list))
+            .or_else(|e| match list.older_file_name() {
+                Some(older) if e.kind() == io::ErrorKind::NotFound => {
+                    fs::read(self.dir.join(dir_name(identity)).join(older))
+                }
+                _ => Err(e),
+            })
+            .ok()?;
         serde_json::from_slice(&bytes).ok()
     }
 
@@ -99,12 +124,15 @@ impl LibraryCache {
             other => other?,
         };
         let mut first = Ok(());
+        let names = std::iter::once(list.file_name()).chain(list.older_file_name());
         for dir in dirs {
-            let removed = dir.and_then(|d| fs::remove_file(d.path().join(list.file_name())));
-            match removed {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) if first.is_ok() => first = Err(e),
-                _ => {}
+            let Ok(dir) = dir else { continue };
+            for name in names.clone() {
+                match fs::remove_file(dir.path().join(name)) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) if first.is_ok() => first = Err(e),
+                    _ => {}
+                }
             }
         }
         first

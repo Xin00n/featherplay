@@ -49,9 +49,18 @@ fn titles_in_other_scripts_draw_no_notdef_boxes() {
     assert_eq!(boxes, 0, "{boxes} glyphs drew as .notdef boxes");
     // The fallback fonts are read where the font files are mapped, not copied into private
     // memory (Slint 1.19 does it; on 1.18 the vendored renderer's change 20 did): 12 MB on
-    // Windows with the frame, 109 MB when each font was copied (2026-11-13).
+    // Windows with the frame, 109 MB when each font was copied (2026-11-13). On macOS Skia's
+    // font manager is CoreText's, which builds structures of its own for each font it's
+    // handed (fontique maps the files there too): 60-63 MB for these scripts' fallbacks
+    // (PingFang, Hiragino, Apple SD Gothic Neo; macOS 15, 2026-11-29). A copy of each font
+    // would add their whole size on top.
+    let limit = if cfg!(target_os = "macos") {
+        80.0
+    } else {
+        40.0
+    };
     assert!(
-        grew < 40.0,
+        grew < limit,
         "private memory grew {grew:.1} MB drawing the scripts"
     );
 }

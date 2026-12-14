@@ -1,5 +1,5 @@
 //! featherplay's on-disk and OS-store state: paths, settings, the saved session, secrets,
-//! the Library's cache, the songs' silences.
+//! the Library's cache, the songs' silences, the play record.
 
 mod atomic;
 pub mod desktop_lyrics;
@@ -10,6 +10,7 @@ pub mod secrets;
 pub mod session;
 pub mod settings;
 pub mod silence_cache;
+pub mod stats;
 pub mod window_place;
 
 pub use atomic::write as write_atomic;
@@ -23,8 +24,9 @@ pub use session::{
     save_session_position,
 };
 pub use settings::{
-    Accent, AccentColour, CloseAction, DiscordOptions, DiscordStatusText, DiscordTime, Equalizer,
-    Hotkeys, Loudness, LyricsSize, Renderer, Settings, SkipSilence, StreamingQuality, ThemeMode,
+    Accent, AccentColour, Backdrop, BarVisualizer, CardSize, CloseAction, ColourTheme,
+    DiscordOptions, DiscordStatusText, DiscordTime, Equalizer, Hotkeys, Loudness, LyricsSize,
+    Renderer, Settings, SkipSilence, StreamingQuality, TRANSLATION_FOLLOWS_APP, ThemeMode,
 };
 pub use silence_cache::{SilenceCache, SongSilences};
 pub use window_place::WindowPlace;

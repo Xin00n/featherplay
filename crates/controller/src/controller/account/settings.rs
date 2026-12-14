@@ -2,9 +2,13 @@
 //! to the player, the audio engine, the scrobblers, Discord and the local API.
 
 use featherplay_core::player::Input;
+use featherplay_core::tr;
+use featherplay_proxy::ProxyAuth;
 use featherplay_store::{
-    Accent, AccentColour, CloseAction, DesktopLyrics, DiscordOptions, Equalizer, Hotkeys, Loudness,
-    LyricsSize, Renderer, Settings, SkipSilence, StreamingQuality, ThemeMode, WindowPlace,
+    Accent, AccentColour, Backdrop, BarVisualizer, CardSize, CloseAction, ColourTheme,
+    DesktopLyrics, DiscordOptions, Equalizer, Hotkeys, Loudness, LyricsSize, Renderer, SecretKey,
+    Settings, SkipSilence, StreamingQuality, ThemeMode, WindowPlace, delete_secret, get_secret,
+    set_secret,
 };
 
 use super::start_presence;
@@ -41,6 +45,8 @@ pub enum Change {
     Accent(Accent),
     /// A colour picked for the custom accent, which also becomes the accent.
     CustomAccent(AccentColour),
+    /// Under a colour theme, the theme's own accent (`Settings::theme_accent`).
+    ThemeAccent(bool),
     Theme(ThemeMode),
     Hotkeys(Option<Hotkeys>),
     /// "Quick search from anywhere" on or off (the window registers its key).
@@ -53,12 +59,18 @@ pub enum Change {
     LyricsLrclib(bool),
     /// The lyrics view looks up lyrics timed by the word on Unison and Lyrictified.
     LyricsWordTimed(bool),
-    /// An English translation under the lyric lines.
+    /// A translation under the lyric lines.
     LyricsTranslation(bool),
+    /// The language lyrics are translated into: "follow" (the app's) or a language's code.
+    LyricsTranslationTarget(String),
     /// A Latin-script rendering under lyric lines written in another script.
     LyricsRomanization(bool),
     /// Desktop lyrics on or off, and how the strip was left (locked, its size, its place).
     DesktopLyrics(DesktopLyrics),
+    /// The mini player opens expanded to its synced-lyrics view.
+    MiniLyrics(bool),
+    /// Library's card tabs show a list (on) or the card grid (off).
+    LibraryListView(bool),
     /// A list that runs out plays on with similar songs (on) or restarts (off).
     Autoplay(bool),
     /// What an identity (its key) pinned to the top of the sidebar's list, newest first.
@@ -90,6 +102,12 @@ pub enum Change {
     Tooltips(bool),
     /// "Title bar": Windows' own (on) or featherplay's (off).
     SystemTitleBar(bool),
+    /// "Background": Solid or a system backdrop (the window switches itself).
+    Backdrop(Backdrop),
+    /// "Frosted glass": blurred translucency on overlays and sheets while drawing on the GPU.
+    FrostedGlass(bool),
+    /// "Lyrics glow and depth": depth-of-field blur and glow on lyrics while drawing on the GPU.
+    LyricsEffects(bool),
     /// "Draw with": the graphics card or the processor (the window switches itself).
     Renderer(Renderer),
     /// "Show settings in search suggestions": the top bar's suggestions end with settings.
@@ -98,6 +116,8 @@ pub enum Change {
     Shortcuts(bool),
     /// "Suggest from what you play": Shortcuts' suggestions after the pins.
     ShortcutSuggestions(bool),
+    /// "Listening stats": songs heard go in the play record (`plays.rs`).
+    KeepListeningStats(bool),
     /// The equalizer's choice and the Custom bands (kept while another choice is picked).
     Equalizer(Equalizer, [i8; 5]),
     /// "Even out loudness", the compressor.
@@ -120,10 +140,28 @@ pub enum Change {
     SignInBrowser(String),
     /// "Look up YouTube directly": YouTube's hosts over DNS over HTTPS.
     DnsOverHttps(bool),
+    /// Custom proxy override (`http://`, `https://`, `socks4/4a/5/5h://`, or `host:port`);
+    /// empty restores the environment / system proxy and deletes stored credentials.
+    /// Credentials embedded as `user:pass@` are split into `SecretKey::ProxyAuth` and never
+    /// written to `settings.toml`.
+    Proxy(String),
+    /// Custom proxy credentials for the OS credential store (`Some` saves, `None` deletes).
+    /// Never written to `settings.toml` and redacted in `Debug`.
+    ProxyAuth(Option<ProxyAuth>),
     /// The lyrics' text size (the window applies it).
     LyricsSize(LyricsSize),
+    /// How large cards are in grids (the window applies it).
+    CardSize(CardSize),
     /// Where the main window was left (the window saves it as it settles and at quit).
     MainWindow(WindowPlace),
+    /// The sidebar folded to its icon rail, or unfolded (the window applies it).
+    SidebarCollapsed(bool),
+    /// The player bar's visualizer (the window applies it).
+    BarVisualizer(BarVisualizer),
+    /// The colour theme (the window applies it).
+    ColourTheme(ColourTheme),
+    /// The theme file the custom theme uses.
+    CustomTheme(Option<String>),
 }
 
 impl Change {
@@ -146,6 +184,7 @@ impl Change {
             Change::CloseAction(v) => s.close_action = v,
             Change::TrayNoticeShown => s.tray_notice_shown = true,
             Change::Accent(v) => s.accent = v,
+            Change::ThemeAccent(v) => s.theme_accent = v,
             Change::CustomAccent(v) => {
                 s.accent = Accent::Custom;
                 s.custom_accent = v;
@@ -158,8 +197,11 @@ impl Change {
             Change::LyricsLrclib(v) => s.lyrics_lrclib = v,
             Change::LyricsWordTimed(v) => s.lyrics_word_timed = v,
             Change::LyricsTranslation(v) => s.lyrics_translation = v,
+            Change::LyricsTranslationTarget(v) => s.lyrics_translation_target = v,
             Change::LyricsRomanization(v) => s.lyrics_romanization = v,
             Change::DesktopLyrics(v) => s.desktop_lyrics = v,
+            Change::MiniLyrics(v) => s.mini_lyrics = v,
+            Change::LibraryListView(v) => s.library_list_view = v,
             Change::Autoplay(v) => s.autoplay = v,
             Change::PlayHistory(v) => s.play_history = v,
             Change::CheckForUpdates(v) => s.check_for_updates = v,
@@ -181,10 +223,14 @@ impl Change {
             Change::StartInTray(v) => s.start_in_tray = v,
             Change::Tooltips(v) => s.tooltips = v,
             Change::SystemTitleBar(v) => s.system_title_bar = v,
+            Change::Backdrop(v) => s.backdrop = v,
+            Change::FrostedGlass(v) => s.frosted_glass = v,
+            Change::LyricsEffects(v) => s.lyrics_effects = v,
             Change::Renderer(v) => s.renderer = v,
             Change::SettingsInSuggestions(v) => s.settings_in_suggestions = v,
             Change::Shortcuts(v) => s.shortcuts = v,
             Change::ShortcutSuggestions(v) => s.shortcut_suggestions = v,
+            Change::KeepListeningStats(v) => s.keep_listening_stats = v,
             Change::Equalizer(v, bands) => {
                 s.equalizer = v;
                 s.equalizer_bands = bands;
@@ -199,8 +245,19 @@ impl Change {
             Change::SleepFade(v) => s.sleep_fade = v,
             Change::SignInBrowser(v) => s.sign_in_browser = Some(v),
             Change::DnsOverHttps(v) => s.dns_over_https = v,
+            Change::Proxy(v) => match featherplay_proxy::split_credentials(&v) {
+                Ok(Some((clean, _))) => s.proxy = clean,
+                Ok(None) => s.proxy = String::new(),
+                Err(_) => {}
+            },
+            Change::ProxyAuth(_) => {}
             Change::LyricsSize(v) => s.lyrics_size = v,
+            Change::CardSize(v) => s.card_size = v,
             Change::MainWindow(v) => s.main_window = Some(v),
+            Change::SidebarCollapsed(v) => s.sidebar_collapsed = v,
+            Change::BarVisualizer(v) => s.bar_visualizer = v,
+            Change::ColourTheme(v) => s.colour_theme = v,
+            Change::CustomTheme(v) => s.custom_theme = v,
         }
     }
 }
@@ -208,6 +265,40 @@ impl Change {
 impl Controller {
     pub(super) fn change(&mut self, change: Change) {
         log!("setting {}", describe(&change));
+        if let Change::Proxy(ref raw) = change {
+            let outcome = apply_proxy_change_with(
+                &mut self.settings,
+                raw,
+                || get_secret(SecretKey::ProxyAuth),
+                |auth| set_secret(SecretKey::ProxyAuth, auth).map_err(|e| e.to_string()),
+                || delete_secret(SecretKey::ProxyAuth).map_err(|e| e.to_string()),
+            );
+            if outcome.save_settings {
+                self.save_settings();
+            }
+            if let Some(err) = outcome.toast_error {
+                (self.ui.events)(UiEvent::ToastError(err));
+            }
+            if outcome.route_changed {
+                self.route_changed();
+            }
+            return;
+        }
+        if let Change::ProxyAuth(ref auth) = change {
+            let outcome = apply_proxy_auth_change_with(
+                &self.settings,
+                auth.as_ref(),
+                |creds| set_secret(SecretKey::ProxyAuth, creds).map_err(|e| e.to_string()),
+                || delete_secret(SecretKey::ProxyAuth).map_err(|e| e.to_string()),
+            );
+            if let Some(err) = outcome.toast_error {
+                (self.ui.events)(UiEvent::ToastError(err));
+            }
+            if outcome.route_changed {
+                self.route_changed();
+            }
+            return;
+        }
         change.apply(&mut self.settings);
         self.save_settings();
         match change {
@@ -262,7 +353,9 @@ impl Controller {
                 if self.presence.is_none() {
                     self.presence = start_presence(&self.settings, &self.tx);
                     if self.presence.is_none() {
-                        (self.ui.events)(UiEvent::Discord(presence::off_status()));
+                        (self.ui.events)(UiEvent::Discord(presence::off_status_for(
+                            &self.settings.discord_options,
+                        )));
                     }
                     // Shows the current track on the new connection.
                     self.shown = None;
@@ -276,11 +369,39 @@ impl Controller {
                         p.quit()
                     });
                 }
-                (self.ui.events)(UiEvent::Discord(presence::off_status()));
+                (self.ui.events)(UiEvent::Discord(presence::off_status_for(
+                    &self.settings.discord_options,
+                )));
             }
             Change::DiscordOptions(o) => {
-                if let Some(p) = &self.presence {
-                    p.set_options(&o);
+                presence::note_options(&o);
+                let has_id = presence::effective_client_id(&o).is_some();
+                match (self.presence.is_some(), self.settings.discord, has_id) {
+                    (true, _, true) => {
+                        if let Some(p) = &self.presence {
+                            p.set_options(&o);
+                        }
+                    }
+                    (true, _, false) => {
+                        if let Some(p) = self.presence.take() {
+                            crate::task::blocking_detached(
+                                &tokio::runtime::Handle::current(),
+                                move || p.quit(),
+                            );
+                        }
+                        (self.ui.events)(UiEvent::Discord(presence::off_status_for(&o)));
+                    }
+                    (false, true, true) => {
+                        self.presence = start_presence(&self.settings, &self.tx);
+                        if self.presence.is_none() {
+                            (self.ui.events)(UiEvent::Discord(presence::off_status_for(&o)));
+                        }
+                        self.shown = None;
+                        self.push_now_playing();
+                    }
+                    (false, _, _) => {
+                        (self.ui.events)(UiEvent::Discord(presence::off_status_for(&o)));
+                    }
                 }
             }
             Change::LocalApi(true) => self.start_local_api(),
@@ -301,13 +422,189 @@ impl Controller {
 }
 
 /// The change for the log: the setting and its new value (device names included, never
-/// secrets; there are none in settings).
+/// secrets or proxy credentials).
 fn describe(c: &Change) -> String {
     match c {
         Change::Hotkeys(Some(h)) => {
             format!("hotkeys {} / {} / {}", h.play_pause, h.next, h.previous)
         }
+        Change::Proxy(p) => match featherplay_proxy::validate_custom(p) {
+            Ok(Some(proxy)) => {
+                if proxy.has_auth() {
+                    format!("proxy {proxy} (auth)")
+                } else {
+                    format!("proxy {proxy}")
+                }
+            }
+            Ok(None) => "proxy off".into(),
+            Err(_) => "proxy (invalid)".into(),
+        },
+        Change::ProxyAuth(Some(_)) => "proxy credentials saved".into(),
+        Change::ProxyAuth(None) => "proxy credentials cleared".into(),
         other => format!("{other:?}"),
+    }
+}
+
+/// Result of applying a proxy or proxy-credentials change.
+#[derive(Debug, PartialEq, Eq)]
+struct ProxyChangeOutcome {
+    save_settings: bool,
+    route_changed: bool,
+    toast_error: Option<&'static str>,
+}
+
+fn apply_proxy_change_with(
+    settings: &mut Settings,
+    raw: &str,
+    get_auth: impl FnOnce() -> Option<String>,
+    set_auth: impl FnOnce(&str) -> Result<(), String>,
+    delete_auth: impl FnOnce() -> Result<(), String>,
+) -> ProxyChangeOutcome {
+    match featherplay_proxy::split_credentials(raw) {
+        Err(e) => {
+            log!("proxy: rejected invalid proxy setting: {e}");
+            ProxyChangeOutcome {
+                save_settings: false,
+                route_changed: false,
+                toast_error: None,
+            }
+        }
+        Ok(None) => {
+            featherplay_proxy::clear_custom();
+            settings.proxy = String::new();
+            if let Err(e) = delete_auth() {
+                log!("proxy: deleting credentials failed: {e}");
+            }
+            ProxyChangeOutcome {
+                save_settings: true,
+                route_changed: true,
+                toast_error: None,
+            }
+        }
+        Ok(Some((clean, Some(auth)))) => {
+            let toast_error = match set_auth(&auth) {
+                Ok(()) => None,
+                Err(e) => {
+                    log!("proxy: saving credentials failed: {e}");
+                    Some(tr!(
+                        "Proxy credentials couldn't be saved to the system credential store; they will only last for this run."
+                    ))
+                }
+            };
+            match featherplay_proxy::combine_credentials(&clean, Some(&auth))
+                .and_then(|combined| featherplay_proxy::set_custom(&combined))
+            {
+                Ok(_) => {
+                    // Never persist `user:pass@` in settings.toml.
+                    settings.proxy = clean;
+                    ProxyChangeOutcome {
+                        save_settings: true,
+                        route_changed: true,
+                        toast_error,
+                    }
+                }
+                Err(e) => {
+                    log!("proxy: rejected invalid proxy setting: {e}");
+                    ProxyChangeOutcome {
+                        save_settings: false,
+                        route_changed: false,
+                        toast_error,
+                    }
+                }
+            }
+        }
+        Ok(Some((clean, None))) => {
+            let auth = if featherplay_proxy::same_host(&settings.proxy, &clean) {
+                get_auth().filter(|a| !a.is_empty())
+            } else {
+                if let Err(e) = delete_auth() {
+                    log!("proxy: deleting credentials failed: {e}");
+                }
+                None
+            };
+            let applied = match featherplay_proxy::combine_credentials(&clean, auth.as_deref()) {
+                Ok(combined) => featherplay_proxy::set_custom(&combined),
+                Err(e) => {
+                    log!("proxy: stored credentials ignored ({e}); using proxy without auth");
+                    featherplay_proxy::set_custom(&clean)
+                }
+            };
+            match applied {
+                Ok(_) => {
+                    settings.proxy = clean;
+                    ProxyChangeOutcome {
+                        save_settings: true,
+                        route_changed: true,
+                        toast_error: None,
+                    }
+                }
+                Err(e) => {
+                    log!("proxy: rejected invalid proxy setting: {e}");
+                    ProxyChangeOutcome {
+                        save_settings: false,
+                        route_changed: false,
+                        toast_error: None,
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn apply_proxy_auth_change_with(
+    settings: &Settings,
+    auth: Option<&ProxyAuth>,
+    set_auth: impl FnOnce(&str) -> Result<(), String>,
+    delete_auth: impl FnOnce() -> Result<(), String>,
+) -> ProxyChangeOutcome {
+    let Ok(Some((clean, _))) = featherplay_proxy::split_credentials(&settings.proxy) else {
+        if auth.is_none()
+            && let Err(e) = delete_auth()
+        {
+            log!("proxy: deleting credentials failed: {e}");
+        }
+        return ProxyChangeOutcome {
+            save_settings: false,
+            route_changed: false,
+            toast_error: None,
+        };
+    };
+    let toast_error = match auth {
+        Some(creds) => match set_auth(creds.as_str()) {
+            Ok(()) => None,
+            Err(e) => {
+                log!("proxy: saving credentials failed: {e}");
+                Some(tr!(
+                    "Proxy credentials couldn't be saved to the system credential store; they will only last for this run."
+                ))
+            }
+        },
+        None => {
+            if let Err(e) = delete_auth() {
+                log!("proxy: deleting credentials failed: {e}");
+            }
+            None
+        }
+    };
+    let applied = match featherplay_proxy::combine_credentials(&clean, auth.map(ProxyAuth::as_str))
+    {
+        Ok(combined) => featherplay_proxy::set_custom(&combined),
+        Err(e) => Err(e),
+    };
+    match applied {
+        Ok(_) => ProxyChangeOutcome {
+            save_settings: false,
+            route_changed: true,
+            toast_error,
+        },
+        Err(e) => {
+            log!("proxy: rejected invalid proxy credentials: {e}");
+            ProxyChangeOutcome {
+                save_settings: false,
+                route_changed: false,
+                toast_error,
+            }
+        }
     }
 }
 
@@ -342,6 +639,7 @@ mod tests {
         let changes = [
             Change::TrayNoticeShown,
             Change::LyricsTranslation(true),
+            Change::LyricsTranslationTarget("pt-BR".into()),
             Change::LyricsRomanization(true),
             Change::Equalizer(Equalizer::Custom, [4, 0, -3, 0, 2]),
             Change::SignInBrowser("brave".into()),
@@ -354,6 +652,7 @@ mod tests {
         }
         assert!(s.tray_notice_shown);
         assert!(s.lyrics_translation && s.lyrics_romanization);
+        assert_eq!(s.lyrics_translation_target, "pt-BR");
         assert_eq!(
             (s.equalizer, s.equalizer_bands),
             (Equalizer::Custom, [4, 0, -3, 0, 2])
@@ -398,5 +697,176 @@ mod tests {
         assert_eq!(p.speed_percent, 75);
         assert_eq!(crate::controller::playback_speed(&s), 0.75);
         assert_eq!(equalizer_bands(&s), Some([8.0, 0.0, 0.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn describe_never_logs_custom_discord_app_id() {
+        let opts = DiscordOptions {
+            custom_app_id: "123456789012345678".into(),
+            ..Default::default()
+        };
+        let logged = describe(&Change::DiscordOptions(opts));
+        assert!(!logged.contains("123456789012345678"), "{logged}");
+    }
+
+    #[test]
+    fn describe_never_logs_proxy_credentials() {
+        let logged = describe(&Change::Proxy(
+            "http://alice:supersecret@proxy.example:8080".into(),
+        ));
+        assert_eq!(logged, "proxy http://proxy.example:8080 (auth)");
+        assert!(!logged.contains("alice") && !logged.contains("supersecret"));
+
+        let socks = describe(&Change::Proxy("socks5://bob:hunter2@127.0.0.1:1080".into()));
+        assert_eq!(socks, "proxy socks5://127.0.0.1:1080 (auth)");
+        assert!(!socks.contains("bob") && !socks.contains("hunter2"));
+
+        let invalid = describe(&Change::Proxy("not a proxy secretpass".into()));
+        assert_eq!(invalid, "proxy (invalid)");
+        assert!(!invalid.contains("secretpass"));
+
+        assert_eq!(describe(&Change::Proxy(String::new())), "proxy off");
+
+        let auth = ProxyAuth::from_raw_pair("alice", "supersecret").unwrap();
+        let change = Change::ProxyAuth(Some(auth));
+        assert_eq!(describe(&change), "proxy credentials saved");
+        assert!(!format!("{change:?}").contains("supersecret"));
+        assert!(!format!("{change:?}").contains("alice"));
+        assert_eq!(
+            describe(&Change::ProxyAuth(None)),
+            "proxy credentials cleared"
+        );
+    }
+
+    #[test]
+    fn proxy_change_applies_to_settings() {
+        let mut s = Settings::default();
+        Change::Proxy("socks5://127.0.0.1:1080".into()).apply(&mut s);
+        assert_eq!(s.proxy, "socks5://127.0.0.1:1080");
+        // Credentials embedded in Change::Proxy are stripped before touching Settings.
+        Change::Proxy("http://ada:secret@proxy.example:8080".into()).apply(&mut s);
+        assert_eq!(s.proxy, "http://proxy.example:8080");
+        Change::Proxy(String::new()).apply(&mut s);
+        assert_eq!(s.proxy, "");
+    }
+
+    #[test]
+    fn proxy_change_stores_credentials_only_in_secret_store_never_settings() {
+        use std::cell::RefCell;
+
+        let _lock = crate::controller::startup::PROXY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                featherplay_proxy::clear_custom();
+            }
+        }
+        let _reset = Reset;
+
+        let mut settings = Settings::default();
+        let store = RefCell::new(None::<String>);
+
+        // 1. Pasting user:pass@ stores credentials in the secret store and strips settings.proxy.
+        let outcome = apply_proxy_change_with(
+            &mut settings,
+            "http://ada:s3cret@proxy.example:8080",
+            || store.borrow().clone(),
+            |a| {
+                *store.borrow_mut() = Some(a.to_string());
+                Ok(())
+            },
+            || {
+                *store.borrow_mut() = None;
+                Ok(())
+            },
+        );
+        assert_eq!(
+            outcome,
+            ProxyChangeOutcome {
+                save_settings: true,
+                route_changed: true,
+                toast_error: None,
+            }
+        );
+        assert_eq!(settings.proxy, "http://proxy.example:8080");
+        assert_eq!(store.borrow().as_deref(), Some("ada:s3cret"));
+        assert!(featherplay_proxy::custom().unwrap().has_auth());
+
+        // 2. Updating port on the same host preserves stored credentials.
+        let outcome = apply_proxy_change_with(
+            &mut settings,
+            "https://proxy.example:8443",
+            || store.borrow().clone(),
+            |_| panic!("should not overwrite secret"),
+            || panic!("should not delete secret on same host"),
+        );
+        assert!(outcome.save_settings && outcome.route_changed && outcome.toast_error.is_none());
+        assert_eq!(settings.proxy, "https://proxy.example:8443");
+        assert_eq!(store.borrow().as_deref(), Some("ada:s3cret"));
+        assert!(featherplay_proxy::custom().unwrap().has_auth());
+
+        // 3. Updating credentials via ProxyAuth updates the store without touching settings.proxy.
+        let new_auth = ProxyAuth::from_raw_pair("bob", "p:ss@1").unwrap();
+        let outcome = apply_proxy_auth_change_with(
+            &settings,
+            Some(&new_auth),
+            |a| {
+                *store.borrow_mut() = Some(a.to_string());
+                Ok(())
+            },
+            || panic!("should not delete secret"),
+        );
+        assert!(!outcome.save_settings && outcome.route_changed && outcome.toast_error.is_none());
+        assert_eq!(settings.proxy, "https://proxy.example:8443");
+        assert_eq!(store.borrow().as_deref(), Some("bob:p%3Ass%401"));
+        assert_eq!(featherplay_proxy::custom_username().as_deref(), Some("bob"));
+
+        // 4. Switching to a different host clears the old proxy's credentials.
+        let outcome = apply_proxy_change_with(
+            &mut settings,
+            "socks5://127.0.0.1:1080",
+            || store.borrow().clone(),
+            |_| panic!("should not store secret"),
+            || {
+                *store.borrow_mut() = None;
+                Ok(())
+            },
+        );
+        assert!(outcome.save_settings && outcome.route_changed && outcome.toast_error.is_none());
+        assert_eq!(settings.proxy, "socks5://127.0.0.1:1080");
+        assert_eq!(*store.borrow(), None);
+        assert!(!featherplay_proxy::custom().unwrap().has_auth());
+
+        // 5. Store write failure surfaces a clear toast error and still never writes passwords to settings.
+        let outcome = apply_proxy_change_with(
+            &mut settings,
+            "http://ada:topsecret@proxy.example:8080",
+            || None,
+            |_| Err("no keyring running".into()),
+            || Ok(()),
+        );
+        assert!(outcome.save_settings && outcome.route_changed);
+        assert!(outcome.toast_error.is_some());
+        assert_eq!(settings.proxy, "http://proxy.example:8080");
+        assert!(!settings.proxy.contains("topsecret"));
+
+        // 6. Clearing proxy deletes stored credentials and clears active proxy.
+        *store.borrow_mut() = Some("ada:topsecret".into());
+        let outcome = apply_proxy_change_with(
+            &mut settings,
+            "",
+            || store.borrow().clone(),
+            |_| Ok(()),
+            || {
+                *store.borrow_mut() = None;
+                Ok(())
+            },
+        );
+        assert!(outcome.save_settings && outcome.route_changed && outcome.toast_error.is_none());
+        assert_eq!(settings.proxy, "");
+        assert_eq!(*store.borrow(), None);
+        assert_eq!(featherplay_proxy::custom(), None);
     }
 }

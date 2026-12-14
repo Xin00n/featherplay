@@ -197,7 +197,7 @@ test("the questions and the sections say what the README says", async ({ page })
     "at most once a day",
     "Without signing in, featherplay searches",
     "Opus",
-    "Settings > Streaming quality",
+    "Settings > Sound > Streaming quality",
     "Settings > Local API",
     "port 9863",
     "type browse in its filter",

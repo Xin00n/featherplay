@@ -1,15 +1,15 @@
 // Settings' Local API section, one card: the API server (an expander holding its port and
 // token while it's on), and Amuse.
-import { Body } from "../../parts.slint";
+import { Body, Pill } from "../../parts.slint";
 import { LocalApiState, SettingId, SettingKey, SettingsData } from "data.slint";
-import { ExpanderBody, ExpandSwitch, Field, Group, RowButton, Rows, SettingRow, Topic, ToggleRow } from "rows.slint";
+import { ExpanderBody, ExpandSwitch, Field, Group, Rows, SettingRow, Topic, ToggleRow } from "rows.slint";
 
 export component LocalApiSection inherits Group {
     title: @tr("Local API");
     section: 5;
     // Made with the page: off, as it mostly is, it's two rows.
     Topic {
-        topic: 15;
+        topic: 16;
         SettingRow {
             divider: false;
             label: @tr("API server");
@@ -58,12 +58,14 @@ export component LocalApiSection inherits Group {
                         vertical-alignment: center;
                         accessible-label: @tr("Token, hidden");
                     }
-                    RowButton {
+                    Pill {
+                        height: 32px;
                         label: @tr("Copy");
                         enabled: SettingsData.local-api-token != "";
                         clicked => { SettingsData.local-api-copy(); }
                     }
-                    RowButton {
+                    Pill {
+                        height: 32px;
                         label: @tr("Regenerate");
                         clicked => { SettingsData.local-api-regenerate(); }
                     }

@@ -5,7 +5,7 @@
 // the route, so Back returns to the artist page.
 import { Theme, Curves, Icons } from "../theme.slint";
 import { Body, Cover, Icon, PageTitle } from "../parts.slint";
-import { ChoiceMenu } from "../choice_menu.slint";
+import { SortPill } from "../choice_menu.slint";
 import { Nav } from "../nav.slint";
 import { CardGrid, Chips, SkeletonGrid, ErrorState, EmptyState, FadeIn, Open } from "content.slint";
 import { DiscographyData } from "discography/data.slint";
@@ -76,90 +76,6 @@ component BackLink inherits Rectangle {
     }
 }
 
-// The sort pill: its glyph, the order in use and a chevron. A click or Enter opens the orders
-// (`ChoiceMenu`, drawn over everything by app.slint) under it, lined up with its right edge.
-component SortPill inherits Rectangle {
-    property <bool> open: ChoiceMenu.open && ChoiceMenu.sort;
-    property <bool> ring;
-    function show(by-key: bool) {
-        ChoiceMenu.show-sort(@tr("Sort by"), DiscographyData.sorts, DiscographyData.sort, self.absolute-position.x, self.absolute-position.y, self.width, self.height, by-key);
-    }
-    // Its menu closed: the keys come back.
-    changed open => {
-        if !root.open {
-            fs.focus();
-            root.ring = ChoiceMenu.by-key;
-        }
-    }
-    width: lay.preferred-width;
-    height: 36px;
-    border-radius: self.height / 2;
-    background: root.open ? Theme.selected : Theme.tonal(ta.pressed, ta.has-hover);
-    animate background { duration: Theme.t-hover; }
-    accessible-role: combobox;
-    accessible-label: @tr("Sort by");
-    accessible-value: DiscographyData.sorts[DiscographyData.sort];
-    accessible-expandable: true;
-    accessible-expanded: root.open;
-    accessible-action-default => { root.show(false); }
-    accessible-action-expand => { root.show(false); }
-    fs := FocusScope {
-        focus-gained(reason) => { root.ring = reason == FocusReason.tab-navigation; }
-        focus-lost => { root.ring = false; }
-        key-pressed(e) => {
-            if e.text == Key.Return || (e.modifiers.alt && e.text == Key.DownArrow) {
-                root.show(true);
-                return accept;
-            }
-            reject
-        }
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            fs.focus();
-            root.ring = false;
-            root.show(false);
-        }
-    }
-    lay := HorizontalLayout {
-        padding-left: Theme.s3;
-        padding-right: Theme.s3;
-        spacing: Theme.s2;
-        alignment: center;
-        Icon {
-            y: (parent.height - self.height) / 2;
-            width: 18px;
-            height: 18px;
-            commands: Icons.sort;
-            stroke: Theme.text1;
-        }
-        Body {
-            text: DiscographyData.sorts[DiscographyData.sort];
-            font-weight: 600;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-        Icon {
-            y: (parent.height - self.height) / 2;
-            width: 16px;
-            height: 16px;
-            commands: Icons.chevron-down;
-            stroke: Theme.text1;
-        }
-    }
-    Rectangle {
-        visible: fs.has-focus && root.ring;
-        x: -3px;
-        y: -3px;
-        width: parent.width + 6px;
-        height: parent.height + 6px;
-        border-radius: self.height / 2;
-        border-width: 2px;
-        border-color: Theme.accent;
-    }
-}
-
 export component DiscographyPage inherits Rectangle {
     property <length> pad: Theme.pad-for(root.width);
     property <length> title-y: Theme.page-top + 28px + Theme.s1;
@@ -190,6 +106,8 @@ export component DiscographyPage inherits Rectangle {
     }
     sort := SortPill {
         visible: root.sorted;
+        sorts: DiscographyData.sorts;
+        sort: DiscographyData.sort;
         x: parent.width - root.pad - self.width;
         y: root.chips-y;
     }

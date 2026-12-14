@@ -371,6 +371,16 @@
   --w-top: color-mix(in srgb, var(--fl-top) calc(var(--light) * 100%), var(--fd-top));
   --w-mid: color-mix(in srgb, var(--fl-mid) calc(var(--light) * 100%), var(--fd-mid));
   --w-low: color-mix(in srgb, var(--fl-low) calc(var(--light) * 100%), var(--fd-low));
+  /* The sung line's glow, in the song's accent as the replica's (replica.css --lyr-glow). */
+  --lyr-accent: color-mix(
+    in srgb,
+    oklch(from var(--song) 0.5 clamp(0.035, c * 1.1, 0.13) h) calc(var(--light) * 100%),
+    oklch(from var(--song) 0.7 clamp(0.035, c * 1.1, 0.13) h)
+  );
+  --lyr-ink: color-mix(in srgb, color-mix(in srgb, var(--lyr-accent) 50%, transparent) calc(var(--light) * 100%), color-mix(in srgb, color-mix(in srgb, var(--lyr-accent) 42%, #fff) 82%, transparent));
+  --lyr-glow:
+    0 0 calc(17px - 7px * var(--light)) color-mix(in srgb, var(--lyr-ink) calc(56% + 44% * var(--light)), transparent),
+    0 0 6px color-mix(in srgb, var(--lyr-ink) calc(44% - 44% * var(--light)), transparent);
   position: relative;
   isolation: isolate;
   container-type: size;
@@ -435,7 +445,9 @@
   cursor: pointer;
   transition:
     color calc(400ms * var(--colour-easing)) ease,
-    background-color var(--t-hover) ease;
+    background-color var(--t-hover) ease,
+    filter var(--t-dof) var(--ease-out),
+    text-shadow var(--t-glow-in) var(--ease-out);
 }
 .lc-line[data-state="next"] {
   color: var(--ink2);
@@ -451,6 +463,28 @@
 }
 .lc-line:active {
   background: var(--f-pressed);
+}
+/* Lyrics glow and depth, as the replica's lines (replica.css .line): the sung line glows, the
+   others blur by their distance from it; the pointer on the lines or a hand holding them
+   clears the blur; the lyrics menu's switch turns it off (data-plain-lyrics). */
+.lc-line[data-d="1"] {
+  filter: blur(1.4px);
+}
+.lc-line[data-d="2"] {
+  filter: blur(2.4px);
+}
+.lc-line[data-d="3"] {
+  filter: blur(3.4px);
+}
+.lc-line[data-state="current"] {
+  text-shadow: var(--lyr-glow);
+}
+:is(.lc-lines:hover, .lc-lines[data-held]) .lc-line,
+:root[data-plain-lyrics] .lc-line {
+  filter: none;
+}
+:root[data-plain-lyrics] .lc-line {
+  text-shadow: none;
 }
 .lc-line:focus-visible {
   outline-color: var(--ink1);

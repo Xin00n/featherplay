@@ -2,7 +2,6 @@
 //! skits, outros). Lookups go by a 4-character hash prefix, so the server never learns
 //! which video is playing.
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use featherplay_core::model::{TrackId, VideoType};
@@ -10,6 +9,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const API: &str = "https://sponsor.ajay.app/api/skipSegments";
+const USER_AGENT: &str = concat!("featherplay/", env!("CARGO_PKG_VERSION"));
+const TIMEOUT: Duration = Duration::from_secs(10);
 /// `["music_offtopic"]`, URL-encoded.
 const CATEGORIES: &str = "%5B%22music_offtopic%22%5D";
 /// A segment is skipped only while more than this much of it is left.
@@ -61,19 +62,14 @@ struct RawSegment {
 /// The `music_offtopic` segments of `id`, sorted by start. A video nobody submitted
 /// segments for (HTTP 404) gives an empty list.
 pub async fn fetch_segments(id: &TrackId) -> Result<Vec<Segment>, String> {
-    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    let client = CLIENT
-        .get_or_init(|| {
-            featherplay_proxy::client()
-                .user_agent(concat!("featherplay/", env!("CARGO_PKG_VERSION")))
-                .timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|e| format!("client: {e}"))
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
     let url = format!("{API}/{}?categories={CATEGORIES}", hash_prefix(id));
-    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    let resp = featherplay_proxy::shared_api_client()
+        .get(&url)
+        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND {
         return Ok(Vec::new());

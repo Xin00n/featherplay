@@ -93,9 +93,14 @@ pub enum Action {
     Prepare(Vec<(TrackId, Option<Track>)>),
     /// The sleep timer's popup and tray submenu: start it, add to it, turn it off.
     Sleep(SleepAction),
+    /// Settings › Stats: bring the ListenBrainz listens in, or stop bringing them in.
+    PastListens(bool),
     /// A page's Try again while the stored session can't connect (`Source::Unreachable`):
     /// connect with it again (`reconnect.rs`).
     Reconnect,
+    /// Window hidden / idle memory trim: drops cached stats month rows, prunes expired
+    /// radio lookups, and (when paused) clears the audio engine's prefetched stream heads.
+    TrimMemory,
     /// Quit, as the tray's Quit does. It comes after the actions sent before it (a setting
     /// the close dialog saved), so it travels on this channel rather than as a `UiCommand`.
     Quit,
@@ -134,17 +139,24 @@ pub struct PlayerState {
 /// Tracks shared by every copy of the state that has them (each one sent, the window's,
 /// `Ctx::player`'s): a clone counts a reference instead of copying a long queue. Reads as a
 /// `&[Track]`. A song change keeps the copy too: what's left of it after the tracks played
-/// (`tail`).
+/// (`tail`). Up next shares the queue's own entries (`Queue::shared`) when it shows them as
+/// they are.
 #[derive(Clone)]
 pub struct SharedTracks {
-    all: Arc<[Track]>,
+    all: Arc<Vec<Track>>,
     /// Where these start in `all`.
     from: usize,
 }
 
 impl SharedTracks {
-    fn new(all: Arc<[Track]>) -> Self {
+    fn new(all: Arc<Vec<Track>>) -> Self {
         SharedTracks { all, from: 0 }
+    }
+
+    /// `all` from `from` on (at most its length), sharing them.
+    pub(super) fn of(all: Arc<Vec<Track>>, from: usize) -> Self {
+        let from = from.min(all.len());
+        SharedTracks { all, from }
     }
 
     /// The last `len` of these, sharing them (`len` at most `self.len()`).
@@ -158,7 +170,7 @@ impl SharedTracks {
 
 impl Default for SharedTracks {
     fn default() -> Self {
-        SharedTracks::new(Arc::new([]))
+        SharedTracks::new(Arc::default())
     }
 }
 
@@ -196,19 +208,19 @@ impl<'a> IntoIterator for &'a SharedTracks {
 
 impl From<Vec<Track>> for SharedTracks {
     fn from(tracks: Vec<Track>) -> Self {
-        SharedTracks::new(tracks.into())
+        SharedTracks::new(Arc::new(tracks))
     }
 }
 
 impl From<&[Track]> for SharedTracks {
     fn from(tracks: &[Track]) -> Self {
-        SharedTracks::new(tracks.into())
+        SharedTracks::new(Arc::new(tracks.to_vec()))
     }
 }
 
 impl FromIterator<Track> for SharedTracks {
     fn from_iter<I: IntoIterator<Item = Track>>(tracks: I) -> Self {
-        SharedTracks::new(tracks.into_iter().collect())
+        SharedTracks::new(Arc::new(tracks.into_iter().collect()))
     }
 }
 
@@ -262,6 +274,10 @@ pub enum UiEvent {
     },
     /// A toast saying something went wrong: no sound output.
     ToastError(&'static str),
+    /// Last.fm refused featherplay's built-in key while connected with it: the window says
+    /// so once. Sent at the refusal and at each start until the window answers
+    /// `AccountAction::LastfmRefusalShown` (`scrobbler::Refused`).
+    LastfmKeyRefused,
     /// YouTube refuses songs while the DNS sends its hosts abroad: an error toast whose
     /// button turns on "Look up YouTube directly" (`Change::DnsOverHttps`).
     RefusedByDns(&'static str),
@@ -281,6 +297,19 @@ pub enum UiEvent {
     /// The songs YouTube refuses to play now, all of them, each time one comes or goes:
     /// their rows show greyed (`streams.rs`).
     Refused(Vec<TrackId>),
+    /// Bringing the ListenBrainz listens in (`plays.rs`), for Settings › Stats.
+    PastListens(PastListens),
+}
+
+/// How bringing the ListenBrainz listens in goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PastListens {
+    /// So many brought in, of the user's listens (when ListenBrainz said how many).
+    Going(u32, Option<u32>),
+    /// Done (or stopped), with so many brought in.
+    Done(u32),
+    /// It stopped on an error, said in the log.
+    Failed,
 }
 
 /// The controller's side of the UI thread.

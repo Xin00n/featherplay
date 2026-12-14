@@ -35,7 +35,7 @@ mod paste;
 mod session;
 mod webview;
 
-pub use frame::SIZE as WINDOW_SIZE;
+pub use frame::{SIZE as WINDOW_SIZE, backdrop_changed, theme_changed};
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -76,14 +76,20 @@ pub fn init(ctx: &Rc<Ctx>) {
 
 /// The card's last line: where the session is kept. Windows always has Credential Manager;
 /// on Linux, whether a Secret Service answers is asked off the UI thread (a D-Bus round
-/// trip, longer while one starts up), and the line says the keyring until it's known.
+/// trip, longer while one starts up), and the line says the keyring until it's known; on
+/// macOS the same for the login keychain.
 fn show_session_store(ui: &crate::ui::AppWindow) {
     let data = ui.global::<SignInData>();
+    data.set_macos(cfg!(target_os = "macos"));
     if cfg!(windows) {
         data.set_session_store(SessionStore::CredentialManager);
         return;
     }
-    data.set_session_store(SessionStore::Keyring);
+    data.set_session_store(if cfg!(target_os = "macos") {
+        SessionStore::Keychain
+    } else {
+        SessionStore::Keyring
+    });
     let weak = ui.as_weak();
     let asked = std::thread::Builder::new()
         .name("featherplay-keyring-check".into())
@@ -189,6 +195,9 @@ pub fn notice(ctx: &Rc<Ctx>, ev: AccountEvent) {
         AccountEvent::SessionExpired => data.set_expired(true),
         AccountEvent::Lastfm(status, message) => settings::lastfm_changed(ctx, status, message),
         AccountEvent::LastfmKeys { custom } => settings::lastfm_keys_changed(ctx, custom),
+        AccountEvent::LastfmRefused { builtin, waiting } => {
+            settings::lastfm_refused(ctx, builtin, waiting)
+        }
         AccountEvent::ListenBrainz(status, message) => {
             settings::listenbrainz_changed(ctx, status, message)
         }

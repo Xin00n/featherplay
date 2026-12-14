@@ -22,16 +22,16 @@ use crate::support;
 const WAIT: Duration = Duration::from_secs(10);
 const SONGS: usize = 80;
 
-fn url(i: usize) -> String {
+pub(crate) fn url(i: usize) -> String {
     format!("https://lh3.googleusercontent.com/upnext-rows-{i}=w120-h120-l90-rj")
 }
 
 /// Song `i`'s cover: a colour of its own, so a row shows whose cover it has.
-fn colour(i: usize) -> [u8; 3] {
+pub(crate) fn colour(i: usize) -> [u8; 3] {
     [(i % 9 * 28) as u8, (i / 9 * 28) as u8, 128]
 }
 
-fn track(i: usize) -> Track {
+pub(crate) fn track(i: usize) -> Track {
     Track {
         id: TrackId(format!("song-{i}")),
         title: format!("Song {i}"),
@@ -42,11 +42,12 @@ fn track(i: usize) -> Track {
         thumbnail: Some(url(i)),
         like: LikeStatus::Indifferent,
         counterpart: None,
+        library: None,
     }
 }
 
 /// `songs[0]` playing, the rest next.
-fn play(ctx: &Rc<Ctx>, songs: &[usize]) {
+pub(crate) fn play(ctx: &Rc<Ctx>, songs: &[usize]) {
     play_from(ctx, songs, usize::MAX);
 }
 
@@ -75,7 +76,7 @@ fn play_from(ctx: &Rc<Ctx>, songs: &[usize], autoplay: usize) {
 }
 
 /// Puts song `i`'s cover in the disk cache under `cache`, as a download would have.
-fn cache_cover(cache: &Path, i: usize) {
+pub(crate) fn cache_cover(cache: &Path, i: usize) {
     let dir = cache.join("covers");
     std::fs::create_dir_all(&dir).expect("covers dir");
     // As `covers.rs` names it: 16 bytes of the SHA-256 of the URL asked for (a row's size).
@@ -91,14 +92,14 @@ fn cache_cover(cache: &Path, i: usize) {
 }
 
 /// The colour in the middle of row `row`'s cover, if it has one.
-fn shown_colour(row: &TrackRow) -> Option<(u8, u8)> {
+pub(crate) fn shown_colour(row: &TrackRow) -> Option<(u8, u8)> {
     let px = row.cover.to_rgba8()?;
     px.as_slice()
         .get(px.as_slice().len() / 2)
         .map(|p| (p.r, p.g))
 }
 
-fn shows(row: &TrackRow, song: usize) -> bool {
+pub(crate) fn shows(row: &TrackRow, song: usize) -> bool {
     let [r, g, _] = colour(song);
     shown_colour(row) == Some((r, g))
 }

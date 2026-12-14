@@ -61,7 +61,7 @@ impl Controller {
             self.save_settings_now();
         }
         // Likes changed this session were the other identity's.
-        self.likes.clear();
+        self.clear_likes();
         self.push_state();
         (self.ui.events)(UiEvent::Identity(identity));
     }
@@ -178,7 +178,7 @@ async fn keep_session<E: fmt::Display + 'static>(
     cookies: Cookies,
     store: impl FnOnce(&str) -> Result<(), E> + Send + 'static,
 ) -> bool {
-    let refused = tokio::task::spawn_blocking(move || store(&cookies.0).map_err(|e| e.to_string()))
+    let refused = crate::task::blocking(move || store(&cookies.0).map_err(|e| e.to_string()))
         .await
         .unwrap_or_else(|e| Err(e.to_string()))
         .err();
@@ -254,9 +254,7 @@ mod tests {
 
     #[test]
     fn sign_out_removes_the_whole_profile() {
-        let Some(dir) = crate::test_home("profile") else {
-            return;
-        };
+        let dir = crate::test_home("profile");
         let profile = dir.join("webview2");
         let cookies = profile.join("EBWebView/Default/Network");
         std::fs::create_dir_all(&cookies).unwrap();
@@ -271,9 +269,7 @@ mod tests {
     #[test]
     fn ending_a_session_forgets_the_library_cache() {
         use featherplay_store::{LibraryCache, LibraryList, Paths};
-        let Some(dir) = crate::test_home("forget") else {
-            return;
-        };
+        let dir = crate::test_home("forget");
         let paths = Paths::from_home(&dir);
         let cache = LibraryCache::new(&paths);
         cache
@@ -296,9 +292,7 @@ mod tests {
     #[test]
     fn an_expired_session_forgets_the_home_feed() {
         use featherplay_store::{LibraryCache, LibraryList, Paths};
-        let Some(dir) = crate::test_home("expired") else {
-            return;
-        };
+        let dir = crate::test_home("expired");
         let paths = Paths::from_home(&dir);
         let cache = LibraryCache::new(&paths);
         for identity in ["", "2"] {

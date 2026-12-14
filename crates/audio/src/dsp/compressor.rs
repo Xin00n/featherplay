@@ -185,14 +185,20 @@ impl State {
             let to = 10f32.powf((self.smoothed_db + self.makeup_db) / 20.0);
             let frames = block.len() / channels;
             let step = (to - self.gain) / frames.max(1) as f32;
+            let delay_len = self.delay.len();
+            let mut at = self.at;
             for (i, frame) in block.chunks_exact_mut(channels).enumerate() {
                 let g = self.gain + step * (i + 1) as f32;
                 for s in frame {
-                    let delayed = std::mem::replace(&mut self.delay[self.at], *s);
-                    self.at = (self.at + 1) % self.delay.len();
+                    let delayed = std::mem::replace(&mut self.delay[at], *s);
+                    at += 1;
+                    if at == delay_len {
+                        at = 0;
+                    }
                     *s = delayed * g;
                 }
             }
+            self.at = at;
             self.gain = to;
         }
     }

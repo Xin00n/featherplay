@@ -40,7 +40,7 @@ fn the_skeleton_sweep_repaints_only_under_its_band() {
             .iter()
             .map(|f| f.damaged as f64 / window * 100.0)
             .collect();
-        let cpu: Vec<f64> = moving.iter().map(|f| f.cpu).collect();
+        let cpu: Vec<f64> = moving.iter().map(|f| f.cpu()).collect();
         let (dmg, ms) = (quantile(&damage, 0.5), quantile(&cpu, 0.5));
         println!(
             "the skeleton's sweep at 4K 150 %: {dmg:.1} % of the window and {ms:.2} ms a frame (median)"

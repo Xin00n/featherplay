@@ -45,6 +45,7 @@ fn clicked_with_tooltip(scene: &Scene, mic: LogicalPosition) -> f64 {
 /// the toggle's first frames. Then clicked with the tooltip showing, no frame of the toggle
 /// over `TOGGLE_MAX_MS`.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a release-build ceiling")]
 fn the_microphone_toggles_the_lyrics_without_a_long_frame() {
     let scene = playing_4k();
     show(&scene, "now-playing");
@@ -54,7 +55,7 @@ fn the_microphone_toggles_the_lyrics_without_a_long_frame() {
     three_tries(|_| {
         let [first_open, first_close] = [(); 2].map(|()| {
             click(&scene, mic);
-            let first = step(&scene).cpu;
+            let first = step(&scene).cpu();
             idle(&scene, 150);
             first
         });

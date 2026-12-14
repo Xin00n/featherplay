@@ -12,7 +12,7 @@ use featherplay::ui::{Frame, PlaylistData, TrackRow};
 use i_slint_core::window::WindowInner;
 use slint::{ComponentHandle, LogicalPosition, Model};
 
-use crate::support::{frames, home_at, long_rows, wheel_run};
+use crate::support::{frames, long_rows, scene_at, wheel_run};
 
 /// Text layouts made so far by the window's renderer (the cache's misses).
 fn layouts_made(w: &slint::Window) -> u64 {
@@ -27,11 +27,8 @@ fn layouts_made(w: &slint::Window) -> u64 {
 #[test]
 fn a_scrolling_song_list_lays_its_texts_out_once_not_every_frame() {
     // 1600x1000 at 150 %, Up next open: the rows are wide enough for their album column.
-    let scene = home_at(2400, 1500, 1.5);
+    let scene = scene_at(2400, 1500, 1.5, "playlist", false);
     let w = scene.ui.window();
-    scene.open("playlist").expect("playlist");
-    scene.settle();
-    frames(w, 60, |_| {});
     // The fixture's songs again and again, 92 rows.
     let data = scene.ui.global::<PlaylistData>();
     let rows: Vec<TrackRow> = data.get_tracks().iter().collect();

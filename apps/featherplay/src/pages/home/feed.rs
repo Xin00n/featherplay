@@ -121,13 +121,17 @@ const CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl CachedFeed {
     /// `shelves` as fetched at `now`, without any URL that carries an IP address.
+    #[cfg(test)]
     fn new(shelves: &[HomeShelf], now: SystemTime) -> CachedFeed {
+        Self::from_owned(shelves.to_vec(), now)
+    }
+
+    fn from_owned(mut shelves: Vec<HomeShelf>, now: SystemTime) -> CachedFeed {
         let strip = |url: &mut Option<String>| {
             if url.as_deref().is_some_and(carries_ip) {
                 *url = None;
             }
         };
-        let mut shelves = shelves.to_vec();
         for item in shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
             match item {
                 HomeItem::Track(t) => strip(&mut t.thumbnail),
@@ -218,11 +222,11 @@ pub(super) fn show_cached(ctx: &Rc<Ctx>) {
     let started = Instant::now();
     let busy = Busy::start();
     let key = owner.key.clone();
-    let task = ctx.catalog.runtime().spawn_blocking(move || {
+    let task = featherplay_controller::task::blocking_on(ctx.catalog.runtime(), move || {
         LibraryCache::new(&Paths::resolve()).load::<CachedFeed>(&key, LibraryList::Home)
     });
     let ctx = ctx.clone();
-    let spawned = slint::spawn_local(async move {
+    let spawned = crate::app::spawn_local(async move {
         let cached = task.await.ok().flatten();
         let shelves = cached.and_then(|c| c.usable(SystemTime::now()));
         let current = STATE.with(|s| {
@@ -390,7 +394,8 @@ fn unseen(shown: &[HomeShelf], page: Vec<HomeShelf>) -> Vec<HomeShelf> {
 
 /// Replaces the identity's cached feed, off the UI thread.
 fn save_feed(ctx: &Ctx, owner: Owner, shelves: &[HomeShelf]) {
-    let cached = CachedFeed::new(shelves, SystemTime::now());
+    let shelves = shelves.to_vec();
+    let now = SystemTime::now();
     let catalog = ctx.catalog.clone();
     featherplay_controller::task::blocking_detached(ctx.catalog.runtime(), move || {
         // Signed out, ended or another sign-in meanwhile: its cache was just deleted, and
@@ -398,6 +403,7 @@ fn save_feed(ctx: &Ctx, owner: Owner, shelves: &[HomeShelf]) {
         if owner_of(&catalog.source()).as_ref() != Some(&owner) {
             return;
         }
+        let cached = CachedFeed::from_owned(shelves, now);
         let cache = LibraryCache::new(&Paths::resolve());
         if let Err(e) = cache.save(&owner.key, LibraryList::Home, &cached) {
             log!("home cache: saving failed: {}", e.kind());
@@ -478,6 +484,8 @@ pub(super) fn account_news(s: &mut State, signed_in: bool, current: Option<Owner
     let clear = !signed_in || !keeps(s.owner.as_ref(), current.as_ref());
     if clear {
         s.shelves.clear();
+        s.near.clear();
+        s.told = None;
         s.hero = None;
         s.owner = None;
         s.from_cache = false;

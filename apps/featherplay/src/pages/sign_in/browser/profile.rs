@@ -12,7 +12,7 @@ use std::time::Duration;
 pub const PREFIX: &str = "signin-";
 
 /// And in a sandbox's folder, which other programs share.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub const SANDBOX_PREFIX: &str = "featherplay-signin-";
 
 /// Makes a new, empty profile folder named `{prefix}{pid}-{random}` in `dir` (created if
@@ -58,7 +58,7 @@ pub fn remove(profile: &Path, tries: u32, pause: Duration) -> bool {
 /// and Flatpaks' folders); returns how many went.
 pub fn sweep(cache: &Path) -> usize {
     let swept = sweep_in(cache, PREFIX);
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let swept = featherplay_platform::browsers::sandbox_profile_folders()
         .iter()
         .fold(swept, |n, dir| n + sweep_in(dir, SANDBOX_PREFIX));
@@ -178,7 +178,7 @@ mod tests {
 
     /// In a sandbox's folder, which other programs share, only `featherplay-signin-*`
     /// folders go.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn in_a_sandboxs_folder_the_sweep_deletes_only_featherplays_profiles() {
         let Some(common) = scratch("sweep-snap") else {

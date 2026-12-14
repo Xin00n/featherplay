@@ -1,12 +1,10 @@
-// Search page: the query as the title, filter chips (Songs, Albums, Artists,
-// Playlists), then song rows or a card grid. The query comes from the top bar's field
+// Search page: the query as the title, filter chips (Songs, Videos, Albums, Artists,
+// Playlists), then song rows (Songs, Videos) or a card grid. The query comes from the top bar's field
 // (`Nav.search`); data from `src/pages/search.rs`. A song link pasted there shows that one
 // song, without the chips.
-import { ListView } from "../list_view.slint";
 import { Theme, Icons } from "../theme.slint";
-import { TrackRow, CardItem, Body, PageTitle, RowsShown, ShownRows, SongList } from "../parts.slint";
-import { SongMenu } from "../song_menu.slint";
-import { SongListRow, CardGrid, SkeletonList, SkeletonGrid, ErrorState, EmptyState, FadeIn, Chips, Open } from "content.slint";
+import { TrackRow, CardItem, Body, PageTitle, SongList } from "../parts.slint";
+import { SongRows, CardGrid, SkeletonList, SkeletonGrid, ErrorState, EmptyState, FadeIn, Chips, Open } from "content.slint";
 
 export global SearchData {
     in property <bool> loading;
@@ -14,8 +12,9 @@ export global SearchData {
     in property <string> query;
     // The query is a song link: its one song, no filter chips.
     in property <bool> link;
-    // 0 Songs, 1 Albums, 2 Artists, 3 Playlists.
+    // 0 Songs, 1 Videos, 2 Albums, 3 Artists, 4 Playlists.
     in property <int> filter;
+    // Songs or videos, for filter 0 or 1.
     in property <[TrackRow]> songs;
     // Albums, artists or playlists, for the current filter.
     in property <[CardItem]> cards;
@@ -31,9 +30,11 @@ export global SearchData {
 
 export component SearchPage inherits Rectangle {
     property <length> pad: Theme.pad-for(root.width);
+    // Songs and Videos show song rows; Albums, Artists and Playlists cards.
+    property <bool> song-rows: SearchData.filter <= 1;
     // Without the chips, a link's song sits right under the title.
     property <length> list-y: Theme.page-top + 20px + 48px + (SearchData.link ? Theme.s2 : Theme.s4 + 36px + Theme.s2);
-    property <bool> empty: !SearchData.loading && SearchData.error == "" && (SearchData.filter == 0 ? SearchData.songs.length == 0 : SearchData.cards.length == 0);
+    property <bool> empty: !SearchData.loading && SearchData.error == "" && (root.song-rows ? SearchData.songs.length == 0 : SearchData.cards.length == 0);
 
     Body {
         x: root.pad;
@@ -57,7 +58,7 @@ export component SearchPage inherits Rectangle {
         x: root.pad;
         y: Theme.page-top + 20px + 48px + Theme.s4;
         width: parent.width - 2 * root.pad;
-        labels: [@tr("Songs"), @tr("Albums"), @tr("Artists"), @tr("Playlists")];
+        labels: [@tr("Songs"), @tr("Videos"), @tr("Albums"), @tr("Artists"), @tr("Playlists")];
         active: SearchData.filter;
         selected(i) => { SearchData.set-filter(i); }
     }
@@ -67,12 +68,12 @@ export component SearchPage inherits Rectangle {
         width: parent.width;
         height: parent.height - self.y;
         clip: true;
-        if SearchData.loading && SearchData.filter == 0: SkeletonList {
+        if SearchData.loading && root.song-rows: SkeletonList {
             top: Theme.s2;
         }
-        if SearchData.loading && SearchData.filter != 0: SkeletonGrid {
+        if SearchData.loading && !root.song-rows: SkeletonGrid {
             top: Theme.s4;
-            round: SearchData.filter == 2;
+            round: SearchData.filter == 3;
         }
         if !SearchData.loading && SearchData.error != "": ErrorState {
             x: root.pad;
@@ -91,28 +92,16 @@ export component SearchPage inherits Rectangle {
                 line: SearchData.link ? @tr("It may be private or removed. Try searching for its title.") : @tr("Check the spelling or try another filter.");
             }
         }
-        if !SearchData.loading && SearchData.filter == 0 && SearchData.songs.length > 0: FadeIn {
-            RowsShown {
+        if !SearchData.loading && root.song-rows && SearchData.songs.length > 0: FadeIn {
+            SongRows {
+                rows: SearchData.songs;
                 list: SongList.search;
-                first: ShownRows.first(-songs.content-y, Theme.s2, Theme.row-h);
-                last: ShownRows.last(-songs.content-y, Theme.s2, Theme.row-h, songs.visible-height - Theme.bar-clear, SearchData.songs.length);
-            }
-            songs := ListView {
-                for t[i] in SearchData.songs: Rectangle {
-                    height: Theme.row-h + (i == 0 ? Theme.s2 : 0px) + (i == SearchData.songs.length - 1 ? Theme.page-end : 0px);
-                    SongListRow {
-                        x: root.pad - 8px;
-                        y: i == 0 ? Theme.s2 : 0px;
-                        width: parent.width - 2 * root.pad + 16px;
-                        track: t;
-                        activated => { SearchData.play(i); }
-                        like-clicked => { SearchData.like(i); }
-                        menu-requested(x, y, top) => { SongMenu.show(t, x, y, top); }
-                    }
-                }
+                top: Theme.s2;
+                play(i) => { SearchData.play(i); }
+                like(i) => { SearchData.like(i); }
             }
         }
-        if !SearchData.loading && SearchData.filter != 0 && SearchData.cards.length > 0: FadeIn {
+        if !SearchData.loading && !root.song-rows && SearchData.cards.length > 0: FadeIn {
             CardGrid {
                 items: SearchData.cards;
                 top: Theme.s4;

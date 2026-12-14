@@ -10,7 +10,8 @@
 //! `present` runs the skia software renderer's own frame (partial rendering, buffer age)
 //! into a buffer that behaves like softbuffer's Win32 one, and copies only the damage to
 //! a second buffer, as the BitBlt does to the window. `shown` reads that one back, so tests
-//! see what the screen would show and how long a frame took.
+//! see what the screen would show and how long a frame took. After `draw_on_gpu` (a `gpu`
+//! build) those windows draw on the GPU instead, as the app's window does there.
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
@@ -28,7 +29,7 @@ use i_slint_renderer_skia::skia_safe::ColorType;
 use i_slint_renderer_skia::software_surface::{
     self, LIVE_RESIZE, RenderBuffer, SoftwareSurface, coalesce_damage,
 };
-use i_slint_renderer_skia::{SkiaRenderer, SkiaSharedContext};
+use i_slint_renderer_skia::{GroupBlurImage, SkiaRenderer, SkiaSharedContext};
 use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
 use slint::platform::{Clipboard, EventLoopProxy, Platform, Renderer, WindowAdapter, WindowEvent};
@@ -210,6 +211,8 @@ thread_local! {
     static PRESENTING: RefCell<Vec<Weak<OffscreenWindow>>> = const { RefCell::new(Vec::new()) };
     /// Pixel buffers the presenting windows have made (`buffers_made`).
     static BUFFERS: Cell<u64> = const { Cell::new(0) };
+    /// Presenting windows made from now on draw on the GPU (`draw_on_gpu`).
+    static ON_GPU: Cell<bool> = const { Cell::new(false) };
     /// Slint's clock while frozen (`freeze_clock`), else it runs from `STARTED`.
     static CLOCK: Cell<Option<Duration>> = const { Cell::new(None) };
     /// The clipboard: what a copy put there, or `set_clipboard`; a paste reads it.
@@ -254,17 +257,21 @@ impl Platform for OffscreenPlatform {
 
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         let context = self.context.clone();
-        let screen = self.presenting.then(|| Rc::new(Screen::default()));
+        let size = PhysicalSize::new(1280, 800);
+        let gpu = self.presenting && ON_GPU.get();
+        let screen = (self.presenting && !gpu).then(|| Rc::new(Screen::default()));
+        let renderer = match &screen {
+            Some(screen) => SkiaRenderer::new_with_surface(
+                &context,
+                Box::new(SoftwareSurface::from(screen.clone())),
+            ),
+            None if gpu => gpu_renderer(&context, size)?,
+            None => SkiaRenderer::default_software(&context),
+        };
         let adapter = Rc::new_cyclic(|weak: &Weak<OffscreenWindow>| OffscreenWindow {
             window: Window::new(weak.clone() as Weak<dyn WindowAdapter>),
-            renderer: match &screen {
-                Some(screen) => SkiaRenderer::new_with_surface(
-                    &context,
-                    Box::new(SoftwareSurface::from(screen.clone())),
-                ),
-                None => SkiaRenderer::default_software(&context),
-            },
-            size: Cell::new(PhysicalSize::new(1280, 800)),
+            renderer,
+            size: Cell::new(size),
             screen,
             redraws: Cell::new(0),
         });
@@ -293,6 +300,44 @@ impl Platform for OffscreenPlatform {
             .then(|| CLIPBOARD.with_borrow(Clone::clone))
             .flatten()
     }
+}
+
+/// Presenting windows made from now on (`install_presenting`) draw on the GPU, as the app's
+/// window does in a `gpu` build: only what changed, into the frame the renderer's GPU surface
+/// keeps, copied whole into a texture that stands in for the swapchain image (`shown` reads
+/// it; `present` reports the pixels the frame drew). `false`, and nothing changes, without a
+/// GPU adapter or the `gpu` feature.
+pub fn draw_on_gpu() -> bool {
+    let usable = gpu_renderer(&SkiaSharedContext::default(), PhysicalSize::new(1, 1)).is_ok();
+    ON_GPU.set(usable);
+    usable
+}
+
+#[cfg(feature = "gpu")]
+fn gpu_renderer(
+    context: &SkiaSharedContext,
+    size: PhysicalSize,
+) -> Result<SkiaRenderer, PlatformError> {
+    let surface = i_slint_renderer_skia::wgpu_30_surface::WGPUSurface::new_screen(context, size)?;
+    let renderer = SkiaRenderer::new_with_surface(context, Box::new(surface));
+    // The 30 s release lets the screen and its device go, and the restore makes them again,
+    // as the app's window does.
+    renderer.remake_screen_when_let_go();
+    Ok(renderer)
+}
+
+#[cfg(not(feature = "gpu"))]
+fn gpu_renderer(_: &SkiaSharedContext, _: PhysicalSize) -> Result<SkiaRenderer, PlatformError> {
+    Err("no GPU renderer in this build".into())
+}
+
+/// The physical pixels the GPU windows' frames have drawn so far.
+fn gpu_drawn() -> u64 {
+    #[cfg(feature = "gpu")]
+    return i_slint_renderer_skia::wgpu_30_surface::GPU_DRAWN_PIXELS
+        .load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "gpu"))]
+    0
 }
 
 /// The queue `invoke_from_event_loop` posts to.
@@ -367,6 +412,7 @@ pub fn present(window: &Window) -> Result<Presented, String> {
         screen.damaged.set(0);
         screen.bounds.set(None);
     }
+    let drawn = gpu_drawn();
     let outcome = adapter
         .renderer
         .render()
@@ -374,7 +420,10 @@ pub fn present(window: &Window) -> Result<Presented, String> {
     if outcome != DrawOutcome::Success {
         return Err(format!("render: {outcome:?}"));
     }
-    let damaged = adapter.screen.as_ref().map_or(0, |s| s.damaged.get());
+    let damaged = adapter
+        .screen
+        .as_ref()
+        .map_or_else(|| gpu_drawn() - drawn, |s| s.damaged.get());
     let bounds = adapter.screen.as_ref().and_then(|s| s.bounds.get());
     Ok(Presented { damaged, bounds })
 }
@@ -412,6 +461,21 @@ pub fn wheel(window: &Window, position: slint::LogicalPosition, notches: f32) {
     }));
 }
 
+/// The bytes Skia's GPU cache holds for `window`; `None` if it doesn't draw on the GPU.
+pub fn gpu_cache_bytes(window: &Window) -> Option<usize> {
+    presenting(window).ok()?.renderer.gpu_cache_bytes()
+}
+
+/// The layers the renderer keeps for `window` (`cache-rendering-hint`) and their bytes.
+pub fn layer_cache_bytes(window: &Window) -> Result<(usize, usize), String> {
+    Ok(presenting(window)?.renderer.layer_cache_bytes())
+}
+
+/// The group blurs (the lyrics' depth of field and glow) the renderer keeps for `window`.
+pub fn group_blur_images(window: &Window) -> Result<Vec<GroupBlurImage>, String> {
+    Ok(presenting(window)?.renderer.group_blur_images())
+}
+
 /// Windows drops what the window showed (its surface is reallocated: minimized and
 /// restored, a display change), while the renderer's own buffer survives.
 pub fn lose_surface(window: &Window) -> Result<(), String> {
@@ -424,6 +488,13 @@ pub fn lose_surface(window: &Window) -> Result<(), String> {
 /// What the window shows after the frames `present` has made, as RGBA.
 pub fn shown(window: &Window) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
     let adapter = presenting(window)?;
+    #[cfg(feature = "gpu")]
+    if adapter.screen.is_none() {
+        return adapter
+            .renderer
+            .read_screen()
+            .ok_or_else(|| "no GPU screen".into());
+    }
     let screen = adapter.screen.as_ref().ok_or("no screen")?;
     let (width, height) = screen.size.get();
     let stride = screen.capacity.get().0 as usize * 4;
@@ -542,4 +613,55 @@ pub fn snapshot(window: &Window, width: u32, height: u32, out: &Path) -> Result<
         )
         .map_err(|e| format!("encode {}: {e}", out.display()))?;
     std::fs::write(out, png).map_err(|e| format!("write {}: {e}", out.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::coalesce_damage;
+
+    fn area(r: &[[u32; 4]]) -> u64 {
+        r.iter()
+            .map(|[x0, y0, x1, y1]| u64::from(x1 - x0) * u64::from(y1 - y0))
+            .sum()
+    }
+
+    /// `coalesce_damage` on each case's rectangles: what comes out (sorted), or, where any
+    /// split will do, only that it copies no more pixels than went in.
+    #[test]
+    fn overlaps_merge_only_where_the_bounding_box_costs_no_more() {
+        type Rects = Vec<[u32; 4]>;
+        let cases: [(&str, Rects, Option<Rects>); 4] = [
+            (
+                "overlapping rectangles become their bounding box when it costs no more",
+                vec![[0, 0, 100, 100], [10, 0, 110, 100]],
+                Some(vec![[0, 0, 110, 100]]),
+            ),
+            (
+                "a rectangle inside another goes",
+                vec![[20, 20, 40, 40], [0, 0, 100, 100], [200, 0, 210, 10]],
+                Some(vec![[0, 0, 100, 100], [200, 0, 210, 10]]),
+            ),
+            (
+                "rectangles that don't touch stay apart",
+                vec![[0, 0, 10, 10], [50, 50, 60, 60]],
+                Some(vec![[0, 0, 10, 10], [50, 50, 60, 60]]),
+            ),
+            // An L: the box would add the empty corner (100 × 90 px) and cost more than the
+            // overlap (10 × 10) saves.
+            (
+                "an overlap whose bounding box costs more is never copied beyond its pixels",
+                vec![[0, 0, 100, 10], [90, 0, 100, 100]],
+                None,
+            ),
+        ];
+        for (label, mut r, expected) in cases {
+            let before = area(&r);
+            coalesce_damage(&mut r);
+            r.sort_unstable();
+            match expected {
+                Some(expected) => assert_eq!(r, expected, "{label}"),
+                None => assert!(area(&r) <= before, "{label}: {r:?} copies more than before"),
+            }
+        }
+    }
 }

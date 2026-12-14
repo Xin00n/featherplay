@@ -6,8 +6,8 @@
 
 use std::ops::Range;
 
-/// How a bracket credits a guest artist, lowercase.
-const GUEST: [&str; 5] = ["feat.", "feat ", "ft.", "ft ", "featuring "];
+/// How a bracket credits a guest artist, lowercase (also LRCLIB's titles and artists).
+pub(crate) const GUEST: [&str; 5] = ["feat.", "feat ", "ft.", "ft ", "featuring "];
 
 /// The brackets, round or square, that aren't inside another, each with its own nested ones.
 /// A bracket closed by the other kind, or never closed, starts none.

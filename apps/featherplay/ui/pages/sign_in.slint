@@ -23,8 +23,8 @@ export enum SignInWay { none, window, browser, paste }
 export enum BrowserBlock { policy, none }
 
 // Where the session is kept: Windows' Credential Manager, the desktop's keyring (Linux's
-// Secret Service), or nowhere, for this run only (Linux with no keyring running).
-export enum SessionStore { credential-manager, keyring, none }
+// Secret Service), macOS's login keychain, or nowhere, for this run only (no store to keep it).
+export enum SessionStore { credential-manager, keyring, keychain, none }
 
 // A browser the sign-in can open that's installed on this PC, in the list under "Change".
 export struct BrowserChoice {
@@ -41,6 +41,8 @@ export global SignInData {
     in property <bool> window-way: true;
     // Where the session is kept, for the card's last line.
     in property <SessionStore> session-store;
+    // macOS: a browser's developer tools open with Option-Command-I, not F12.
+    in property <bool> macos;
     // The sign-in window or the browser is open, or a cookie header is being checked.
     in property <bool> busy;
     // The browser sign-in is running (the browser is open, or closing).
@@ -300,7 +302,7 @@ component Note inherits Rectangle {
     min-height: lay.min-height;
     preferred-height: lay.preferred-height;
     border-radius: Theme.r-m;
-    background: Theme.card;
+    background: Theme.page-card;
     border-width: 1px;
     border-color: Theme.card-edge;
     lay := VerticalLayout {
@@ -326,7 +328,7 @@ component Problem inherits Rectangle {
     min-height: lay.min-height;
     preferred-height: lay.preferred-height;
     border-radius: Theme.r-l;
-    background: Theme.panel;
+    background: Theme.page-card;
     border-width: 1px;
     border-color: Theme.card-edge;
     lay := HorizontalLayout {
@@ -533,7 +535,7 @@ export component SignInPage inherits Rectangle {
                                     y: 0;
                                     height: entries.preferred-height;
                                     border-radius: Theme.r-m;
-                                    background: Theme.ground;
+                                    background: Theme.see-through ? Theme.dropdown : Theme.ground;
                                     border-width: 1px;
                                     border-color: Theme.card-edge;
                                     entries := VerticalLayout {
@@ -578,7 +580,7 @@ export component SignInPage inherits Rectangle {
                         lit: !SignInData.window-way && root.none-found;
                         icon: Icons.clipboard;
                         title: @tr("Paste from any browser");
-                        line: @tr("With its developer tools (F12)");
+                        line: SignInData.macos ? @tr("With its developer tools (⌥⌘I)") : @tr("With its developer tools (F12)");
                         enabled: !SignInData.busy;
                         dimmed: SignInData.busy && !root.paste-busy;
                         expands: true;
@@ -586,7 +588,8 @@ export component SignInPage inherits Rectangle {
                         clicked => { SignInData.paste-open = !SignInData.paste-open; }
                         Body {
                             visible: paste-row.showing;
-                            text: @tr("1. Open music.youtube.com in your browser, signed in.\n2. Press F12, open the Network tab, type browse in its filter and reload the page.\n3. Right-click the browse request and pick Copy, then Copy as cURL.");
+                            text: SignInData.macos ? @tr("1. Open music.youtube.com in your browser, signed in.\n2. Press ⌥⌘I, open the Network tab, type browse in its filter and reload the page.\n3. Right-click the browse request and pick Copy, then Copy as cURL.")
+                                : @tr("1. Open music.youtube.com in your browser, signed in.\n2. Press F12, open the Network tab, type browse in its filter and reload the page.\n3. Right-click the browse request and pick Copy, then Copy as cURL.");
                             font-size: Theme.t-meta + 1px;
                             color: Theme.text2;
                             overflow: clip;
@@ -659,6 +662,8 @@ export component SignInPage inherits Rectangle {
                             Body {
                                 text: SignInData.session-store == SessionStore.credential-manager ? @tr("featherplay never sees your password. It keeps only the session, in Windows Credential Manager, and you can sign out any time.")
                                     : SignInData.session-store == SessionStore.keyring ? @tr("featherplay never sees your password. It keeps only the session, in your keyring, and you can sign out any time.")
+                                    : SignInData.session-store == SessionStore.keychain ? @tr("featherplay never sees your password. It keeps only the session, in your login keychain, and you can sign out any time.")
+                                    : SignInData.macos ? @tr("featherplay never sees your password. The login keychain couldn't be opened, so the session lasts until featherplay closes.")
                                     : @tr("featherplay never sees your password. No keyring is running to keep the session, so it lasts until featherplay closes.");
                                 font-size: Theme.t-meta;
                                 color: Theme.text3;

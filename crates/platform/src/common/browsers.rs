@@ -99,12 +99,12 @@ pub struct Browser {
     /// `user.js`.
     pub preferences: Option<&'static str>,
     /// Chromium or Firefox: how it's started, and how its profile keeps the cookies.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     pub kind: Kind,
 }
 
-/// The two families of browsers the Linux sign-in can read.
-#[cfg(target_os = "linux")]
+/// The two families of browsers the Linux and macOS sign-ins can read.
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Chromium,
@@ -113,7 +113,7 @@ pub enum Kind {
 
 /// Chromium's headless mode (`--headless=new`, the same browser with no window,
 /// `headless/README.md`): the start that reads the profile, on a blank page.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub const HEADLESS: &str = "--headless=new";
 
 /// Chromium's own switches (`chrome/common/chrome_switches.h`), the same in all of them.
@@ -136,6 +136,12 @@ const QUIET_START: &[&str] = &[
     "--password-store=basic",
 ];
 
+/// As on Windows. The cookies are kept under the browser's key in the login keychain, which
+/// only the browser reads: it hands them over itself, headless over the pipe
+/// (`macos::browsers::launch`). A mock keychain would keep a key nothing can read.
+#[cfg(target_os = "macos")]
+const QUIET_START: &[&str] = &["--no-first-run", "--no-default-browser-check"];
+
 pub const EDGE: Browser = Browser {
     id: "edge",
     name: "Microsoft Edge",
@@ -146,7 +152,7 @@ pub const EDGE: Browser = Browser {
     switches: QUIET_START,
     policy_key: r"Software\Policies\Microsoft\Edge",
     preferences: None,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     kind: Kind::Chromium,
 };
 
@@ -160,7 +166,7 @@ pub const CHROME: Browser = Browser {
     switches: QUIET_START,
     policy_key: r"Software\Policies\Google\Chrome",
     preferences: None,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     kind: Kind::Chromium,
 };
 
@@ -174,7 +180,7 @@ pub const BRAVE: Browser = Browser {
     switches: QUIET_START,
     policy_key: r"Software\Policies\BraveSoftware\Brave",
     preferences: None,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     kind: Kind::Chromium,
 };
 
@@ -191,7 +197,7 @@ pub const VIVALDI: Browser = Browser {
     // sign-in left it running behind the dialog (checked on a GitHub Windows runner,
     // Vivaldi 8.3, 2026-11-10). With the dialog off it exits within 2 s, as the others do.
     preferences: Some(r#"{"vivaldi":{"system":{"show_exit_confirmation_dialog":false}}}"#),
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     kind: Kind::Chromium,
 };
 
@@ -208,11 +214,11 @@ pub const CHROMIUM: Browser = Browser {
     switches: QUIET_START,
     policy_key: r"Software\Policies\Chromium",
     preferences: None,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     kind: Kind::Chromium,
 };
 
-/// Firefox, on Linux only, where most distributions ship it. Started as a new instance of its
+/// Firefox, on Linux and macOS. Started as a new instance of its
 /// own (`--new-instance`, so it never hands the page to a Firefox the user has open) on the
 /// temporary profile (`--profile <dir>`): both in Firefox's `--help` and
 /// `toolkit/xre/nsAppRunner.cpp`. Its `user.js` skips what a new profile shows first
@@ -220,7 +226,7 @@ pub const CHROMIUM: Browser = Browser {
 /// `modules/libpref/init/all.js`): the welcome and what's-new pages, the privacy notice tab,
 /// the terms of use, the default-browser question. Nothing about automation. Its import
 /// wizard opens only with `--migration` or a profile reset. The Windows fields are unused.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub const FIREFOX: Browser = Browser {
     id: "firefox",
     name: "Firefox",
@@ -325,6 +331,13 @@ const YANDEX_START: &[&str] = &[
     "--disable-background-mode",
 ];
 
+#[cfg(target_os = "macos")]
+const YANDEX_START: &[&str] = &[
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-background-mode",
+];
+
 #[cfg(target_os = "linux")]
 const YANDEX_START: &[&str] = &[
     "--no-first-run",
@@ -363,9 +376,9 @@ pub const ALL: [&Browser; 13] = [
     &BRAVE_NIGHTLY,
 ];
 
-/// Opera and Opera GX, on Linux only (on Windows their launcher hands over to another
+/// Opera and Opera GX, on Linux and macOS (on Windows their launcher hands over to another
 /// process). The Windows fields are unused.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub const OPERA: Browser = Browser {
     id: "opera",
     name: "Opera",
@@ -376,7 +389,7 @@ pub const OPERA: Browser = Browser {
     ..CHROME
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub const OPERA_GX: Browser = Browser {
     id: "opera-gx",
     name: "Opera GX",
@@ -443,6 +456,30 @@ pub const ALL: [&Browser; 19] = [
     &BRAVE_ORIGIN_NIGHTLY,
 ];
 
+/// Every browser the sign-in knows on macOS, in the order it offers them (after the default
+/// browser): Chrome first, then the other stable ones, then the other channels. Safari keeps
+/// its cookies where no other app may read them, so it isn't offered.
+#[cfg(target_os = "macos")]
+pub const ALL: [&Browser; 17] = [
+    &CHROME,
+    &FIREFOX,
+    &EDGE,
+    &BRAVE,
+    &VIVALDI,
+    &CHROMIUM,
+    &OPERA,
+    &OPERA_GX,
+    &YANDEX,
+    &CHROME_BETA,
+    &CHROME_DEV,
+    &CHROME_CANARY,
+    &EDGE_BETA,
+    &EDGE_DEV,
+    &EDGE_CANARY,
+    &BRAVE_BETA,
+    &BRAVE_NIGHTLY,
+];
+
 /// Why the sign-in can't use a browser that's installed. Only Windows has one: Linux reads
 /// the profile from disk, which no policy turns off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -493,7 +530,9 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a == b
 }
 
-#[cfg(test)]
+// No live sign-in test on macOS yet: its read needs the browser's keychain item, which asks
+// the user.
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod live;
 
 #[cfg(test)]

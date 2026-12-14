@@ -1376,3 +1376,186 @@ fn a_stage_failure_names_the_stage_the_exit_code_and_the_stderr_tail() {
     );
     assert_eq!(line, "resolve x [native] failed: yt-dlp or deno is missing");
 }
+
+#[test]
+fn bot_check_detection_handles_straight_and_curly_apostrophes_distinct_from_age_check() {
+    let native_bot = |m: &str| bot_check(&NativeError::Skip(m.into())).is_some();
+    assert!(native_bot(
+        "LOGIN_REQUIRED: Sign in to confirm you're not a bot"
+    ));
+    assert!(native_bot(
+        "LOGIN_REQUIRED: Sign in to confirm you\u{2019}re not a bot. This helps protect our community."
+    ));
+    assert!(native_bot(
+        "LOGIN_REQUIRED: SIGN IN TO CONFIRM YOU'RE NOT A BOT"
+    ));
+    assert!(native_bot("LOGIN_REQUIRED: confirm you are not a bot"));
+    // Distinct from age checks and other refusals.
+    assert!(!native_bot("LOGIN_REQUIRED: Sign in to confirm your age"));
+    assert!(!native_bot(
+        "UNPLAYABLE: Sorry, this content is age-restricted"
+    ));
+    assert!(!native_bot("AGE_CHECK_REQUIRED: no reason"));
+    assert!(!native_bot(
+        "LOGIN_REQUIRED: This is a private video. Please sign in to verify that you may see it."
+    ));
+    assert!(!native_bot(
+        "UNPLAYABLE: Playback on other websites has been disabled"
+    ));
+    assert_eq!(
+        bot_check(&NativeError::Failed(
+            "player API: Sign in to confirm you're not a bot".into()
+        )),
+        None
+    );
+
+    // yt-dlp error classification for bot checks (both apostrophe variants).
+    assert!(
+        ytdlp_bot_check(&failed(
+            "ERROR: [youtube] x: Sign in to confirm you're not a bot"
+        ))
+        .is_some()
+    );
+    assert!(
+        ytdlp_bot_check(&failed(
+            "ERROR: [youtube] x: Sign in to confirm you\u{2019}re not a bot. Use --cookies"
+        ))
+        .is_some()
+    );
+    assert!(
+        ytdlp_bot_check(&ResolveError::Unavailable(
+            "[youtube] x: Sign in to confirm your age".into()
+        ))
+        .is_none()
+    );
+    // Age check must never match bot check phrasing either.
+    assert!(
+        age_check(&NativeError::Skip(
+            "LOGIN_REQUIRED: Sign in to confirm you\u{2019}re not a bot".into()
+        ))
+        .is_none()
+    );
+}
+
+fn bot_gated() -> NativeError {
+    NativeError::Skip("LOGIN_REQUIRED: Sign in to confirm you\u{2019}re not a bot".into())
+}
+
+#[tokio::test]
+async fn native_bot_check_falls_back_to_signed_and_skips_anonymous_until_route_changes() {
+    let chain = Chain::default();
+    let track1 = TrackId("track111111".into());
+    let track2 = TrackId("track222222".into());
+    let track3 = TrackId("track333333".into());
+
+    // First track hits bot-check natively -> falls back to signed, skipping yt-dlp.
+    let s = Script::default()
+        .native(Err(bot_gated()))
+        .signed(Ok(signed_stream()));
+    let got = within(chain.resolve(&s, &track1)).await.unwrap();
+    assert_eq!(got.via, Via::NativeSigned);
+    assert_eq!(s.calls(), ["native", "signed"]);
+    assert_eq!(chain.take_fallback_reason(&track1), None);
+
+    // Subsequent track skips anonymous native and goes straight to signed while bot_checked.
+    let s = Script::default().signed(Ok(signed_stream()));
+    let got = within(chain.resolve(&s, &track2)).await.unwrap();
+    assert_eq!(got.via, Via::NativeSigned);
+    assert_eq!(s.calls(), ["signed"]);
+
+    // Background page-row scans (`Ahead::Maybe`) defer instead of spending signed-in calls.
+    let s = Script::default().signed(Ok(signed_stream()));
+    let urgent = Notify::new();
+    let e = within(chain.resolve_ahead(&s, &track3, &urgent, Ahead::Maybe))
+        .await
+        .unwrap_err();
+    assert_eq!(e, ResolveError::Deferred);
+    assert!(s.calls().is_empty());
+
+    // After route_changed(), anonymous native is tried again.
+    chain.route_changed();
+    let s = Script::default().native(Ok(NATIVE_URL));
+    let got = within(chain.resolve(&s, &track3)).await.unwrap();
+    assert_eq!(got.url, NATIVE_URL);
+    assert_eq!(s.calls(), ["native"]);
+}
+
+#[tokio::test]
+async fn signed_out_bot_check_returns_clear_error_not_age_restricted() {
+    let chain = Chain::default();
+    let s = Script::default().native(Err(bot_gated()));
+    let e = within(chain.resolve(&s, &id())).await.unwrap_err();
+    assert!(
+        matches!(
+            e,
+            ResolveError::BotCheck {
+                signed_in: false,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert!(!matches!(e, ResolveError::AgeRestricted { .. }));
+    let display = e.to_string();
+    assert!(display.contains("sign in"), "{display}");
+    assert!(display.contains("VPN/proxy"), "{display}");
+    assert_eq!(s.calls(), ["native"]);
+}
+
+#[tokio::test]
+async fn ytdlp_bot_check_falls_back_to_signed_without_updating_yt_dlp() {
+    // Step 2 (yt-dlp embedded) hits bot check -> falls back to signed, skips default_clients.
+    let chain = Chain::default();
+    let s = Script {
+        no_native: true,
+        ..Script::default()
+    }
+    .embedded(Err(failed(
+        "ERROR: [youtube] h46YpWrg55Q: Sign in to confirm you\u{2019}re not a bot. Use --cookies",
+    )))
+    .signed(Ok(signed_stream()));
+    let got = within(chain.resolve(&s, &id())).await.unwrap();
+    assert_eq!(got.via, Via::NativeSigned);
+    assert_eq!(s.calls(), ["embedded", "signed"]);
+    // Remembered as bot-checked for the next track too.
+    let s = Script::default().signed(Ok(signed_stream()));
+    assert!(
+        within(chain.resolve(&s, &TrackId("next1111111".into())))
+            .await
+            .is_ok()
+    );
+    assert_eq!(s.calls(), ["signed"]);
+
+    // Step 3 (yt-dlp default clients) hits bot check -> falls back to signed, no `update`.
+    let chain = Chain::default();
+    let s = Script::default()
+        .native(Err(NativeError::Skip("UNPLAYABLE: no embed".into())))
+        .default_clients(Err(failed(
+            "ERROR: [youtube] h46YpWrg55Q: Sign in to confirm you're not a bot",
+        )))
+        .signed(Ok(signed_stream()));
+    let got = within(chain.resolve(&s, &id())).await.unwrap();
+    assert_eq!(got.via, Via::NativeSigned);
+    assert_eq!(s.calls(), ["native", "default", "signed"]);
+    assert_eq!(chain.take_fallback_reason(&id()), None);
+
+    // Step 3 bot check when signed out -> clear BotCheck error, no `update`.
+    let chain = Chain::default();
+    let s = Script::default()
+        .native(Err(NativeError::Skip("UNPLAYABLE: no embed".into())))
+        .default_clients(Err(failed(
+            "ERROR: [youtube] h46YpWrg55Q: Sign in to confirm you're not a bot",
+        )));
+    let e = within(chain.resolve(&s, &id())).await.unwrap_err();
+    assert!(
+        matches!(
+            e,
+            ResolveError::BotCheck {
+                signed_in: false,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(s.calls(), ["native", "default"]);
+}

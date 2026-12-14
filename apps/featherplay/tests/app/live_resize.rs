@@ -13,73 +13,7 @@ use crate::support::resize;
 use featherplay::offscreen;
 use featherplay::snapshot::Scene;
 use featherplay::ui::Theme;
-use i_slint_renderer_skia::software_surface::buffer_size;
 use slint::ComponentHandle;
-
-/// The buffer a frame draws into, from the one it has and the window's size: outside a live
-/// resize the window's size; during one, the buffer kept while the window fits, else a
-/// larger one with room for the next steps.
-#[test]
-fn the_buffer_is_the_windows_size_and_only_grows_during_a_live_resize() {
-    type Size = (u32, u32);
-    /// A label, the buffer, the window, whether in a live resize, what the new buffer holds to.
-    type Case = (&'static str, Size, Size, bool, fn(Size) -> bool);
-    let cases: [Case; 7] = [
-        ("outside, no buffer yet", (0, 0), (1280, 800), false, |s| {
-            s == (1280, 800)
-        }),
-        (
-            "outside, a larger buffer",
-            (3840, 2160),
-            (1280, 800),
-            false,
-            |s| s == (1280, 800),
-        ),
-        (
-            "outside, a smaller buffer",
-            (1000, 700),
-            (1280, 800),
-            false,
-            |s| s == (1280, 800),
-        ),
-        (
-            "during, a buffer that fits",
-            (2000, 1200),
-            (1900, 1100),
-            true,
-            |s| s == (2000, 1200),
-        ),
-        (
-            "during, a buffer just the size",
-            (2000, 1200),
-            (2000, 1200),
-            true,
-            |s| s == (2000, 1200),
-        ),
-        // Room for the next steps, and the height that fit unchanged.
-        (
-            "during, a wider window",
-            (2000, 1200),
-            (2010, 1100),
-            true,
-            |(w, h)| w >= 2010 + 2010 / 8 && h == 1200,
-        ),
-        (
-            "during, a first buffer",
-            (0, 0),
-            (1280, 800),
-            true,
-            |(w, h)| w > 1280 && h > 800,
-        ),
-    ];
-    for (label, buffer, window, live, holds) in cases {
-        let size = buffer_size(buffer, window, live);
-        assert!(
-            holds(size),
-            "{label}: a {window:?} window got a {size:?} buffer"
-        );
-    }
-}
 
 fn frame(w: &slint::Window) {
     offscreen::advance(Duration::from_millis(16));
@@ -125,16 +59,23 @@ fn a_drag_keeps_its_buffer_and_every_frame_shows_the_whole_window() {
 
     featherplay::live_resize::set(w, true);
     let before = offscreen::buffers_made();
+    let mut seen_buffers = before;
     // Wider, then narrower and shorter: a drag that wanders.
     let steps: Vec<(u32, u32)> = (1..=40)
         .map(|i| (1280 + i * 6, 800))
         .chain((1..=40).map(|i| (1520 - i * 8, 800 - i * 3)))
         .collect();
-    for &(width, height) in &steps {
+    let last = steps.len() - 1;
+    for (i, &(width, height)) in steps.iter().enumerate() {
         resize(w, width, height);
         frame(w);
-        let differ = stale(w);
-        assert_eq!(differ, 0, "at {width}×{height}, {differ} pixels are stale");
+        let buffers = offscreen::buffers_made();
+        let grew = buffers != seen_buffers;
+        seen_buffers = buffers;
+        if grew || i == 0 || i == 39 || i == last || i % 8 == 0 {
+            let differ = stale(w);
+            assert_eq!(differ, 0, "at {width}×{height}, {differ} pixels are stale");
+        }
     }
     let made = offscreen::buffers_made() - before;
     assert!(

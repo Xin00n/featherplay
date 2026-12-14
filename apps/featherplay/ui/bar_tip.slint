@@ -12,6 +12,44 @@ export global Tooltips {
     in property <bool> on: true;
 }
 
+// The tip's card: the name in 600, then the hint in text2, on one line (or the hint wrapped at
+// `wrap-at`), sized to its text.
+component TipCard inherits Rectangle {
+    in property <string> name;
+    in property <string> hint;
+    in property <length> wrap-at: 0px;
+    width: name.width + (root.hint != "" ? (root.name != "" ? Theme.s2 : 0) + hint.width : 0) + 2 * Theme.s3;
+    height: max(name.height, hint.height) + 2 * Theme.s2;
+    border-radius: Theme.r-s;
+    background: Theme.frosted ? Theme.glass-popover : Theme.card;
+    border-width: 1px;
+    border-color: Theme.frosted ? Theme.glass-edge : Theme.card-edge;
+    drop-shadow-blur: 8px;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-color: Theme.cover-shadow;
+    name := Body {
+        x: Theme.s3;
+        y: Theme.s2;
+        width: root.name != "" ? self.preferred-width : 0;
+        height: root.name != "" ? self.preferred-height : 0;
+        text: root.name;
+        font-size: Theme.t-meta;
+        font-weight: 600;
+        color: Theme.text1;
+    }
+    hint := Body {
+        x: name.x + name.width + (root.name != "" ? Theme.s2 : 0);
+        y: Theme.s2;
+        width: root.wrap-at > 0 ? min(self.preferred-width, root.wrap-at) : self.preferred-width;
+        height: self.preferred-height;
+        wrap: root.wrap-at > 0 ? word-wrap : no-wrap;
+        text: root.hint;
+        font-size: Theme.t-meta;
+        // Alone in the card, it reads as the name would.
+        color: root.name == "" ? Theme.text1 : Theme.text2;
+    }
+}
+
 // Placed after the button in the same parent, which it fills: the card hangs above it (or
 // under it, `under`).
 export component BarTip inherits Rectangle {
@@ -48,41 +86,95 @@ export component BarTip inherits Rectangle {
     }
     // Placed by hand, not by a layout: each layout costs the exe code, and the bar has seven
     // of these.
-    Rectangle {
+    TipCard {
         x: root.under ? root.width - self.width : (root.width - self.width) / 2;
         y: root.under ? root.height + root.above : -root.above - self.height;
-        width: name.width + (root.hint != "" ? (root.name != "" ? Theme.s2 : 0) + hint.width : 0) + 2 * Theme.s3;
-        height: max(name.height, hint.height) + 2 * Theme.s2;
-        border-radius: Theme.r-s;
-        background: Theme.card;
-        border-width: 1px;
-        border-color: Theme.card-edge;
-        drop-shadow-blur: 8px;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-color: Theme.cover-shadow;
+        name: root.name;
+        hint: root.hint;
+        wrap-at: root.wrap-at;
         opacity: root.shown ? 1 : 0;
         visible: self.opacity > 0;
         animate opacity { duration: Theme.t-fast; easing: Curves.ease-out; }
-        name := Body {
-            x: Theme.s3;
-            y: Theme.s2;
-            width: root.name != "" ? self.preferred-width : 0;
-            height: root.name != "" ? self.preferred-height : 0;
-            text: root.name;
-            font-size: Theme.t-meta;
-            font-weight: 600;
-            color: Theme.text1;
-        }
-        hint := Body {
-            x: name.x + name.width + (root.name != "" ? Theme.s2 : 0);
-            y: Theme.s2;
-            width: root.wrap-at > 0 ? min(self.preferred-width, root.wrap-at) : self.preferred-width;
-            height: self.preferred-height;
-            wrap: root.wrap-at > 0 ? word-wrap : no-wrap;
-            text: root.hint;
-            font-size: Theme.t-meta;
-            // Alone in the card, it reads as the name would.
-            color: root.name == "" ? Theme.text1 : Theme.text2;
+    }
+}
+
+// The sidebar's tips (issue #19): the rail's names beside it, and the sidebar toggle's under
+// it. The rail's list clips its rows, so the card can't live in a row: one card for the whole
+// sidebar, on its own layer in app.slint, filled by the row under the pointer (`enter`).
+// Timing: the first tip after the pointer rests 500 ms (BarTip's rule); while it runs from one
+// anchor to the next, each next tip shows at once; the run ends 300 ms after it leaves them.
+// A click hides it until the pointer moves to another anchor. "Show tooltips" turns them off.
+export global SideTip {
+    // Who shows it ("" none): a key per anchor, so a row the pointer left doesn't clear the
+    // tip of the one it entered, whichever of the two tells first.
+    out property <string> owner;
+    out property <string> name;
+    out property <string> hint;
+    // Beside the rail: the card's left edge at `x`, centred on `y`; under the toggle
+    // (`under`): its top-left corner at `x`, `y`. Window coordinates.
+    out property <length> x;
+    out property <length> y;
+    out property <bool> under;
+    out property <bool> dismissed;
+    public function enter(owner: string, name: string, hint: string, x: length, y: length, under: bool) {
+        root.owner = owner;
+        root.name = name;
+        root.hint = hint;
+        root.x = x;
+        root.y = y;
+        root.under = under;
+        root.dismissed = false;
+    }
+    public function leave(owner: string) {
+        if root.owner == owner {
+            root.owner = "";
         }
     }
+    public function dismiss() {
+        root.dismissed = true;
+    }
+}
+
+// SideTip's card. `beside` says whether the rail's tips may show (the rail at rest, not the
+// drawer); the toggle's always may.
+export component SideTipLayer inherits TipCard {
+    in property <bool> beside;
+    property <bool> over: SideTip.owner != "" && (SideTip.under || root.beside);
+    // A tip has shown, and the pointer hasn't been off the anchors for 300 ms since.
+    property <bool> warm;
+    property <bool> rested;
+    property <bool> shown: Tooltips.on && root.over && !SideTip.dismissed && (root.rested || root.warm || Theme.still);
+    changed over => {
+        if root.over {
+            cool.running = false;
+        } else {
+            root.rested = false;
+            if root.warm {
+                cool.restart();
+            }
+        }
+    }
+    Timer {
+        interval: 500ms;
+        running: Tooltips.on && root.over && !root.rested && !root.warm;
+        triggered => {
+            root.rested = true;
+            root.warm = true;
+        }
+    }
+    cool := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.warm = false;
+        }
+    }
+    x: SideTip.x;
+    y: SideTip.under ? SideTip.y : SideTip.y - self.height / 2;
+    name: SideTip.name;
+    hint: SideTip.hint;
+    opacity: root.shown ? 1 : 0;
+    visible: self.opacity > 0;
+    animate opacity { duration: Theme.t-fast; easing: Curves.ease-out; }
 }

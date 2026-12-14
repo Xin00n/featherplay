@@ -33,26 +33,13 @@ fn rows() -> ModelRc<TrackRow> {
     ModelRc::from(Rc::new(VecModel::from(rows)))
 }
 
-/// Moves the frozen clock on by `ms`, rendering a frame every 16 ms as the window would, and
-/// returns the frames.
-fn run_for(w: &slint::Window, ms: u64) -> Vec<SharedPixelBuffer<Rgba8Pixel>> {
-    (0..ms.div_ceil(16))
-        .map(|_| {
-            offscreen::advance(FRAME_60);
-            w.take_snapshot().expect("snapshot")
-        })
-        .collect()
-}
-
-/// The distinct frames among `frames`.
-fn distinct(frames: &[SharedPixelBuffer<Rgba8Pixel>]) -> usize {
-    let mut seen: Vec<&[Rgba8Pixel]> = Vec::new();
-    for f in frames {
-        if !seen.contains(&f.as_slice()) {
-            seen.push(f.as_slice());
-        }
+/// Moves the frozen clock on by `ms`, presenting a partial frame every 16 ms without copying
+/// pixel buffers.
+fn run_for(w: &slint::Window, ms: u64) {
+    for _ in 0..ms.div_ceil(16) {
+        offscreen::advance(FRAME_60);
+        offscreen::present(w).expect("present");
     }
-    seen.len()
 }
 
 /// The pixels above the bar (which shows the track and its play button).
@@ -80,15 +67,23 @@ fn assert_idle(w: &slint::Window, mark: &Mark, after: &str) {
         }
         run_for(w, 16);
     }
-    slint::platform::update_timers_and_animations();
-    w.take_snapshot().expect("snapshot");
+    // Flush one settled frame after animations report done so the partial renderer clears any
+    // final-frame spring damage before the 400 ms idle check.
+    run_for(w, 16);
     assert!(!w.has_active_animations(), "still animating {after}");
     let timer = slint::platform::duration_until_next_timer_update();
     assert!(timer.is_none(), "a timer is still armed {after}: {timer:?}");
     let frame = mark.get_frame();
-    let frames = run_for(w, 400);
+    for step_i in 0..400u64.div_ceil(16) {
+        offscreen::advance(FRAME_60);
+        let p = offscreen::present(w).expect("present");
+        assert_eq!(
+            p.damaged, 0,
+            "the window redrew {after} at step {step_i}: bounds={:?}",
+            p.bounds
+        );
+    }
     assert_eq!(mark.get_frame(), frame, "the mark's clock stepped {after}");
-    assert_eq!(distinct(&frames), 1, "the window redrew {after}");
 }
 
 /// The clock is armed and steps at its rate (30 fps, every 33 ms), and the wave visibly moves.
@@ -105,11 +100,21 @@ fn assert_moving(w: &slint::Window, mark: &Mark, when: &str) {
         (19..=20).contains(&steps),
         "the mark's clock stepped {steps} times in 650 ms {when}"
     );
-    let frames = run_for(w, 400);
+    let mut seen: Vec<Vec<Rgba8Pixel>> = Vec::new();
+    for _ in 0..400u64.div_ceil(16) {
+        offscreen::advance(FRAME_60);
+        let p = offscreen::present(w).expect("present");
+        if p.damaged > 0 || seen.is_empty() {
+            let cur = offscreen::shown(w).expect("shown");
+            if !seen.iter().any(|s| s.as_slice() == cur.as_slice()) {
+                seen.push(cur.as_slice().to_vec());
+            }
+        }
+    }
     assert!(
-        distinct(&frames) >= 3,
+        seen.len() >= 3,
         "the mark didn't move {when} ({} distinct frames)",
-        distinct(&frames)
+        seen.len()
     );
     assert!(
         slint::platform::duration_until_next_timer_update().is_some(),
@@ -120,7 +125,7 @@ fn assert_moving(w: &slint::Window, mark: &Mark, when: &str) {
 /// One test: the platform can be installed once per process.
 #[test]
 fn the_wave_moves_only_while_playing_and_shown() {
-    let _pump = offscreen::install().expect("platform");
+    let _pump = offscreen::install_presenting().expect("platform");
     let ui = AppWindow::new().expect("window");
     ui.window().set_size(slint::LogicalSize::new(1280.0, 800.0));
     let theme = ui.global::<Theme>();
@@ -138,7 +143,7 @@ fn the_wave_moves_only_while_playing_and_shown() {
     playlist.set_tracks(rows());
     ui.global::<Nav>().set_page(PageKind::Playlist);
     assert_idle(w, &mark, "with nothing playing");
-    let rest = content(&w.take_snapshot().expect("snapshot"));
+    let rest = content(&offscreen::shown(w).expect("shown"));
 
     player.set_has_track(true);
     player.set_playing(true);
@@ -148,7 +153,7 @@ fn the_wave_moves_only_while_playing_and_shown() {
     player.set_playing(false);
     assert_idle(w, &mark, "after pausing");
     assert!(
-        content(&w.take_snapshot().expect("snapshot")) == rest,
+        content(&offscreen::shown(w).expect("shown")) == rest,
         "the paused wave isn't at its rest pose"
     );
 
@@ -158,14 +163,23 @@ fn the_wave_moves_only_while_playing_and_shown() {
     player.set_loading(true);
     run_for(w, 300);
     let at = mark.get_frame();
-    let frames: Vec<_> = run_for(w, 400).iter().map(content).collect();
+    for _ in 0..400u64.div_ceil(16) {
+        offscreen::advance(FRAME_60);
+        let p = offscreen::present(w).expect("present");
+        if p.damaged > 0 {
+            assert!(
+                content(&offscreen::shown(w).expect("shown")) == rest,
+                "the wave moved while loading"
+            );
+        }
+    }
     assert_eq!(
         mark.get_frame(),
         at,
         "the mark's clock stepped while loading"
     );
     assert!(
-        frames.iter().all(|f| *f == rest),
+        content(&offscreen::shown(w).expect("shown")) == rest,
         "the wave moved while loading"
     );
     player.set_loading(false);

@@ -90,15 +90,26 @@ export component ToastView inherits Rectangle {
         property <length> dy: !root.open ? (Theme.moving ? 4px : 0px) : (!root.fresh && !root.refresh ? Theme.rise : 0px);
         y: self.dy;
         border-radius: self.height / 2;
-        background: Theme.toast;
+        backdrop-blur: Theme.glass-blur;
+        background: Theme.frosted ? Theme.glass-toast : Theme.toast;
         border-width: 1px;
-        border-color: Theme.toast-edge;
+        border-color: Theme.frosted ? Theme.glass-edge : Theme.toast-edge;
         drop-shadow-blur: 24px;
         drop-shadow-offset-y: 8px;
         drop-shadow-color: Theme.toast-shadow;
         animate dy {
             duration: !root.open ? Theme.t-fast : (!root.fresh && !root.refresh ? 0ms : Theme.t-toast);
             easing: Curves.ease-out;
+        }
+        Rectangle {
+            visible: Theme.frosted;
+            x: 1px;
+            y: 1px;
+            width: max(0px, parent.width - 2px);
+            height: max(0px, parent.height - 2px);
+            border-radius: max(0px, parent.border-radius - 1px);
+            border-width: 1px;
+            border-color: Theme.glass-rim;
         }
         hover := TouchArea {
             enabled: root.open;

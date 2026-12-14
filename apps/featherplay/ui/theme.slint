@@ -6,6 +6,31 @@ import { Frame } from "nav.slint";
 // The Appearance setting (`Settings.theme`).
 export enum Appearance { dark, light, system }
 
+// A theme's palette (Settings › Window › Theme; `src/palettes.rs`): the colours every other
+// token is made from while a theme is on (`Theme.themed`). `dark` is whether it's a dark
+// palette; the overlays (hover, pressed, selected, edges) are `ink` at the alphas the default
+// theme uses for white on dark and black on light, so they take the palette's tint.
+export struct ThemePalette {
+    dark: bool,
+    ground: color,      // the page
+    sidebar: color,     // the sidebar and the drawer
+    bar: color,         // the player bar and the panels
+    card: color,        // raised cards
+    menu: color,        // menus, a step above what they open over
+    toast: color,       // the topmost surface
+    field: color,       // the search field and other inputs
+    cover-empty: color, // a cover still loading, or with no art
+    text1: color,
+    text2: color,
+    text3: color,
+    solid: color,       // the filled button (Play, the current chip)
+    on-solid: color,
+    ink: color,         // the overlays' tone
+    accent: color,
+    error: color,
+    ok: color,
+}
+
 export global Theme {
     // Light or dark: Dark until Rust applies the Appearance setting (`apply`); System follows
     // Windows' app mode. `--snapshot --theme` applies Dark or Light the same way.
@@ -44,6 +69,15 @@ export global Theme {
         Palette.color-scheme = mode == Appearance.dark ? ColorScheme.dark : (mode == Appearance.light ? ColorScheme.light : ColorScheme.unknown);
     }
 
+    // A theme (`src/palettes.rs`): on, the tokens below take `palette`'s colours, and Rust has
+    // set the light or the dark mode to match it (`apply`). Off, the default greys.
+    in-out property <bool> themed: false;
+    in-out property <ThemePalette> palette;
+    // An overlay: `ink` at alpha `d` on dark and `l` on light (white and black by default).
+    public pure function over(d: float, l: float) -> color {
+        return themed ? palette.ink.with-alpha(dark ? d : l) : pick(#FFFFFF.with-alpha(d), #000000.with-alpha(l));
+    }
+
     // Motion. `motion` is Windows' "Animation effects", set from Rust at
     // startup; `still` is set only by `--snapshot`, so renders never catch a half-finished fade.
     in-out property <bool> motion: true;
@@ -75,34 +109,159 @@ export global Theme {
     // "on" or selected (the play button, tabs, chips, switches, checks, the bar's toggles) is
     // neutral: the solid, or a neutral round or tonal fill. AA (4.5:1) against the ground,
     // the bar, panels and cards, so it reads as a mark on every surface.
-    out property <color> plain-accent: pick(preset-dark, preset-light);
+    // The accent is the colour theme's own (Accent "From the theme", `src/follow.rs`).
+    in-out property <bool> theme-accent: false;
+    out property <color> plain-accent: themed && theme-accent ? palette.accent : pick(preset-dark, preset-light);
     out property <color> accent: follow ? follow-accent : plain-accent;
 
     // Grounds and surfaces, neutral greys. Dark is near-black, the sidebar a step darker,
     // the bar and panels a step lighter, raised cards lighter again; light is white, with
     // the sidebar, bar and cards in light greys.
-    out property <color> ground: pick(#0F0F0F, #FFFFFF);
-    out property <color> surface: pick(#030303, #F7F7F7);      // sidebar
+    out property <color> ground: themed ? palette.ground : pick(#0F0F0F, #FFFFFF);
+    out property <color> solid-surface: themed ? palette.sidebar : pick(#030303, #F7F7F7);  // the sidebar (and as the drawer)
+    // On a backdrop the sidebar is the raw material: no fill.
+    out property <color> surface: see-through ? transparent : solid-surface;
+
+    // A system backdrop under the window (Settings › Window › Background, Windows 11 22H2 and
+    // later): 0 none (Solid), 1 Mica, 2 Mica Alt, 3 Acrylic. Rust sets it (`src/backdrop.rs`)
+    // only while DWM really draws one: picked, offered, Transparency effects on, no contrast
+    // theme. Every value the backdrops are tuned by is in this file: this block, the Settings
+    // cards' and dropdowns' fills and the inks (`text3`, `side-text2`, `side-text3`), so a
+    // re-tune changes nothing else (the values: board v3 of 2026-11-28).
+    in-out property <int> backdrop: 0;
+    out property <bool> see-through: backdrop != 0;
+    // Frosted glass (Settings › Window › Frosted glass): on while the setting is on, the
+    // graphics card draws, and no contrast theme is active. Calm Glass (WCAG AA across dark
+    // and light, paired with the GPU renderer's 1.22x backdrop vibrancy filter), carrying the
+    // active accent (from the cover or a manual choice) unless neutral.
+    in-out property <bool> frosted: false;
+    out property <length> glass-blur: frosted ? 22px : 0px;
+    // Under a colour theme (`themed`) each glass is its palette's surface (`themed-base`) at
+    // the same alphas, so the blur and the veils stay as they are and the colour is the theme's.
+    pure function glass(dark-base: color, light-base: color, themed-base: color, dark-alpha: float, light-alpha: float, tint-dark: float, tint-light: float) -> color {
+        return (themed ? themed-base : (neutral ? pick(dark-base, light-base) : pick(dark-base, light-base).mix(accent, 1 - between(tint-dark, tint-light)))).with-alpha(between(dark-alpha, light-alpha));
+    }
+    out property <color> glass-bar: themed ? palette.bar.with-alpha(between(0.62, 0.678)) : pick(#1414189E, #F9F9FBAD);
+    out property <color> glass-bar-now: themed ? palette.bar.with-alpha(between(0.4, 0.478)) : pick(#12121666, #FFFFFF7A);
+    out property <color> glass-bar-mica: backdrop == 2 ? pick(#16161A47, #FFFFFF66) : pick(#18181C40, #FFFFFF5E);
+    // The accent's tint on the bar's glass (and the popups' veils, `bar-tint`): the cover's
+    // colour at full strength; a colour theme's own accent at 40 %, as a constant tint that
+    // strong turns the theme's grey bar into the accent's (Gruvbox Dark's orange made it brown).
+    property <float> tint-scale: themed && theme-accent ? 0.4 : 1;
+    out property <color> glass-bar-tint: !neutral ? pick(accent.with-alpha(0.22 * tint-scale), accent.with-alpha(0.14 * tint-scale)) : transparent;
+    out property <color> glass-menu: glass(#1A1A1E, #FCFCFD, palette.menu, 0.74, 0.78, 0.13, 0.08);
+    out property <color> glass-popover: glass(#1A1A1E, #FCFCFD, palette.menu, 0.75, 0.79, 0.13, 0.08);
+    out property <color> glass-dialog: glass(#19191D, #FCFCFD, palette.card, 0.79, 0.84, 0.11, 0.07);
+    out property <color> glass-toast: glass(#1E1E22, #FFFFFF, palette.toast, 0.76, 0.81, 0.15, 0.09);
+    out property <color> glass-sheet: glass(#16161A, #F7F7F9, palette.bar, 0.70, 0.75, 0.15, 0.09);
+    out property <color> glass-sheet-now: themed ? palette.bar.with-alpha(between(0.42, 0.502)) : pick(#1212166B, #FFFFFF80);
+    // A theme draws solid (no Mica), so its search field is the solid branch, in its field.
+    out property <color> glass-search: see-through ? pick(#FFFFFF14, #FFFFFFBA) : (themed ? palette.field.with-alpha(between(0.8, 0.831)) : pick(#232326CC, #F3F3F5D4));
+    out property <color> glass-search-hover: see-through ? pick(#FFFFFF1A, #FFFFFFCC) : (themed ? palette.field.mix(palette.ink, 0.94).with-alpha(between(0.839, 0.871)) : pick(#28282CD6, #F7F7F9DE));
+    out property <color> glass-search-focus: see-through ? pick(#FFFFFF21, #FFFFFFE0) : (themed ? palette.field.mix(palette.ink, 0.9).with-alpha(between(0.89, 0.922)) : pick(#2B2B30E3, #FFFFFFEB));
+    // On light the pills are white glass, whatever the theme; on dark, the theme's ink.
+    out property <color> glass-pill: pick(over(0.09, 0), #FFFFFF8A);
+    out property <color> glass-pill-hover: pick(over(0.149, 0), #FFFFFFAD);
+    out property <color> glass-pill-pressed: pick(over(0.212, 0), #FFFFFFC7);
+    out property <color> glass-pill-edge: over(0.157, 0.102);
+    out property <color> glass-edge: over(0.141, 0.122);
+    out property <color> glass-spec-top: pick(#FFFFFF1E, #FFFFFF90);
+    out property <color> glass-spec-bottom: pick(#0000002E, #00000010);
+    // Seamless inner optical catch-light rim for rounded frosted surfaces: curves around corners
+    // with zero abrupt cutoffs.
+    out property <brush> glass-rim: @linear-gradient(180deg, glass-spec-top 0%, transparent 26%, transparent 84%, glass-spec-bottom 100%);
+    // Popup window veils (MiniPlayer & QuickSearch over DWM Acrylic / Mica / Mica Alt), and
+    // the opaque neutral glass-card backing a pinned Mini Player settles onto while unfocused
+    // so DWM's flat grey fallback never shows (distinct per material so switching Mica / Mica Alt
+    // / Solid stays visually coherent even while unfocused).
+    out property <color> popup-veil: backdrop == 3
+        ? (themed ? palette.menu.with-alpha(between(0.84, 0.86)) : pick(#141418D6, #F8F8FADE))
+        : (backdrop == 2
+            ? (themed ? palette.menu.with-alpha(between(0.80, 0.82)) : pick(#141418CC, #F8F8FAD1))
+            : (see-through ? (themed ? palette.menu.with-alpha(between(0.77, 0.82)) : pick(#141418C4, #F8F8FAD1)) : transparent));
+    out property <color> popup-inactive: themed ? palette.menu : backdrop == 2
+        ? pick(#141519, #EAECEF)
+        : (backdrop == 1 ? pick(#1C1D21, #F3F3F6) : pick(#1A1A1D, #FAFAFC));
+    out property <color> popup-footer-glass: pick(#0000003B, #0000000B);
+    // Sung-word glow colour for lyrics (Mix of A & B): luminous cover-tinted white bloom on dark,
+    // soft cover-tinted pastel halo on light.
+    out property <color> lyric-glow: pick(accent.mix(#FFFFFF, 0.42).with-alpha(0.82), accent.with-alpha(0.50));
+    // WinUI's NavigationView pattern: the frame (the sidebar, full or folded, and the row at
+    // the window's top) on the raw material, nothing over it; the page on one layer from the
+    // sidebar's edge and from under the row (`PageLayer`, app.slint), WinUI's
+    // `LayerFillColorDefault`, with an 8 px top-left corner and a 1 px edge on its top and left
+    // (`CardStrokeColorDefault`). Tuned per material so the wallpaper's tint reaches the page
+    // cleanly on both Mica and Mica Alt while keeping crisp separation.
+    property <float> layer-alpha: backdrop == 1 ? between(0.165, 0.30) : between(0.25, 0.50);
+    property <color> layer-tone: pick(#3A3A3A, #FFFFFF);
+    out property <color> page-layer: layer-tone.with-alpha(layer-alpha);
+    out property <color> page-layer-edge: backdrop == 2 ? over(0.09, 0.071) : over(0.071, 0.059);
+    out property <length> page-layer-r: 8px;
+    // The frame runs round the page's layer on every side: the sidebar, the row at the top,
+    // the strip the player bar floats in, and the Up next panel beside the page (`side-raw`,
+    // not its sheet, which lies over the page). The layer ends `bar-inset` above the bar, the
+    // gap the bar keeps from the window's edges, with rounded corners where it meets the
+    // panel and the strip.
+    // The panel on the raw material, as the sidebar: no fill, the current song selected as the
+    // sidebar's page is (`current-row`), its tabs on the subtle fill
+    // (`SubtleFillColorSecondary`).
+    out property <bool> side-raw: see-through && !Frame.full-page && !Frame.sheet;
+    out property <color> side-panel: see-through ? transparent : panel;
+    // The current song in Up next: the sidebar's selected item's fill, and on the raw panel a
+    // 1 px edge too, so it reads as picked over the material rather than as an idle card.
+    out property <color> current-row: selected;
+    out property <color> current-row-edge: side-raw ? over(0.078, 0.059) : transparent;
+    out property <color> tabs-track: frosted && (Frame.full-page || Frame.sheet) ? over(0.071, 0.051) : (side-raw ? over(0.059, 0.035) : hover);
+    // The player bar off Now playing: a layer like the page's, on the frame's strip, with the
+    // page layer's corner and edge, no shadow (one would show through it), and the active
+    // accent's colour as a tint unless neutral (stronger when frosted so colour holds its own
+    // over translucent glass). 8 px in a 10 px gap: Windows' 8 px window corner leaves no
+    // concentric radius at that gap, and a small one keeps the corner's gap near the sides'
+    // (14 px across the diagonal). `BottomBar` turns between this and Now playing's card.
+    out property <bool> bar-layer: see-through && !Frame.full-page;
+    out property <length> bar-r: bar-layer ? page-layer-r : r-xl;
+    out property <color> bar-tint: see-through && !neutral ? (frosted ? pick(accent.with-alpha(0.20 * tint-scale), accent.with-alpha(0.13 * tint-scale)) : pick(accent.with-alpha(0.11 * tint-scale), accent.with-alpha(0.09 * tint-scale))) : transparent;
+    // Opaque surface approximation for cutouts on the player bar (Skip silence marks, Up next dot ring)
+    // so semi-transparent Mica or Frosted fills never bleed through them.
+    out property <color> bar-cut: see-through ? solid-ground : (frosted ? (neutral ? glass-cut : glass-cut.mix(accent, between(0.78, 0.86))) : float-bar);
+    property <color> glass-cut: themed ? palette.bar : pick(#141418, #F9F9FB);
+    // The material's plain colour, as Windows shows it when it drops the material (an inactive
+    // window, Transparency effects off, battery saver): `SolidBackgroundFillColorBase` (Mica
+    // Alt: `BaseAlt`). The frame shows it, the page the layer over it (`solid-ground`).
+    property <color> material: backdrop == 2 ? pick(#0A0A0A, #DADADA) : pick(#202020, #F3F3F3);
+    // The window's ground: none over a backdrop. It's the window's background, which the
+    // renderer clears each frame's damage to.
+    out property <color> window-ground: see-through ? transparent : ground;
+    // The ground where a part fills it again over the window's own (the top bar's page part):
+    // none on a backdrop, where the row is the raw material.
+    out property <color> ground-fill: see-through ? transparent : ground;
+    // The page's ground, opaque, near enough: for what has to hide content under it or is
+    // baked with the ground (the scrims content scrolls under, the artist photo's foot, Home's
+    // card corners). On a backdrop, the layer over the material's plain colour (dark #242424,
+    // light #F6F6F6; Mica Alt #181818, #EDEDED). On Solid, the ground.
+    out property <color> solid-ground: see-through ? layer-tone.mix(material, layer-alpha) : ground;
     // The player bar: tinted, subtly, with the cover's hue while the accent follows it.
-    out property <color> plain-bar: pick(#181818, #F7F7F7);
-    out property <color> bar: follow ? follow-bar : plain-bar;
-    out property <color> panel: pick(#181818, #F7F7F7);        // Up next panel, settings cards
-    out property <color> card: pick(#212121, #F2F2F2);         // raised cards (Home hero)
-    out property <color> card-edge: pick(#FFFFFF0D, #00000014);
-    // Settings' cards by topic, named apart from the panels so a Mica backdrop can take the
-    // ground round them (`settings-ground`, the window's own ground today) and WinUI-like
-    // fills the cards, without touching a layout.
-    out property <color> settings-ground: ground;
-    out property <color> settings-card: panel;
+    out property <color> plain-bar: themed ? palette.bar : pick(#181818, #F7F7F7);
+    out property <color> bar: follow && !themed ? follow-bar : plain-bar;
+    out property <color> panel: themed ? palette.bar : pick(#181818, #F7F7F7);        // Up next panel, settings cards
+    out property <color> card: themed ? palette.card : pick(#212121, #F2F2F2);         // raised cards (Home hero)
+    out property <color> card-edge: over(0.051, 0.078);
+    // On a backdrop, the cards on the page's layer (Home's shortcut tiles, Explore's moods,
+    // Settings' cards) take WinUI's card fill (`CardBackgroundFillColorDefault`).
+    property <color> card-fill: pick(#FFFFFF0D, #FFFFFFB3);
+    out property <color> page-card: see-through ? card-fill : card;
+    // Settings' cards by topic, named apart from the panels so a backdrop can give them
+    // WinUI's card fill over the page's layer.
+    out property <color> settings-card: see-through ? card-fill : panel;
     out property <color> settings-card-edge: card-edge;
     // A setting's dropdown (Settings' lists of choices): its fill at rest, none today, and its
     // 1 px edge. Named so a Mica backdrop can give it WinUI's control fill.
-    out property <color> dropdown: transparent;
+    out property <color> dropdown: see-through ? pick(#FFFFFF0F, #FFFFFFB3) : transparent;
     out property <color> dropdown-edge: field-edge;
     // The menus (the song, lyrics, account, sidebar, Shortcuts and album menus, Settings'
     // choices, Explore's countries): a step above the panels and cards they open over, which
     // are the panels' grey; white on light.
-    out property <color> menu: pick(#1F1F1F, #FFFFFF);
+    out property <color> menu: themed ? palette.menu : pick(#1F1F1F, #FFFFFF);
     // The cards that float over a page as the bar does (Now playing's Up next, the Up next
     // sheet): their fill and 1 px edge. Named apart from `panel` and `card-edge` so a Mica
     // backdrop can later give them WinUI's card fills without touching the panels.
@@ -118,9 +277,12 @@ export global Theme {
     // up to its ceiling (2026-11-21).
     in-out property <color> field-card-dark: #181818;
     in-out property <color> field-card-light: #F7F7F7;
-    out property <color> float-card: Frame.full-page ? on-field(pick(field-card-dark, field-card-light)) : panel;
+    // Now playing's card's fill, whatever the page: the frame's panel eases to it as it becomes
+    // the card, and the card keeps it as the page fades out.
+    out property <color> field-card: on-field(pick(field-card-dark, field-card-light));
+    out property <color> float-card: Frame.full-page ? field-card : panel;
     out property <color> float-card-edge: Frame.full-page ? on-field-edge : card-edge;
-    out property <color> float-bar: Frame.full-page ? float-card : bar;
+    out property <color> float-bar: Frame.full-page ? float-card : (bar-layer ? page-layer : bar);
     // While a song plays, the player bar draws the song's cover field itself (`FieldPiece`,
     // in pages/now_playing.slint), on every page: the part that lies under it on Now playing,
     // toned `on-field-amount` of the way toward `on-field-tone` (black on dark, white on
@@ -128,44 +290,61 @@ export global Theme {
     // 25), with a 1 px edge, `on-field-edge`. Its inks are the field's (`follow::backdrop`'s
     // tests hold their floors on it). Light goes further: its field is near white, so a step
     // toward white is a smaller one.
-    out property <float> on-field-amount: between(0.3, 0.5);
-    out property <color> on-field-tone: pick(#000000, #FFFFFF).with-alpha(on-field-amount);
-    out property <color> on-field-edge: pick(#FFFFFF17, #00000021);
+    // Under a colour theme the tone is its page instead, and goes further, so the bar and the
+    // cards read as the theme's: the palette's page is dark or light as black or white is, so
+    // the field's inks only gain contrast.
+    out property <float> on-field-amount: themed ? between(0.55, 0.6) : between(0.3, 0.5);
+    property <color> field-tone: themed ? palette.ground : pick(#000000, #FFFFFF);
+    out property <color> on-field-tone: field-tone.with-alpha(on-field-amount);
+    out property <color> on-field-edge: over(0.09, 0.129);
     // A colour of the field (its mean) as the toned bar shows it.
     public pure function on-field(c: color) -> color {
-        return c.mix(pick(#000000, #FFFFFF), 1 - on-field-amount);
+        return c.mix(field-tone, 1 - on-field-amount);
     }
-    out property <color> tab-pill: Frame.full-page ? pick(#FFFFFF1F, #00000012) : pick(#FFFFFF26, #0000001A);
-    out property <color> field: pick(#FFFFFF14, #F2F2F2);      // search field
+    // Now playing's page on the field, under a colour theme: the field toned 45 % toward the
+    // theme's page (the picture's `colorize`, and its bands by `page-field`), so the song's
+    // colours sit in the theme. Clear without one, where the field shows as it is.
+    out property <color> page-field-tone: themed ? palette.ground.with-alpha(0.45) : transparent;
+    public pure function page-field(c: color) -> color {
+        return themed ? c.mix(palette.ground, 0.55) : c;
+    }
+    // On the raw panel (`side-raw`), dark: a step lighter, the sidebar's selected item's weight.
+    // Frosted on Now playing or the sheet, on light the pill is white glass, whatever the theme.
+    out property <color> tab-pill: frosted && (Frame.full-page || Frame.sheet) ? pick(over(0.149, 0), #FFFFFFCC) : (Frame.full-page ? over(0.122, 0.071) : over(side-raw ? 0.129 : 0.149, 0.102));
+    out property <color> field: themed ? palette.field : pick(#FFFFFF14, #F2F2F2);      // search field
     // The toast, the topmost surface, floating over any page (a cover-tinted one too): a step
     // above the cards on dark; white on light, where a grey card read as part of the page.
     // Its edge and a deeper shadow hold it apart from the bar just under it.
-    out property <color> toast: pick(#262626, #FFFFFF);
-    out property <color> toast-edge: pick(#FFFFFF17, #0000001A);
+    out property <color> toast: themed ? palette.toast : pick(#262626, #FFFFFF);
+    out property <color> toast-edge: over(0.09, 0.102);
     out property <color> toast-shadow: pick(#000000A6, #00000029);
     // Something went wrong (the toast's alert ring): Windows' own critical colours, soft on
     // dark, so an error reads as one without an alarm-red slab. 7.4:1 on the dark toast,
     // 5.7:1 on the light one.
-    out property <color> error: pick(#FF99A4, #C42B1C);
+    out property <color> error: themed ? palette.error : pick(#FF99A4, #C42B1C);
     // Something working as chosen (Draw with's status dot): the system greens, which read on
     // the dark and the light cards alike.
-    out property <color> ok: pick(#30D158, #248A3D);
+    out property <color> ok: themed ? palette.ok : pick(#30D158, #248A3D);
     // The top bar's search field: opaque, a step lighter than the cards on dark so it holds
-    // its own on a page's wash; `text3` keeps 4.7:1 on it in both themes. Its 1 px edge, a
-    // neutral step up on hover (the focus ring is the accent).
-    out property <color> field-solid: pick(#262626, #F2F2F2);
-    out property <color> field-edge: pick(#FFFFFF1F, #0000001A);
-    out property <color> field-edge-hover: pick(#FFFFFF40, #00000038);
-    out property <color> hairline: pick(#FFFFFF1A, #0000001A);
-    out property <color> cover-edge: pick(#FFFFFF14, #0000001A); // keeps pale and black art from dissolving
-    out property <color> cover-empty: pick(#272727, #E5E5E5);
-    out property <color> track: pick(#FFFFFF26, #0000001F);      // progress and volume rails
+    // its own on a page's wash; `text3` keeps 4.7:1 on it in both themes. Over raw Mica,
+    // `search-field` uses WinUI's translucent control fill (matching `dropdown`). Its 1 px edge,
+    // a neutral step up on hover (the focus ring is the accent).
+    out property <color> field-solid: themed ? palette.field : pick(#262626, #F2F2F2);
+    out property <color> search-field: see-through ? pick(over(0.059, 0), #FFFFFFB3) : field-solid;
+    out property <color> field-edge: over(0.122, 0.102);
+    out property <color> field-edge-hover: over(0.251, 0.22);
+    out property <color> hairline: over(0.102, 0.102);
+    out property <color> cover-edge: over(0.078, 0.102); // keeps pale and black art from dissolving
+    out property <color> cover-empty: themed ? palette.cover-empty : pick(#272727, #E5E5E5);
+    out property <color> track: over(0.149, 0.122);      // progress and volume rails
     out property <color> cover-shadow: pick(#00000099, #00000033);
+    // Subtle grounding shadow for the floating player bar when not frosted.
+    out property <color> bar-shadow: pick(#00000040, #0000001C);
     // Now playing's soft glow under the cover, in the accent (the cover's colour by default).
     // The neutral accent's would read as a spotlight: a faint white on dark, and on light none,
     // which leaves the cover's own shadow (`cover-shadow`).
-    out property <color> cover-glow: neutral ? pick(#FFFFFF1A, #00000000) : accent.with-alpha(between(0.33, 0.22));
-    out property <color> avatar: pick(#3A3A3A, #E0E0E0);
+    out property <color> cover-glow: neutral ? over(0.102, 0.) : accent.with-alpha(between(0.33, 0.22));
+    out property <color> avatar: themed ? palette.cover-empty : pick(#3A3A3A, #E0E0E0);
     out property <color> scrim: pick(#00000080, #0000002E);      // under overlays
     // Under the sidebar's drawer, which lies flush on a page cut off at its edge: deeper, so
     // the page recedes (a bright cover band at half strength read as part of the layout).
@@ -173,31 +352,31 @@ export global Theme {
     // The drawer's shadow, along its right edge over that scrim.
     out property <color> drawer-shadow: pick(#00000099, #00000040);
     // The current song's row rests on a light tile (hover and press still apply on top).
-    out property <color> playing-row: pick(#FFFFFF0F, #0000000A);
+    out property <color> playing-row: over(0.059, 0.039);
     // The recommended row of a list of choices (`ChoiceRow.lit`), a shade over the panel.
-    out property <color> choice-lit: pick(#FFFFFF0A, #00000008);
+    out property <color> choice-lit: over(0.039, 0.031);
     // A checked fact, as text and its dot: the sign-in window's "Google's page". AA on the
     // address field (9:1 on dark, 5.2:1 on light).
-    out property <color> verified: pick(#9FD5A6, #1A7431);
+    out property <color> verified: themed ? palette.ok : pick(#9FD5A6, #1A7431);
     // Loading skeletons: the blocks, and the soft highlight that sweeps across them (only
     // inside the blocks, `SkeletonBlock`), `skeleton-band` wide.
-    out property <color> skeleton: pick(#FFFFFF0F, #0000000D);
-    out property <color> skeleton-hi: pick(#FFFFFF17, #00000016);
+    out property <color> skeleton: over(0.059, 0.051);
+    out property <color> skeleton-hi: over(0.09, 0.086);
     out property <length> skeleton-band: 320px;
 
     // Interaction states: neutral overlays (white on dark, black on light) over whatever
     // the item sits on, changing over `t-hover`. Hover is ~1.2:1 against every surface,
     // pressed ~1.5-1.9:1, so both read everywhere, the near-black sidebar included;
     // `selected` (the current page) sits between.
-    out property <color> hover: pick(#FFFFFF17, #00000012);
-    out property <color> selected: pick(#FFFFFF21, #0000001A);
-    out property <color> pressed: pick(#FFFFFF33, #0000002B);
+    out property <color> hover: over(0.09, 0.071);
+    out property <color> selected: over(0.129, 0.102);
+    out property <color> pressed: over(0.2, 0.169);
     // Tonal buttons (pills, chips, shelf arrows) rest on `selected`, then go a step deeper.
-    out property <color> tonal-hover: pick(#FFFFFF2E, #00000026);
-    out property <color> tonal-pressed: pick(#FFFFFF45, #00000038);
+    out property <color> tonal-hover: over(0.18, 0.149);
+    out property <color> tonal-pressed: over(0.271, 0.22);
     // The filled button (`solid`) hovered and pressed.
-    out property <color> solid-hover: pick(#E0E0E0, #2E2E2E);
-    out property <color> solid-pressed: pick(#C8C8C8, #474747);
+    out property <color> solid-hover: themed ? palette.solid.mix(palette.ground, 0.88) : pick(#E0E0E0, #2E2E2E);
+    out property <color> solid-pressed: themed ? palette.solid.mix(palette.ground, 0.78) : pick(#C8C8C8, #474747);
     // Over artwork (cards): a darkening veil, since art can be any colour.
     out property <color> cover-hover: #0000002E;
     out property <color> cover-pressed: pick(#00000057, #0000004D);
@@ -211,13 +390,13 @@ export global Theme {
     // On the lyrics' cover-colour panel and Home's band: deep in the dark theme, so light
     // overlays and a white solid; a light tint in the light one, so the theme's own dark
     // overlays and a black solid.
-    out property <color> panel-hover: pick(#FFFFFF1F, #00000012);
-    out property <color> panel-pressed: pick(#FFFFFF33, #0000002B);
-    out property <color> panel-solid: pick(#FFFFFF, #0F0F0F);
-    out property <color> panel-solid-hover: pick(#EBEBEB, #2E2E2E);
-    out property <color> panel-solid-pressed: pick(#D4D4D4, #474747);
-    out property <color> panel-skeleton: pick(#FFFFFF1A, #0000000F);
-    out property <color> panel-skeleton-hi: pick(#FFFFFF2E, #0000001A);
+    out property <color> panel-hover: over(0.122, 0.071);
+    out property <color> panel-pressed: over(0.2, 0.169);
+    out property <color> panel-solid: themed ? palette.solid : pick(#FFFFFF, #0F0F0F);
+    out property <color> panel-solid-hover: themed ? palette.solid.mix(palette.ground, 0.92) : pick(#EBEBEB, #2E2E2E);
+    out property <color> panel-solid-pressed: themed ? palette.solid.mix(palette.ground, 0.83) : pick(#D4D4D4, #474747);
+    out property <color> panel-skeleton: over(0.102, 0.059);
+    out property <color> panel-skeleton-hi: over(0.18, 0.102);
 
     // The overlay for a touch area's state: pressed, else hovered, else nothing.
     public pure function state(down: bool, over: bool) -> color {
@@ -249,9 +428,9 @@ export global Theme {
 
     // Text: three levels. Level 3 sits at ~55 % (not 40 %) so it keeps WCAG AA on every
     // surface, the raised cards and the search field included.
-    out property <color> text1: pick(#FFFFFF, #0F0F0F);
-    out property <color> plain-text2: pick(#AAAAAA, #606060);
-    out property <color> base-text2: follow ? follow-text2 : plain-text2;
+    out property <color> text1: themed ? palette.text1 : pick(#FFFFFF, #0F0F0F);
+    out property <color> plain-text2: themed ? palette.text2 : pick(#AAAAAA, #606060);
+    out property <color> base-text2: follow && !themed ? follow-text2 : plain-text2;
     // On Now playing, where everything sits on the song's cover field (the stage, the Up next
     // card on it toned, its menus), levels 2 and 3 are the field's ink for the lines to come
     // (`LyricsData.field-*.next`, set with it, `pages::now_playing::set_field`), as on Home's
@@ -259,12 +438,21 @@ export global Theme {
     in-out property <color> field-text2-dark: #AAAAAA;
     in-out property <color> field-text2-light: #606060;
     property <color> field-text2: pick(field-text2-dark, field-text2-light);
-    out property <color> text2: Frame.full-page ? field-text2 : base-text2;
-    out property <color> text3: Frame.full-page ? field-text2 : pick(#909090, #6B6B6B);
+    // Light Mica Alt is darker (#DADADA) under the frame, which now runs round the page (the
+    // sidebar, the row, the Up next panel, the bar's strip): both levels take one stronger
+    // grey there, and the page keeps them too (a step darker than its own #606060 / #686868).
+    property <bool> deep-frame: backdrop == 2;
+    out property <color> text2: Frame.full-page ? field-text2 : (deep-frame ? pick(base-text2, follow ? follow-text2.mix(#222222, 0.72) : #5A5A5A) : base-text2);
+    // On a backdrop, level 3 a step stronger: the wallpaper's hue moves what's under it (4.5:1
+    // or more on board v3's worst pixels, 2026-11-28).
+    out property <color> text3: Frame.full-page ? field-text2 : themed ? palette.text3 : (see-through ? pick(#9E9E9E, deep-frame ? #5A5A5A : #686868) : pick(#909090, #6B6B6B));
+    // The sidebar's and the row's inks: the page's.
+    out property <color> side-text2: text2;
+    out property <color> side-text3: text3;
     // The filled button (Play, the current chip): a white pill with black text on dark,
     // a black pill with white text on light.
-    out property <color> solid: pick(#FFFFFF, #0F0F0F);
-    out property <color> on-solid: pick(#0F0F0F, #FFFFFF);
+    out property <color> solid: themed ? palette.solid : pick(#FFFFFF, #0F0F0F);
+    out property <color> on-solid: themed ? palette.on-solid : pick(#0F0F0F, #FFFFFF);
 
     // Type: Manrope (embedded) for page and shelf titles, Segoe UI Variable for the rest.
     // Linux hasn't got Segoe UI Variable, so the rest goes to sans-serif there, which
@@ -332,9 +520,9 @@ export global Theme {
     // The window buttons: Windows' sizes (46 px wide, 10 px glyphs), the app's colours on its
     // ground; close turns Windows' red under the pointer. Inactive, the glyphs fade.
     out property <length> caption-w: 46px;
-    out property <color> caption-hover: pick(#FFFFFF0F, #00000009);
-    out property <color> caption-down: pick(#FFFFFF0A, #00000006);
-    out property <color> caption-off: pick(#FFFFFF5D, #0000005C);
+    out property <color> caption-hover: over(0.059, 0.035);
+    out property <color> caption-down: over(0.039, 0.024);
+    out property <color> caption-off: over(0.365, 0.361);
     out property <color> close-hover: #C42B1C;
     out property <color> close-down: #C42B1CE6;
     // The side panels' tabs keep clear of the window buttons over them: 8 px under the row.
@@ -384,6 +572,9 @@ export global Theme {
     out property <int> cards-per-row: 5;
     out property <length> card-gap: 20px;
     out property <length> card-text-gap: 8px;
+    // Card size in vertical grids (Settings › Window, and Library's tabs): 0 Compact, 1 Standard,
+    // 2 Large.
+    in-out property <int> card-size: 1;
 
     // Motion follows user actions only, then stops. Durations:
     out property <duration> t-hover: fading && !switching ? 100ms : 0ms;      // hover/press colour
@@ -456,6 +647,8 @@ export global Icons {
     out property <string> heart: "M12 19.5 C12 19.5 4 14.8 4 9.3 C4 6.9 5.9 5 8.2 5 C9.9 5 11.3 6 12 7.4 C12.7 6 14.1 5 15.8 5 C18.1 5 20 6.9 20 9.3 C20 14.8 12 19.5 12 19.5 Z";
     // History: a clock turning back, a ring open at the top left, its arrow, and the hands.
     out property <string> history: "M4.6 9 A8 8 0 1 1 4 12 M4.6 9 L4.4 5.5 M4.6 9 L8 8.6 M12 8 V12 L14.8 13.8";
+    // Stats: four bars of the nav stroke, their feet on one line.
+    out property <string> stats: "M5.5 19.5 V13.5 M10 19.5 V6.5 M14.5 19.5 V10 M19 19.5 V4.5";
     out property <string> plus: "M12 5.5 V18.5 M5.5 12 H18.5";
     // Dislike: a thumbs-down, the heart's neighbour wherever a song is rated ("Not for me" in
     // the bar, Now playing and the mini player; Dislike in the menus). Drawn in the heart's
@@ -466,6 +659,13 @@ export global Icons {
     // outer edge (half a stroke out), the hand and the cuff as two shapes a gap apart, so it
     // keeps the outline's size.
     out property <string> dislike-filled: "M7.4 3.55 H16.1 V14.45 H15.9 C15.75 14.55 15.65 14.7 15.55 14.85 L12.85 20 C12.6 20.35 12.3 20.45 12 20.45 C9.9 20.45 8.45 18.3 8.8 16.1 L9.15 14.45 H5.9 C4.2 14.45 3 12.95 3.33 11.2 L4.67 5.7 C5 4.4 6.1 3.55 7.4 3.55 Z M17.1 3.55 H18.6 C19.9 3.55 20.95 4.6 20.95 5.9 V12.1 C20.95 13.4 19.9 14.45 18.6 14.45 H17.1 Z";
+    // Save to library: a bookmark over the heart's box (6 to 18 across, 4.5 to 19.5 down),
+    // its notch at the foot; filled for a saved album, playlist or song, at the outline's
+    // outer edge (half a stroke out) as `dislike-filled` is.
+    out property <string> bookmark: "M7 4.5 H17 A1 1 0 0 1 18 5.5 V19.5 L12 15.6 L6 19.5 V5.5 A1 1 0 0 1 7 4.5 Z";
+    out property <string> bookmark-filled: "M7 3.55 H17 A1.95 1.95 0 0 1 18.95 5.5 V19.5 A0.95 0.95 0 0 1 17.48 20.3 L12 16.74 L6.52 20.3 A0.95 0.95 0 0 1 5.05 19.5 V5.5 A1.95 1.95 0 0 1 7 3.55 Z";
+    // A tick: Subscribed.
+    out property <string> tick: "M5.5 12.5 L10 17 L18.5 7.5";
     out property <string> gear: "M18.95 10.14 L21.51 10.66 L21.51 13.34 L18.95 13.86 L18.24 15.60 L19.67 17.78 L17.78 19.67 L15.60 18.24 L13.86 18.95 L13.34 21.51 L10.66 21.51 L10.14 18.95 L8.40 18.24 L6.22 19.67 L4.33 17.78 L5.76 15.60 L5.05 13.86 L2.49 13.34 L2.49 10.66 L5.05 10.14 L5.76 8.40 L4.33 6.22 L6.22 4.33 L8.40 5.76 L10.14 5.05 L10.66 2.49 L13.34 2.49 L13.86 5.05 L15.60 5.76 L17.78 4.33 L19.67 6.22 L18.24 8.40 Z M9 12 a3 3 0 1 0 6 0 a3 3 0 1 0 -6 0 Z";
     out property <string> chevron-left: "M14 6.5 L8.5 12 L14 17.5";
     out property <string> chevron-right: "M10 6.5 L15.5 12 L10 17.5";
@@ -488,6 +688,8 @@ export global Icons {
     // right and top to bottom, so it looks centred in a round button however it's judged. The
     // triangle sits on its centre of mass (a third of its width from its base).
     out property <string> queue: "M8 4.5 H16 M6 7.5 H18 M4.5 10.5 H19.5 V19.5 H4.5 Z M10.7 12.75 L14.7 15 L10.7 17.25 Z";
+    // Play next: move an upcoming track to the top of the queue.
+    out property <string> play-next: "M4 6 H12.5 M4 12 H12.5 M4 18 H12.5 M17 19 V5 M14 8 L17 5 L20 8";
     // The mini player: a window with a small one in its lower right corner, a stroke's
     // width and a half in from its edges.
     out property <string> mini-player: "M5.5 5.5 H18.5 A1.5 1.5 0 0 1 20 7 V17 A1.5 1.5 0 0 1 18.5 18.5 H5.5 A1.5 1.5 0 0 1 4 17 V7 A1.5 1.5 0 0 1 5.5 5.5 Z M11.5 11.5 H16.5 V15 H11.5 Z";
@@ -507,4 +709,11 @@ export global Icons {
     out property <string> reload: "M18.5 12 A6.5 6.5 0 1 1 16.5 7.3 M17 4.5 V8 H13.5";
     // A single note: the placeholder on empty covers.
     out property <string> note: "M11.5 17 V4.5 C13 6.5 17 6.5 17.5 10.5 M11.5 17 a2.5 2.5 0 1 1 -5 0 a2.5 2.5 0 1 1 5 0 Z";
+    // Card grid densities (Library's view capsule): 3×3 (Compact), 2×2 (Standard), 2×1 (Large),
+    // sharing the same outer 15 px rounded box on the 24 px stroke grid.
+    out property <string> grid-compact: "M6 4.5 H18 A1.5 1.5 0 0 1 19.5 6 V18 A1.5 1.5 0 0 1 18 19.5 H6 A1.5 1.5 0 0 1 4.5 18 V6 A1.5 1.5 0 0 1 6 4.5 Z M9.5 4.5 V19.5 M14.5 4.5 V19.5 M4.5 9.5 H19.5 M4.5 14.5 H19.5";
+    out property <string> grid-standard: "M6 4.5 H18 A1.5 1.5 0 0 1 19.5 6 V18 A1.5 1.5 0 0 1 18 19.5 H6 A1.5 1.5 0 0 1 4.5 18 V6 A1.5 1.5 0 0 1 6 4.5 Z M12 4.5 V19.5 M4.5 12 H19.5";
+    out property <string> grid-large: "M6 4.5 H18 A1.5 1.5 0 0 1 19.5 6 V18 A1.5 1.5 0 0 1 18 19.5 H6 A1.5 1.5 0 0 1 4.5 18 V6 A1.5 1.5 0 0 1 6 4.5 Z M12 4.5 V19.5";
+    // Library's List view beside them: two rows, each a small cover and its line.
+    out property <string> list-rows: "M6 4.5 H8 A1.5 1.5 0 0 1 9.5 6 V8 A1.5 1.5 0 0 1 8 9.5 H6 A1.5 1.5 0 0 1 4.5 8 V6 A1.5 1.5 0 0 1 6 4.5 Z M12.5 7 H19.5 M6 14.5 H8 A1.5 1.5 0 0 1 9.5 16 V18 A1.5 1.5 0 0 1 8 19.5 H6 A1.5 1.5 0 0 1 4.5 18 V16 A1.5 1.5 0 0 1 6 14.5 Z M12.5 17 H19.5";
 }

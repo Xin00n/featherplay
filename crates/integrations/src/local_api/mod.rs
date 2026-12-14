@@ -229,6 +229,13 @@ type Reply = Pin<Box<dyn Future<Output = Result<Response<Full<Bytes>>, Infallibl
 /// built once (generic over the handler, it was built per server: 33 KB more in the exe).
 type Handler = Arc<dyn Fn(Request<Incoming>) -> Reply + Send + Sync>;
 
+/// Spawns a local-API task behind a single boxed future type so tokio's task machinery is
+/// monomorphised once and folds with other crates under LTO.
+pub(super) fn spawn_boxed(task: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
+    let boxed: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(task);
+    tokio::spawn(boxed)
+}
+
 /// Serves `handle` on `sockets` on the current tokio runtime, `MAX_CONNECTIONS` at once
 /// between them. Returns where they listen and their accept tasks, which stop the server
 /// when aborted.
@@ -243,7 +250,7 @@ fn serve(
         socket.set_nonblocking(true)?;
         addresses.push(socket.local_addr()?);
         let listener = TcpListener::from_std(socket)?;
-        listeners.push(tokio::spawn(accept(
+        listeners.push(spawn_boxed(accept(
             listener,
             Arc::clone(&slots),
             Arc::clone(&handle),
@@ -267,7 +274,7 @@ async fn accept(listener: TcpListener, slots: Arc<Semaphore>, handle: Handler) {
             continue;
         };
         let handle = Arc::clone(&handle);
-        tokio::spawn(async move {
+        spawn_boxed(async move {
             let _slot = slot;
             let service = service_fn(move |req| handle(req));
             // An error is the client's (a bad request, a timeout, a reset): nothing to do.

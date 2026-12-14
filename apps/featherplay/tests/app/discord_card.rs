@@ -27,13 +27,7 @@ fn settings(width: u32, height: u32) -> Scene {
     scene.theme(true);
     scene.ui.global::<SettingsData>().set_discord(true);
     scene.settle();
-    // The sections below the fold are made one per frame after the page's first.
-    for _ in 0..4 {
-        w.take_snapshot().expect("snapshot");
-        std::thread::sleep(Duration::from_millis(2));
-        scene.settle_once();
-    }
-    scene.settle();
+    support::settle_settings(&scene);
     scene
 }
 
@@ -131,7 +125,7 @@ fn hovering_an_option_lights_the_part_of_the_card_it_changes() {
     // Tall enough for every option above the player bar whatever the body font: in Noto Sans
     // (Linux without Segoe UI) "Status text" sat under the bar at 3400, and the cards by topic
     // took it under the bar at 4000.
-    let scene = settings(1568, 4600);
+    let scene = settings(1568, 5200);
     let data = scene.ui.global::<SettingsData>();
     assert_eq!(data.get_discord_lit(), DiscordPart::None);
 
@@ -187,7 +181,7 @@ fn the_card_shows_the_account_picture_while_signed_in() {
     // Art for every fixture thumbnail, so the fixture account has a photo, as the sidebar's
     // account row shows it.
     crate::support::fixture_covers();
-    let scene = settings(1568, 4000);
+    let scene = settings(1568, 4300);
     assert!(
         shown(&scene, "Your profile picture").is_some(),
         "the card's avatar isn't the account's picture"
@@ -205,7 +199,7 @@ fn the_card_shows_the_account_picture_while_signed_in() {
 #[test]
 fn the_discord_group_ends_with_its_rows() {
     // Tall enough for the Local API group under Discord.
-    let scene = settings(1568, 4400);
+    let scene = settings(1568, 5400);
     let discord = panel(&scene, "Discord");
     let local_api = panel(&scene, "Local API");
     assert!(
@@ -240,7 +234,7 @@ fn the_discord_group_ends_with_its_rows() {
 #[test]
 fn a_narrow_window_has_the_options_without_the_card() {
     // 1100 wide: the page is 860 px, too narrow for both side by side.
-    let scene = settings(1100, 3800);
+    let scene = settings(1100, 4500);
     assert!(
         shown(&scene, "Discord preview").is_none()
             && shown(&scene, "Preview · how friends see you").is_none(),
@@ -265,7 +259,7 @@ fn a_narrow_window_has_the_options_without_the_card() {
 #[test]
 fn a_search_shows_the_rows_found_without_the_card() {
     // Tall enough for the whole Discord group on screen (as the hover test).
-    let scene = settings(1568, 4600);
+    let scene = settings(1568, 4800);
     assert!(
         shown(&scene, "Discord preview").is_some(),
         "no card to start with"
@@ -299,7 +293,7 @@ fn the_card_sits_beside_the_options_from_the_default_window_size_up() {
     // 1280 wide is the size the window opens at: the page is 1040 px past the sidebar. And
     // at every width from there up, the ones where the section index has come in and taken
     // its room from the column too, and 1568, the wide window of the snapshots.
-    let height = 4400;
+    let height = 4700;
     let scene = settings(1280, height);
     let w = scene.ui.window();
     for width in (1280..=1600).step_by(20).chain([1568]) {
@@ -403,4 +397,139 @@ fn the_card_keeps_its_end_on_the_page_in_a_short_window() {
         card.max_y() <= bar_top && card.max_y() > bar_top - 80.0,
         "the card {card:?} doesn't end just above the player bar, at {bar_top}"
     );
+}
+
+#[test]
+fn custom_app_id_validates_and_updates_the_preview_card() {
+    let scene = settings(1568, 5200);
+    let data = scene.ui.global::<SettingsData>();
+
+    // Visible even when Discord is off and unavailable (e.g. a build without a compiled-in ID).
+    data.set_discord(false);
+    data.set_discord_state(DiscordState::Unavailable);
+    scene.settle();
+    assert!(
+        shown(&scene, "Custom app ID").is_some(),
+        "Custom app ID row should stay visible while Discord is unavailable"
+    );
+    assert!(shown(&scene, "Listening to featherplay").is_some());
+
+    // Invalid ID shows an inline error and leaves the active custom app ID and preview untouched.
+    data.invoke_discord_custom_app_id_entered("not-an-id".into());
+    scene.settle();
+    assert!(!data.get_discord_custom_app_id_error().is_empty());
+    assert_eq!(data.get_discord_custom_app_id(), "");
+    assert!(shown(&scene, "Listening to featherplay").is_some());
+
+    // Valid snowflake ID clears the error, activates the custom ID and updates the preview card.
+    data.set_discord(true);
+    data.set_discord_state(DiscordState::Connected);
+    data.invoke_discord_custom_app_id_entered(" 123456789012345678 ".into());
+    scene.settle();
+    assert_eq!(data.get_discord_custom_app_id_error(), "");
+    assert_eq!(data.get_discord_custom_app_id(), "123456789012345678");
+    assert_eq!(data.get_discord_custom_app_id_input(), "123456789012345678");
+    assert!(shown(&scene, "Listening to Custom app").is_some());
+    assert!(shown(&scene, "Listening to featherplay").is_none());
+
+    // Clearing restores the default app label on the preview card.
+    data.invoke_discord_custom_app_id_entered("".into());
+    scene.settle();
+    assert_eq!(data.get_discord_custom_app_id(), "");
+    assert_eq!(data.get_discord_custom_app_id_input(), "");
+    assert_eq!(data.get_discord_custom_app_id_error(), "");
+    assert!(shown(&scene, "Listening to featherplay").is_some());
+}
+
+fn send_key(scene: &Scene, text: &str) {
+    let w = scene.ui.window();
+    w.dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+    w.dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+    scene.settle();
+}
+
+#[test]
+fn custom_app_id_controls_stay_put_and_do_not_error_on_blur() {
+    let scene = settings(1280, 5200);
+    let data = scene.ui.global::<SettingsData>();
+    for width in [1280u32, 1920u32] {
+        support::resize(scene.ui.window(), width, 5200);
+        data.invoke_discord_custom_app_id_entered("".into());
+        scene.settle();
+        let field = || {
+            shown_as(&scene, Some(AccessibleRole::TextInput), "Custom app ID")
+                .expect("Custom app ID field")
+        };
+        let apply = || {
+            shown_as(&scene, Some(AccessibleRole::Button), "Apply custom app ID")
+                .expect("Apply custom app ID button")
+        };
+        let clear = || {
+            shown_as(&scene, Some(AccessibleRole::Button), "Clear custom app ID")
+                .expect("Clear custom app ID button")
+        };
+
+        let (field_before, apply_before, clear_before) = (field(), apply(), clear());
+
+        // Focus the field and type a character: none of the controls shift.
+        let fc = field_before.center();
+        support::click(&scene, LogicalPosition::new(fc.x, fc.y));
+        scene.settle();
+        send_key(&scene, "a");
+        assert_eq!(data.get_discord_custom_app_id_input(), "a");
+        assert_eq!(
+            field(),
+            field_before,
+            "{width} px: Custom app ID field moved while typing"
+        );
+        assert_eq!(
+            apply(),
+            apply_before,
+            "{width} px: Apply moved while typing"
+        );
+        assert_eq!(
+            clear(),
+            clear_before,
+            "{width} px: Clear moved while typing"
+        );
+
+        // Clicking away blurs without raising a bogus validation error. Away is the row's own
+        // empty space left of the field: a window corner holds the title bar on Windows but
+        // the sidebar's controls on Linux.
+        let away = LogicalPosition::new(field_before.origin.x - 24.0, fc.y);
+        support::click(&scene, away);
+        scene.settle();
+        assert_eq!(
+            data.get_discord_custom_app_id_error(),
+            "",
+            "{width} px: blurring raised an unexpected validation error"
+        );
+        assert_eq!(data.get_discord_custom_app_id_input(), "a");
+
+        // Focusing again and clicking Clear directly clears cleanly without a blur-error race.
+        support::click(&scene, LogicalPosition::new(fc.x, fc.y));
+        scene.settle();
+        let cc = clear_before.center();
+        support::click(&scene, LogicalPosition::new(cc.x, cc.y));
+        scene.settle();
+        assert_eq!(data.get_discord_custom_app_id_input(), "");
+        assert_eq!(data.get_discord_custom_app_id_error(), "");
+        assert_eq!(data.get_discord_custom_app_id(), "");
+
+        // Submitting an invalid ID via Enter shows an error; typing again clears it immediately.
+        support::click(&scene, LogicalPosition::new(fc.x, fc.y));
+        scene.settle();
+        send_key(&scene, "x");
+        send_key(&scene, "\n");
+        assert!(
+            !data.get_discord_custom_app_id_error().is_empty(),
+            "{width} px: pressing Enter on invalid ID should show an error"
+        );
+        send_key(&scene, "1");
+        assert_eq!(
+            data.get_discord_custom_app_id_error(),
+            "",
+            "{width} px: editing the field should immediately clear stale validation errors"
+        );
+    }
 }

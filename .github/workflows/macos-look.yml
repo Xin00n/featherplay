@@ -1,0 +1,105 @@
+name: macOS look
+
+# For maintainers without a Mac: builds featherplay on a macOS runner, draws the main pages
+# offscreen with `--snapshot --fixtures` (dark and light, at the house style's widths and once
+# at Retina scale), then starts the real app for a few seconds and captures the runner's
+# screen. Everything is uploaded as the run's `macos-look` artifact. Nothing here signs in.
+#
+# With `debug` on, a failed step opens a tmate shell on the runner for up to an hour. Only the
+# SSH keys on the GitHub profile of whoever started the run can connect
+# (`limit-access-to-actor`): the address shows in the log, which anyone can read.
+
+on:
+  workflow_dispatch:
+    inputs:
+      debug:
+        description: "On a failure, open a shell on the runner (tmate, your SSH keys only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-look
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  look:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+
+      - name: Build
+        run: cargo build --release -p featherplay
+
+      - name: Pages
+        shell: bash
+        run: |
+          exe=target/release/featherplay
+          out="$RUNNER_TEMP/look"
+          export FEATHERPLAY_HOME="$RUNNER_TEMP/featherplay-home"
+          mkdir -p "$out" "$FEATHERPLAY_HOME"
+          pages="home now-playing now-playing-lyrics-full library album artist search settings
+                 mini-player quick-search desktop-lyrics"
+          failed=0
+          for page in $pages; do
+            for theme in dark light; do
+              for size in 1100x760 1568x980 2560x1440; do
+                "$exe" --snapshot "$page" --fixtures --theme "$theme" --size "$size" \
+                  --out "$out/$page-$theme-$size.png" || { echo "::warning::$page $theme $size failed"; failed=1; }
+              done
+              "$exe" --snapshot "$page" --fixtures --theme "$theme" --size 1280x800 --scale 2 \
+                --out "$out/$page-$theme-1280x800@2x.png" || { echo "::warning::$page $theme @2x failed"; failed=1; }
+            done
+          done
+          ls "$out" | wc -l
+          exit $failed
+
+      - name: The app itself
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/look"
+          export FEATHERPLAY_HOME="$RUNNER_TEMP/featherplay-live"
+          mkdir -p "$out" "$FEATHERPLAY_HOME"
+          target/release/featherplay > "$out/live.log" 2>&1 &
+          pid=$!
+          sleep 15
+          screencapture -x "$out/live-screen.png"
+          kill "$pid" || true
+          wait "$pid" || true
+          find "$FEATHERPLAY_HOME" -name '*.log' -exec cp {} "$out/" \;
+
+      - name: Upload
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-look
+          path: ${{ runner.temp }}/look
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Debug shell
+        if: ${{ failure() && inputs.debug }}
+        uses: mxschmitt/action-tmate@35b54afac29c97fb54faba5b513f8fbd1882f113 # v3.24
+        timeout-minutes: 60
+        with:
+          limit-access-to-actor: true

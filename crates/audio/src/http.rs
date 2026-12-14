@@ -31,6 +31,7 @@ pub(crate) fn stream_client(read_timeout: Duration) -> reqwest::Result<reqwest::
     featherplay_proxy::client()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(read_timeout)
+        .pool_max_idle_per_host(4)
         .build()
 }
 

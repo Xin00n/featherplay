@@ -25,8 +25,13 @@ it.
   somewhere else (a file, a log, a request to the wrong host), is in scope.
 - What some features keep on your PC, and send nowhere: the lyrics' timing and the lyrics
   you picked, per song (`lyrics.json` in the settings folder: video ids and LRCLIB's words,
-  nothing about your account); the quick search's last five picks (`quick-search.json` in the
-  cache folder); the desktop lyrics' place on screen (in `settings.toml`); and, with **Start when you sign in** on, the entry the
+  nothing about your account); the listening history for the Stats page
+  (`stats/plays-YYYY-MM.jsonl` in the settings folder); the quick search's last five picks
+  (`quick-search.json` in the cache folder); the desktop lyrics' place on screen, any custom
+  Discord app ID, and any custom proxy URL (in `settings.toml`; proxy credentials, if you
+  enter them, are redacted from logs, passed to yt-dlp through environment variables rather
+  than command-line arguments, and withheld from browser and WebView2 sign-in flags); and,
+  with **Start when you sign in** on, the entry the
   system runs at sign-in (the `featherplay` value under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, or
   `~/.config/autostart/dev.candygoogy.featherplay.desktop`), which starts the exe or AppImage
@@ -34,8 +39,10 @@ it.
   that entry start something other than featherplay, is in scope.
 - Where the YouTube Music session goes. featherplay sends it only to YouTube Music,
   itself, never to yt-dlp, and writes it to no file. Songs' streams are looked up without
-  it; only a song YouTube restricts by age, which the anonymous lookup refuses, is looked
-  up once more as the signed-in account (`signed_step` in `crates/streams/src/chain.rs`).
+  it; only a song YouTube restricts by age (`signed_step` in `crates/streams/src/chain.rs`),
+  or a lookup that hits YouTube's bot check on a VPN or proxy (`bot_check_step`, remembered
+  for 30 minutes on that route and cleared when the proxy or DNS setting changes), is looked
+  up once more as the signed-in account.
   A way to make the session reach anyone else, or go with any other lookup, is in scope.
 - The browser sign-in's temporary profile. "Use Microsoft Edge" (or Google Chrome, Brave or
   Vivaldi; on Linux Chromium and Firefox too) runs that browser with a new profile in
@@ -86,7 +93,7 @@ Out of scope:
 - Problems in YouTube Music, Google sign-in, WebView2, yt-dlp or Deno themselves. Report
   those to their projects.
 - Programs that already run as your user. They can read Credential Manager entries or the
-  keyring like any saved password, and the temporary cookie file too, and featherplay can't
+  keyring like any saved password, as well as `settings.toml`, and featherplay can't
   prevent it.
 - The Last.fm API key and secret built into the release. Any desktop Last.fm client has to
   ship its pair inside the program, where anyone can extract it, so they aren't secret. The

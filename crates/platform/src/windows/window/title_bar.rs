@@ -32,9 +32,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SET_WINDOW_POS_FLAGS, SIZE_MAXIMIZED,
     SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SendMessageW, SetWindowPos, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WA_INACTIVE,
-    WM_ACTIVATE, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONUP,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_SYSCOMMAND, WS_CAPTION,
+    WM_ACTIVATE, WM_DPICHANGED, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    WM_NCRBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_SYSCOMMAND, WS_CAPTION,
 };
 
 use super::Handle;
@@ -66,6 +66,10 @@ pub struct CaptionState {
 struct Own {
     /// The app draws the title bar; off, it's Windows' own again.
     on: Cell<bool>,
+    /// The bar's logical height, used with the window's DPI to skip `bar` for points below it.
+    bar_height: f32,
+    /// Conservative upper bound of the bar's height in physical pixels for the current DPI.
+    bar_height_px: Cell<i32>,
     bar: Box<dyn Fn() -> TitleBar>,
     changed: Box<dyn Fn(CaptionState)>,
     state: Cell<CaptionState>,
@@ -84,20 +88,38 @@ impl Own {
     }
 }
 
+/// Conservative physical pixel height of a logical `bar_height` at `dpi` (0 falls back to 96).
+fn height_for_dpi(logical: f32, dpi: u32) -> i32 {
+    if !logical.is_finite() || logical <= 0.0 {
+        return 0;
+    }
+    let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+    (logical * scale).ceil() as i32
+}
+
 /// Lets the app draw the window's title bar while `on`: the caption leaves the frame, and
-/// `bar` (asked at each hit test, physical pixels) says where the controls and the window
-/// buttons are in the app's bar. `changed` hears the buttons' hover and press, and whether the
+/// `bar` (asked on hit tests inside `bar_height`, physical pixels) says where the controls and
+/// the window buttons are in the app's bar. `bar_height` is the bar's height in logical pixels,
+/// scaled with the window's DPI so `WM_NCHITTEST` below the bar returns `HTCLIENT` without
+/// calling `bar`. `changed` hears the buttons' hover and press, and whether the
 /// window is active and maximised, as they change (from the window procedure: keep it short).
 /// Off, the window keeps Windows' title bar until `set_own_title_bar` turns it on.
 pub fn own_title_bar(
     h: Handle,
     on: bool,
+    bar_height: f32,
     bar: impl Fn() -> TitleBar + 'static,
     changed: impl Fn(CaptionState) + 'static,
 ) -> Result<(), String> {
     let hwnd = h.hwnd();
     // SAFETY: handle-only reads.
-    let (active, maximised) = unsafe { (GetForegroundWindow() == hwnd, IsZoomed(hwnd).as_bool()) };
+    let (active, maximised, dpi) = unsafe {
+        (
+            GetForegroundWindow() == hwnd,
+            IsZoomed(hwnd).as_bool(),
+            GetDpiForWindow(hwnd),
+        )
+    };
     let state = CaptionState {
         hover: None,
         pressed: None,
@@ -106,6 +128,8 @@ pub fn own_title_bar(
     };
     let own = Own {
         on: Cell::new(on),
+        bar_height,
+        bar_height_px: Cell::new(height_for_dpi(bar_height, dpi)),
         bar: Box::new(bar),
         changed: Box::new(changed),
         state: Cell::new(state),
@@ -270,6 +294,15 @@ unsafe extern "system" fn title_proc(
         WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => (own.changed)(own.state.get()),
         WM_SIZE if wparam.0 as u32 != SIZE_MINIMIZED => {
             own.update(|s| s.maximised = wparam.0 as u32 == SIZE_MAXIMIZED);
+            // SAFETY: a handle-only read.
+            own.bar_height_px
+                .set(height_for_dpi(own.bar_height, unsafe {
+                    GetDpiForWindow(hwnd)
+                }));
+        }
+        WM_DPICHANGED => {
+            own.bar_height_px
+                .set(height_for_dpi(own.bar_height, (wparam.0 & 0xffff) as u32));
         }
         _ => {}
     }
@@ -324,6 +357,9 @@ unsafe extern "system" fn title_proc(
             // SAFETY: a handle and a point on the stack; a stale handle leaves it as it was.
             if !unsafe { ScreenToClient(hwnd, &mut p) }.as_bool() {
                 return hit;
+            }
+            if p.y < 0 || p.y >= own.bar_height_px.get() {
+                return LRESULT(HTCLIENT as isize);
             }
             // SAFETY: a handle-only read.
             let edge = if unsafe { IsZoomed(hwnd) }.as_bool() {
@@ -549,14 +585,20 @@ mod tests {
         let (outer, before) = rects(h);
         let seen = Rc::new(Cell::new(None));
         let s = seen.clone();
+        let calls = Rc::new(Cell::new(0usize));
+        let c = calls.clone();
         own_title_bar(
             Handle::from_hwnd(h),
             true,
-            || TitleBar {
-                height: 48,
-                buttons_x: 600,
-                button_w: 46,
-                controls: vec![(100, 200)],
+            48.0,
+            move || {
+                c.set(c.get() + 1);
+                TitleBar {
+                    height: 48,
+                    buttons_x: 600,
+                    button_w: 46,
+                    controls: vec![(100, 200)],
+                }
             },
             move |state| s.set(Some(state)),
         )
@@ -587,6 +629,13 @@ mod tests {
         assert_eq!(hit(650, 20), HTMAXBUTTON);
         assert_eq!(hit(50, 1), HTTOP);
         assert_eq!(hit(50, 100), HTCLIENT);
+        let before_below = calls.get();
+        assert_eq!(hit(50, 300), HTCLIENT);
+        assert_eq!(
+            calls.get(),
+            before_below,
+            "points below the bar return HTCLIENT without calling bar()"
+        );
 
         set_own_title_bar(Handle::from_hwnd(h), false).expect("off");
         assert_eq!(rects(h).1, before, "Windows' caption is back");
@@ -602,6 +651,7 @@ mod tests {
         own_title_bar(
             Handle::from_hwnd(h),
             true,
+            48.0,
             || TitleBar {
                 height: 48,
                 buttons_x: 600,

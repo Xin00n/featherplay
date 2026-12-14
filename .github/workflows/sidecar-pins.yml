@@ -7,14 +7,15 @@ name: Sidecar pins
 # one) when Deno is a minor version or more behind, or the yt-dlp pin is more than
 # YTDLP_MAX_DAYS older than the latest yt-dlp. Moving a pin means changing its URL and
 # SHA256 together, from that release's own checksum file; this checks each GitHub pin
-# against that file. There are pins for Windows (x64, ARM64) and Linux (x86_64, aarch64).
+# against that file. There are pins for Windows (x64, ARM64), Linux (x86_64, aarch64) and
+# macOS (x86_64, aarch64; one universal yt-dlp build, pinned for each).
 #
 # Each file has a second source, for when GitHub can't be reached: yt-dlp from the site
 # (`ytdlp_mirror`, the same file and pin, put there by the site's build, which reads the pins)
 # and Deno from dl.deno.land (`deno_cdn_url`, whose zips have their own `deno_cdn_sha256`).
-# yt-dlp's Linux builds have none (`ytdlp_mirror: None`): they're over the site's 25 MiB a
-# file. This checks the second sources are at the pinned releases and serve files that match
-# their pins. After moving a yt-dlp pin, deploy the site, or the mirror check fails until
+# yt-dlp's Linux and macOS builds have none (`ytdlp_mirror: None`): they're over the site's
+# 25 MiB a file. This checks the second sources are at the pinned releases and serve files
+# that match their pins. After moving a yt-dlp pin, deploy the site, or the mirror check fails until
 # it's done.
 
 on:
@@ -54,8 +55,9 @@ jobs:
           set -euo pipefail
           file=crates/streams/src/sidecars.rs
           # One pin per system and architecture (Windows x64 and ARM64, Linux x86_64 and
-          # aarch64) and source (GitHub and the second one), always at the same release: more
-          # than one version of either means a pin was moved without the others.
+          # aarch64, macOS x86_64 and aarch64) and source (GitHub and the second one), always
+          # at the same release: more than one version of either means a pin was moved
+          # without the others.
           ytdlp_pins=$(grep -oP '(yt-dlp/releases/download|/helpers/yt-dlp)/\K[0-9][0-9.]*(?=/)' "$file" | sort -u || true)
           deno_pins=$(grep -oP '(denoland/deno/releases/download|dl\.deno\.land/release)/v\K[0-9][0-9.]*(?=/)' "$file" | sort -u || true)
           for pins in "yt-dlp:$ytdlp_pins" "Deno:$deno_pins"; do
@@ -123,8 +125,8 @@ jobs:
             print "$1 $2\n" while /ytdlp_url:\s*"([^"]+)",\s*ytdlp_sha256:\s*"(\w+)"/g;
             print "$1 $2\n" while /deno_url:\s*"([^"]+)",\s*deno_sha256:\s*"(\w+)"/g;
           ' "$file")
-          if [ "$(printf '%s\n' "$pairs" | grep -c .)" -ne 8 ]; then
-            echo "::error::expected 8 GitHub pins in $file, found: $pairs"
+          if [ "$(printf '%s\n' "$pairs" | grep -c .)" -ne 12 ]; then
+            echo "::error::expected 12 GitHub pins in $file, found: $pairs"
             exit 1
           fi
           failed=0
@@ -155,13 +157,13 @@ jobs:
         run: |
           set -euo pipefail
           file=crates/streams/src/sidecars.rs
-          # Windows' two yt-dlp mirrors and the four Deno zips on dl.deno.land.
+          # Windows' two yt-dlp mirrors and the six Deno zips on dl.deno.land.
           pairs=$(perl -0ne '
             print "$2 $1\n" while /ytdlp_sha256:\s*"(\w+)",\s*ytdlp_mirror:\s*Some\(\s*"([^"]+)"/g;
             print "$1 $2\n" while /deno_cdn_url:\s*"([^"]+)",\s*deno_cdn_sha256:\s*"(\w+)"/g;
           ' "$file")
-          if [ "$(printf '%s\n' "$pairs" | grep -c .)" -ne 6 ]; then
-            echo "::error::expected 6 second-source pins in $file, found: $pairs"
+          if [ "$(printf '%s\n' "$pairs" | grep -c .)" -ne 8 ]; then
+            echo "::error::expected 8 second-source pins in $file, found: $pairs"
             exit 1
           fi
           failed=0

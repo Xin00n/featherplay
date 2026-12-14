@@ -94,12 +94,27 @@ impl Coeffs {
     }
 
     /// One sample through the section with state `s`.
+    #[cfg(test)]
     #[inline]
     pub fn run(&self, s: &mut [f64; 2], x: f64) -> f64 {
         let y = self.b0 * x + s[0];
         s[0] = self.b1 * x - self.a1 * y + s[1];
         s[1] = self.b2 * x - self.a2 * y;
         y
+    }
+
+    /// Filters `buf` in place with state `s`, keeping state and coefficients in registers.
+    pub fn run_slice(&self, s: &mut [f64; 2], buf: &mut [f64]) {
+        let [mut s0, mut s1] = *s;
+        let (b0, b1, b2, a1, a2) = (self.b0, self.b1, self.b2, self.a1, self.a2);
+        for x in buf {
+            let v = *x;
+            let y = b0 * v + s0;
+            s0 = b1 * v - a1 * y + s1;
+            s1 = b2 * v - a2 * y;
+            *x = y;
+        }
+        *s = [s0, s1];
     }
 }
 

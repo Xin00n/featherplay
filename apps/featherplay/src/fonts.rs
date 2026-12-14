@@ -129,3 +129,54 @@ pub fn append(collection: &mut fontique::Collection) {
     }
     collection.set_fallbacks(han, families.into_iter());
 }
+
+/// The window has shown nothing for a while (`memory::let_go_of_kept`): the renderer lets go
+/// of the typefaces of the fonts no text draws with any more (a fallback font met in a title
+/// since gone), never the UI's own (`Theme`'s display and body families, and the default
+/// sans-serif ones), and fontique of its hold on their files. A font a text on screen uses
+/// stays, so the frames after a restore draw at once. Returns how many typefaces went.
+pub fn let_go(ctx: &crate::app::Ctx) -> usize {
+    use crate::ui::Theme;
+    use slint::ComponentHandle;
+
+    let Some(ui) = ctx.window() else { return 0 };
+    let theme = ui.global::<Theme>();
+    let families = [theme.get_display_font(), theme.get_body_font()];
+    with_global_context(
+        || Err(PlatformError::NoPlatform),
+        |slint_ctx| {
+            let mut fonts = slint_ctx.font_context().borrow_mut();
+            let fontique_ctx = &mut fonts.inner;
+            let (collection, source_cache) =
+                (&mut fontique_ctx.collection, &mut fontique_ctx.source_cache);
+            let mut ids: Vec<_> = families
+                .iter()
+                .filter_map(|name| collection.family_id(name))
+                .collect();
+            for generic in [
+                fontique::GenericFamily::SansSerif,
+                fontique::GenericFamily::SystemUi,
+            ] {
+                ids.extend(collection.generic_families(generic).next());
+            }
+            let keep: Vec<u64> = ids
+                .into_iter()
+                .filter_map(|id| collection.family(id))
+                .flat_map(|family| {
+                    family
+                        .fonts()
+                        .iter()
+                        .filter_map(|font| source_cache.get(font.source()))
+                        .map(|blob| blob.id())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            // fontique's own references first, so what's left of a file's is what draws with
+            // it (a weak one stays shared: a file still drawn with is handed out again, never
+            // opened twice).
+            source_cache.prune(0, false);
+            i_slint_renderer_skia::release_fonts(&|blob| keep.contains(&blob))
+        },
+    )
+    .unwrap_or(0)
+}

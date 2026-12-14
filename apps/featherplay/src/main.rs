@@ -14,7 +14,7 @@
 //! Debug flags: `--play <videoId>`, `--volume <0..1>` (this run only), `--start-at <secs>`,
 //! `--timing` (prints `first_frame_ms=<n>`), and the offscreen render
 //! `--snapshot <page> --fixtures [--theme dark|light] [--size WxH] [--scale F] [--queue]
-//! [--drawer] [--volume-popup] [--hover X,Y | --press X,Y] [--hold-loading | --hold-error] [--signed-out] [--track N] [--shuffle] [--language CODE] --out <png>`.
+//! [--drawer] [--volume-popup] [--hover X,Y | --press X,Y] [--hold-loading | --hold-error] [--signed-out] [--track N] [--shuffle] [--visualizer blocks|line] [--palette NAME] [--language CODE] --out <png>`.
 //! `--unregister` removes the Start menu shortcut and registry entry that a normal start
 //! adds so the media card names the app (`identity`), then exits.
 //! `--preprocess-player`, alone, is how featherplay starts itself to preprocess a new
@@ -44,11 +44,11 @@ use featherplay::snapshot::{self, Hold, PAGES, SnapshotOptions};
 use featherplay::{autostart, identity, language};
 use featherplay_controller::diagnostics;
 use featherplay_core::model::TrackId;
-use featherplay_store::Paths;
+use featherplay_store::{BarVisualizer, ColourTheme, Paths};
 
 const USAGE: &str = "usage: featherplay [--autostart] [--play <videoId>] [--volume <0..1>] [--start-at <secs>] [--timing] [--quick-search]
        featherplay --unregister
-       featherplay --snapshot <page> --fixtures [--theme dark|light] [--size WxH] [--scale F] [--queue] [--drawer] [--volume-popup] [--hover X,Y | --press X,Y] [--hold-loading | --hold-error] [--signed-out] [--track N] [--shuffle] [--language CODE] --out <png>";
+       featherplay --snapshot <page> --fixtures [--theme dark|light] [--size WxH] [--scale F] [--queue] [--drawer] [--volume-popup] [--hover X,Y | --press X,Y] [--hold-loading | --hold-error] [--signed-out] [--track N] [--shuffle] [--visualizer blocks|line] [--palette NAME] [--language CODE] --out <png>";
 
 enum Mode {
     App(Options, AppOptions),
@@ -73,6 +73,9 @@ fn parse_args() -> Result<Mode, String> {
     let mut hold = Hold::None;
     let mut track = 0;
     let mut shuffle = false;
+    let mut visualizer = BarVisualizer::Off;
+    let mut colour_theme = ColourTheme::Default;
+    let mut backdrop = 0;
     let mut lang = String::new();
     let mut out: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
@@ -153,6 +156,33 @@ fn parse_args() -> Result<Mode, String> {
                 })?;
             }
             "--shuffle" => shuffle = true,
+            "--palette" => {
+                let name = value("--palette")?;
+                colour_theme = ColourTheme::ALL
+                    .into_iter()
+                    .find(|&t| featherplay::palettes::key(t) == name)
+                    .ok_or_else(|| {
+                        let keys: Vec<_> = ColourTheme::ALL
+                            .into_iter()
+                            .map(featherplay::palettes::key)
+                            .collect();
+                        format!("--palette takes {}", keys.join(", "))
+                    })?;
+            }
+            "--visualizer" => {
+                visualizer = match value("--visualizer")?.as_str() {
+                    "blocks" => BarVisualizer::Blocks,
+                    "line" => BarVisualizer::Line,
+                    _ => return Err("--visualizer takes blocks or line".into()),
+                };
+            }
+            "--backdrop" => {
+                backdrop = match value("--backdrop")?.as_str() {
+                    "mica" => 1,
+                    "mica-alt" => 2,
+                    _ => return Err("--backdrop takes mica or mica-alt".into()),
+                }
+            }
             "--language" => {
                 lang = value("--language")?;
                 if !(lang == "en" || language::bundled().contains(&lang.as_str())) {
@@ -195,6 +225,9 @@ fn parse_args() -> Result<Mode, String> {
         hold,
         track,
         shuffle,
+        visualizer,
+        colour_theme,
+        backdrop,
         language: lang,
         out,
     }))
@@ -252,4 +285,47 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Skia's shader compiles on the GPU renderer, through the disk cache of compiled shaders
+/// (`featherplay_platform::shader_cache`). Defined in the exe's own code, this is the
+/// `D3DCompile` the linker binds Skia's call to, so the import library's (FXC in
+/// `d3dcompiler_47.dll`) isn't linked; the cache loads FXC itself, when a shader is
+/// compiled. (The tests' programs, without this, call FXC directly.)
+///
+/// # Safety
+/// `D3DCompile`'s (d3dcompiler.h).
+#[cfg(all(windows, feature = "gpu"))]
+#[unsafe(no_mangle)]
+#[allow(non_snake_case, clippy::too_many_arguments)]
+unsafe extern "system" fn D3DCompile(
+    source: *const std::ffi::c_void,
+    source_len: usize,
+    source_name: *const std::ffi::c_char,
+    defines: *const std::ffi::c_void,
+    include: *mut std::ffi::c_void,
+    entry: *const std::ffi::c_char,
+    target: *const std::ffi::c_char,
+    flags1: u32,
+    flags2: u32,
+    code: *mut *mut std::ffi::c_void,
+    errors: *mut *mut std::ffi::c_void,
+) -> i32 {
+    // SAFETY: the caller's arguments, which are `D3DCompile`'s.
+    unsafe {
+        featherplay_platform::shader_cache::d3d_compile(
+            source,
+            source_len,
+            source_name,
+            defines,
+            include,
+            entry,
+            target,
+            flags1,
+            flags2,
+            code,
+            errors,
+        )
+    }
+    .0
 }

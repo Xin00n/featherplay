@@ -81,15 +81,26 @@ impl Equalizer {
         if self.active == 0 {
             return;
         }
+        const CHUNK: usize = 64;
         let order = &self.order[..self.active];
         let channels = self.state.len();
-        for frame in buf.chunks_exact_mut(channels) {
-            for (s, st) in frame.iter_mut().zip(self.state.iter_mut()) {
-                let mut x = f64::from(*s) * self.preamp;
-                for &k in order {
-                    x = self.coeffs[k].run(&mut st[k], x);
+        let preamp = self.preamp;
+        let mut lane = [0.0f64; CHUNK];
+        for chunk in buf.chunks_mut(CHUNK * channels) {
+            let frames = chunk.len() / channels;
+            if frames == 0 {
+                break;
+            }
+            for (c, st) in self.state.iter_mut().enumerate() {
+                for (i, dst) in lane[..frames].iter_mut().enumerate() {
+                    *dst = f64::from(chunk[i * channels + c]) * preamp;
                 }
-                *s = x as f32;
+                for &k in order {
+                    self.coeffs[k].run_slice(&mut st[k], &mut lane[..frames]);
+                }
+                for (i, &v) in lane[..frames].iter().enumerate() {
+                    chunk[i * channels + c] = v as f32;
+                }
             }
         }
         for st in &mut self.state {

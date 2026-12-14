@@ -89,6 +89,7 @@ export global LyricsIcons {
     out property <string> unlock: "M7 10.5 H17 A1.5 1.5 0 0 1 18.5 12 V18 A1.5 1.5 0 0 1 17 19.5 H7 A1.5 1.5 0 0 1 5.5 18 V12 A1.5 1.5 0 0 1 7 10.5 Z M8.5 10.5 V8 A3.5 3.5 0 0 1 15.2 6.6";
     out property <string> immersive: "M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15";
     out property <string> words: "M4 7.5 H8.5 M11 7.5 H20 M4 12 H12 M14.5 12 H20 M4 16.5 H10";
+    out property <string> glow: "M12 3.5 L14 9.5 L20.5 12 L14 14.5 L12 20.5 L10 14.5 L3.5 12 L10 9.5 Z";
 }
 
 // A text size: an A at that size, the chosen one on the accent's tonal fill.
@@ -269,11 +270,11 @@ export component LyricsMenuLayer inherits Rectangle {
     // The panel stays instantiated so it can fold away (`MenuPanel`). It unfolds downward,
     // under the ⋯.
     property <bool> open: LyricsMenu.open;
-    // Closed by Escape: keyboard actions don't animate.
-    property <bool> snap: false;
+    // Closed by Escape: it folds quicker (`MenuPanel.quick`).
+    property <bool> quick: false;
     changed open => {
         if root.open {
-            root.snap = false;
+            root.quick = false;
             keys.focus();
         }
     }
@@ -302,7 +303,7 @@ export component LyricsMenuLayer inherits Rectangle {
         // takes the card's and its last row hangs below the card's bottom edge.
         open: root.open;
         up: false;
-        snap: root.snap;
+        quick: root.quick;
         full-h: lay.preferred-height + 2 * root.pad;
         x: max(8px, LyricsMenu.anchor-right - root.w);
         y: LyricsMenu.anchor-y;
@@ -316,7 +317,7 @@ export component LyricsMenuLayer inherits Rectangle {
             enabled: root.open;
             key-pressed(e) => {
                 if e.text == Key.Escape {
-                    root.snap = true;
+                    root.quick = true;
                     root.close();
                     return accept;
                 }
@@ -433,6 +434,16 @@ export component LyricsMenuLayer inherits Rectangle {
                 toggled(on) => {
                     root.close();
                     SettingsData.toggled(SettingKey.lyrics-word-timed, on);
+                }
+            }
+            // Lyrics glow and depth on and off: kept open so the user can watch the lyrics update live.
+            if SettingsData.on-windows: SwitchRow {
+                icon: LyricsIcons.glow;
+                label: @tr("Lyrics glow and depth");
+                detail: @tr("Soft glow on sung words and blurred background lines");
+                checked: SettingsData.lyrics-effects;
+                toggled(on) => {
+                    SettingsData.toggled(SettingKey.lyrics-effects, on);
                 }
             }
             // Desktop lyrics on and off, as Settings' row does (not where the desktop can't
@@ -606,20 +617,24 @@ component MatchRow inherits Rectangle {
             width: 72px;
             spacing: 4px;
             alignment: start;
-            if root.m.in-use: Icon {
-                y: (parent.height - self.height) / 2;
-                width: 16px;
-                height: 16px;
-                commands: LyricsIcons.check;
-                stroke: Theme.text1;
-                stroke-width: 2px;
-            }
-            if root.m.in-use: Body {
-                text: @tr("In use");
-                font-size: Theme.t-meta;
-                font-weight: 600;
-                color: Theme.text1;
-                vertical-alignment: center;
+            // Shown together: one `if` for the mark and its word.
+            if root.m.in-use: HorizontalLayout {
+                spacing: 4px;
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    commands: LyricsIcons.check;
+                    stroke: Theme.text1;
+                    stroke-width: 2px;
+                }
+                Body {
+                    text: @tr("In use");
+                    font-size: Theme.t-meta;
+                    font-weight: 600;
+                    color: Theme.text1;
+                    vertical-alignment: center;
+                }
             }
         }
     }
@@ -634,9 +649,9 @@ component ChooseField inherits Rectangle {
     }
     height: 40px;
     border-radius: self.height / 2;
-    background: Theme.field-solid;
+    background: Theme.frosted ? (input.has-focus ? Theme.glass-search-focus : Theme.glass-search) : Theme.field-solid;
     border-width: input.has-focus ? 2px : 1px;
-    property <brush> edge: input.has-focus ? Theme.accent : (ta.has-hover ? Theme.field-edge-hover : Theme.field-edge);
+    property <brush> edge: input.has-focus ? Theme.accent : (ta.has-hover ? Theme.field-edge-hover : (Theme.frosted ? Theme.glass-edge : Theme.field-edge));
     animate edge { duration: Theme.t-hover; easing: Curves.ease-hover; }
     border-color: root.edge;
     ta := TouchArea {
@@ -708,9 +723,10 @@ export component LyricsChooseLayer inherits Rectangle {
             x: (root.room-w - self.width) / 2;
             y: max(Theme.s5, (root.height - self.height) / 2 - Theme.s6);
             border-radius: Theme.r-l;
-            background: Theme.panel;
+            backdrop-blur: Theme.glass-blur;
+            background: Theme.frosted ? Theme.glass-dialog : Theme.panel;
             border-width: 1px;
-            border-color: Theme.card-edge;
+            border-color: Theme.frosted ? Theme.glass-edge : Theme.card-edge;
             transform-scale: root.shown ? 1 : (Theme.moving ? 0.98 : 1);
             animate transform-scale { duration: Theme.t-menu; easing: Curves.ease-out; }
             drop-shadow-blur: 24px;
@@ -718,6 +734,16 @@ export component LyricsChooseLayer inherits Rectangle {
             drop-shadow-color: Theme.cover-shadow;
             accessible-role: groupbox;
             accessible-label: @tr("Choose other lyrics");
+            Rectangle {
+                visible: Theme.frosted;
+                x: 1px;
+                y: 1px;
+                width: max(0px, parent.width - 2px);
+                height: max(0px, parent.height - 2px);
+                border-radius: max(0px, parent.border-radius - 1px);
+                border-width: 1px;
+                border-color: Theme.glass-rim;
+            }
             // Clicks on the card don't reach the scrim.
             TouchArea { }
             lay := VerticalLayout {
@@ -742,7 +768,9 @@ export component LyricsChooseLayer inherits Rectangle {
                 Rectangle {
                     height: LyricsChoose.state == ChooseState.list ? min(LyricsChoose.matches.length * root.row-h + 8px, root.list-max) : root.row-h * (LyricsChoose.state == ChooseState.loading ? 3 : 1);
                     border-radius: 12px;
-                    background: Theme.ground;
+                    background: Theme.frosted ? Theme.pick(#00000040, #0000000C) : Theme.ground;
+                    border-width: Theme.frosted ? 1px : 0px;
+                    border-color: Theme.hairline;
                     clip: true;
                     if LyricsChoose.state == ChooseState.list: Flickable {
                         x: 4px;
@@ -833,12 +861,26 @@ export component LyricsMoreButton inherits Rectangle {
     width: 40px;
     height: 40px;
     border-radius: self.height / 2;
-    property <brush> ground: Theme.panel-tonal(LyricsMenu.open || ta.pressed, ta.has-hover);
+    property <brush> ground: Theme.frosted
+        ? (LyricsMenu.open || ta.pressed ? Theme.glass-pill-pressed : (ta.has-hover ? Theme.glass-pill-hover : Theme.glass-pill))
+        : Theme.panel-tonal(LyricsMenu.open || ta.pressed, ta.has-hover);
     animate ground { duration: Theme.t-hover; }
     background: root.ground;
+    border-width: Theme.frosted ? 1px : 0px;
+    border-color: Theme.glass-pill-edge;
     accessible-role: button;
     accessible-label: @tr("Lyrics menu");
     accessible-action-default => { root.clicked(); }
+    Rectangle {
+        visible: Theme.frosted;
+        x: 1px;
+        y: 1px;
+        width: max(0px, parent.width - 2px);
+        height: max(0px, parent.height - 2px);
+        border-radius: max(0px, parent.border-radius - 1px);
+        border-width: 1px;
+        border-color: Theme.glass-rim;
+    }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => {

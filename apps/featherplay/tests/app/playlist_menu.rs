@@ -2,7 +2,7 @@
 //! with fixture data (no window is shown, nothing goes out): the account's own playlist
 //! offers Rename and Delete, a saved one Remove from library, Liked songs neither. Copy link
 //! puts the playlist's link on the clipboard; Delete asks first; Rename refuses an empty
-//! name. Escape and a click outside close the menu. Pin moves an entry to the top of
+//! name; a deleted or removed playlist leaves the sidebar. Escape and a click outside close the menu. Pin moves an entry to the top of
 //! the sidebar's list; the Albums chip's entries get Play, Shuffle, Go to album and Pin.
 
 use featherplay::offscreen;
@@ -119,17 +119,6 @@ fn the_sidebar_playlist_menu() {
         "Escape didn't cancel"
     );
 
-    // Confirmed, it's deleted (fixtures accept the write) and the toast names it.
-    right_click(&scene, &entry(&scene, 0));
-    label::click(&scene, "Delete…");
-    menu.invoke_delete(own.id.clone());
-    scene.settle();
-    assert_eq!(menu.get_dialog(), PlaylistDialog::None);
-    assert_eq!(
-        ui.global::<Toast>().get_text(),
-        format!("Deleted \u{201C}{}\u{201D}", own.title)
-    );
-
     // Rename starts from the current name and does nothing with an empty one.
     right_click(&scene, &entry(&scene, 0));
     label::click(&scene, "Rename…");
@@ -183,6 +172,30 @@ fn the_sidebar_playlist_menu() {
     assert_eq!(
         ui.global::<Toast>().get_text(),
         format!("Removed \u{201C}{}\u{201D} from your library", saved.title)
+    );
+
+    // Confirmed, it's deleted (fixtures accept the write) and the toast names it. Like the
+    // removed one, it leaves the sidebar, though the fixtures still list both.
+    right_click(&scene, &entry(&scene, 0));
+    label::click(&scene, "Delete…");
+    menu.invoke_delete(own.id.clone());
+    scene.settle();
+    assert_eq!(menu.get_dialog(), PlaylistDialog::None);
+    assert_eq!(
+        ui.global::<Toast>().get_text(),
+        format!("Deleted \u{201C}{}\u{201D}", own.title)
+    );
+    let listed = |id: &str| {
+        let items = ui.global::<SidebarData>().get_items();
+        items.iter().any(|i| i.id == id)
+    };
+    assert!(
+        !listed(&own.id),
+        "the deleted playlist stayed in the sidebar"
+    );
+    assert!(
+        !listed(&saved.id),
+        "the removed playlist stayed in the sidebar"
     );
 
     // Pin: the second entry goes to the top of the list, marked; the menu then offers

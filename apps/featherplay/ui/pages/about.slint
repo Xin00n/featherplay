@@ -6,6 +6,7 @@
 // When a newer release is out (`src/updates.rs`), a banner above the logo says so, in one of
 // the states of `UpdateState`, and the row's pill goes: the banner's button is the action.
 import { MadeWithSlint } from "../made_with_slint.slint";
+import { PageTop } from "../nav.slint";
 import { Theme } from "../theme.slint";
 import { Body, Display, Pill, TextLink } from "../parts.slint";
 import { Logo } from "../logo.slint";
@@ -330,7 +331,7 @@ component LicenceRow inherits Rectangle {
             min-height: txt.min-height + 2 * Theme.s4;
             preferred-height: txt.preferred-height + 2 * Theme.s4;
             border-radius: Theme.r-m;
-            background: Theme.card;
+            background: Theme.page-card;
             border-width: 1px;
             border-color: Theme.card-edge;
             txt := Body {
@@ -375,6 +376,10 @@ export component AboutPage inherits Rectangle {
     // A narrow column: the banner's actions and the log buttons go under one another.
     property <bool> narrow: root.col-w < 440px;
 
+    // How far the page has scrolled under the row at the window's top (`PageTop`).
+    property <length> scrolled: -flick.content-y;
+    init => { PageTop.scrolled = root.scrolled; }
+    changed scrolled => { PageTop.scrolled = root.scrolled; }
     flick := Flickable {
         width: parent.width;
         height: parent.height;

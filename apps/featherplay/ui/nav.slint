@@ -1,7 +1,7 @@
 // Navigation: which page is shown, and the calls that change it. `src/router.rs` owns the
 // history; these callbacks are the only way Slint code navigates.
 
-export enum PageKind { home, explore, mood, history, library, album, playlist, artist, discography, search, now-playing, settings, about, sign-in }
+export enum PageKind { home, explore, mood, history, stats, library, album, playlist, artist, discography, search, now-playing, settings, about, sign-in }
 
 export global Nav {
     // Set by the router; read-only for pages.
@@ -11,7 +11,7 @@ export global Nav {
     in property <bool> can-back;
     in property <bool> can-forward;
 
-    // Pages without a parameter (home, explore, history, now-playing, settings, about,
+    // Pages without a parameter (home, explore, history, stats, now-playing, settings, about,
     // sign-in).
     callback go(PageKind);
     // 0 Liked, 1 Playlists, 2 Albums, 3 Artists.
@@ -28,6 +28,14 @@ export global Nav {
     callback forward();
     // The bar's cover and title: opens Now playing, or goes back if it's open.
     callback toggle-now-playing();
+}
+
+// How far the shown page has scrolled up under the row at the window's top: a backdrop's fade
+// there shows only once content lies under it (app.slint). The pages that scroll whole (Home,
+// Settings, Stats, About) write it as they're made and as they scroll; the others scroll below
+// a fixed head.
+export global PageTop {
+    in-out property <length> scrolled;
 }
 
 // Frame state shared by the sidebar, the bar and the panel.
@@ -57,16 +65,22 @@ export global Frame {
     in-out property <bool> volume-in-sheet: false;
     // The bar's volume popup, from its volume button where the slider doesn't fit.
     in-out property <bool> volume-open: false;
-    // Below `Theme.drawer-below`: the sidebar's drawer, from the top bar's menu button.
+    // Below `Theme.drawer-below`: the sidebar's drawer, from the top bar's menu button. Below
+    // `Theme.wide-min` too, from the sidebar toggle: the full sidebar over the rail.
     in-out property <bool> drawer-open: false;
+    // The user folded the sidebar to the icon rail (the sidebar toggle, Ctrl+B), at any width;
+    // below `Theme.wide-min` the rail is there anyway. Remembered across restarts: Rust sets it
+    // before the first frame, and `sidebar-toggled` saves a change.
+    in-out property <bool> sidebar-collapsed: false;
+    callback sidebar-toggled(bool);
     // The bar's mini player button, shown where the desktop has no tray: opens the mini
     // player above the point given (the button's top centre, logical pixels in the window),
     // or closes it, as a click on the tray icon does.
     callback toggle-mini(length, length);
-    // Set by keyboard actions (Alt+Left/Right, Enter in search) just before they navigate, so
-    // the page appears without its enter fade: keyboard actions don't animate. Cleared once
-    // the page changed.
-    in-out property <bool> instant: false;
+    // Set by keyboard actions (Alt+Left/Right, Enter in search) just before they navigate:
+    // the page rises as from a click, but one that comes while the last one still rises
+    // lands at once (`AppWindow.page-changed`). Cleared once the page changed.
+    in-out property <bool> nav-by-key: false;
     // Now playing is the page (set by Rust with `Nav.page`; it takes the whole body). A
     // property of its own, set only when it changes: read through `Nav.page`, everything it
     // places was marked dirty by every page change (`AppWindow.full-page`).

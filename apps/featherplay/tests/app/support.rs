@@ -14,9 +14,7 @@ use featherplay::controller::Action;
 use featherplay::covers::Covers;
 use featherplay::offscreen;
 use featherplay::snapshot::Scene;
-use featherplay::ui::{
-    AppWindow, CardItem, Frame, HomeData, HomeShelfRow, LyricsData, Theme, TrackRow,
-};
+use featherplay::ui::{AppWindow, CardItem, Frame, HomeData, HomeShelfRow, Theme, TrackRow};
 use featherplay_controller::catalog::Catalog;
 use featherplay_controller::fixtures::Fixtures;
 use slint::platform::{PointerEventButton, WindowEvent};
@@ -35,11 +33,12 @@ const COVER_SIDE: u32 = 544;
 /// was given: the settings a hand-tested home had saved (tooltips off) failed three tests.
 /// This is the one place: nextest runs each test in its own process, and the C runtime
 /// calls `fresh_home` as the process starts, before `main` (the MSVC runtime's `.CRT$XCU`
-/// initialisers on Windows, `.init_array` on Linux). A test that wants something in its home
-/// sets its own after that (`home_with_covers`, `mini_player`).
+/// initialisers on Windows, `.init_array` on Linux, `__mod_init_func` on macOS). A test that
+/// wants something in its home sets its own after that (`home_with_covers`, `mini_player`).
 #[used]
 #[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
-#[cfg_attr(not(windows), unsafe(link_section = ".init_array"))]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
 static FRESH_HOME: extern "C" fn() = fresh_home;
 
 /// The home is under the tests' temp folder, named after the process, and removed as the
@@ -65,7 +64,9 @@ extern "C" fn fresh_home() {
     }
 }
 
-fn own_home() -> PathBuf {
+/// This test process's private home directory under `CARGO_TARGET_TMPDIR` (created before
+/// `main` by `fresh_home` and removed at exit).
+pub fn own_home() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("home-{}", std::process::id()))
 }
 
@@ -126,6 +127,9 @@ pub mod cpu {
     }
 
     pub fn ms(cycles: u64) -> f64 {
+        if cycles == 0 {
+            return 0.0;
+        }
         cycles as f64 / rate()
     }
 }
@@ -159,16 +163,14 @@ pub fn quantile(v: &[f64], q: f64) -> f64 {
     v[((v.len() - 1) as f64 * q).round() as usize]
 }
 
-/// Points `FEATHERPLAY_HOME` at a home of this test's own whose design-covers folder holds
-/// `covers` (a fixture thumbnail URL and its art), as the dev home's downloaded covers would.
-/// For tests that read a cover's colour: they don't depend on what a machine has cached, and
-/// a CI runner has nothing cached. Call it before the scene loads the fixtures.
-pub fn home_with_covers(name: &str, covers: &[(&str, image::RgbImage)]) {
+/// Fills this test's home (`own_home()`, already `FEATHERPLAY_HOME`) with a `design-covers`
+/// folder holding `covers` (a fixture thumbnail URL and its art), as the dev home's
+/// downloaded covers would. For tests that read a cover's colour: they don't depend on what a
+/// machine has cached, and a CI runner has nothing cached. Call it before the scene loads the
+/// fixtures.
+pub fn home_with_covers(_name: &str, covers: &[(&str, image::RgbImage)]) {
     use sha1::{Digest, Sha1};
-    // One per process: nextest runs a file's tests side by side.
-    let home =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
-    let dir = home.join("design-covers");
+    let dir = own_home().join("design-covers");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("covers dir");
     for (url, img) in covers {
@@ -180,8 +182,6 @@ pub fn home_with_covers(name: &str, covers: &[(&str, image::RgbImage)]) {
         img.save(dir.join(format!("{}.jpg", &hex[..12])))
             .expect("cover");
     }
-    // SAFETY: set before the scene starts any other thread.
-    unsafe { std::env::set_var("FEATHERPLAY_HOME", &home) };
 }
 
 /// Noisy images (as costly to draw as photos), made once, as `FEATHERPLAY_FIXTURE_COVERS` for
@@ -210,7 +210,15 @@ pub fn fixture_covers() {
                     let base = (x * 255 / COVER_SIDE) as u8 / 2 + (y * 255 / COVER_SIDE) as u8 / 4;
                     image::Rgb([base.wrapping_add(a / 4), b / 2, c])
                 });
-                img.save(&file).expect("cover");
+                // Stage in `own_home()` (same filesystem, outside `dir` so parallel readers
+                // never see a partial `.tmp` file in `dir`) and rename into place atomically.
+                let tmp = own_home().join(format!("{n:02}.jpg.tmp-{}", std::process::id()));
+                img.save_with_format(&tmp, image::ImageFormat::Jpeg)
+                    .expect("cover");
+                if std::fs::rename(&tmp, &file).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                    assert!(file.is_file(), "cover {} not written", file.display());
+                }
             }
             dir
         }
@@ -220,19 +228,34 @@ pub fn fixture_covers() {
 }
 
 /// Home's shelves repeated to `shelves`, each card shelf filled to `items` cards, all in new
-/// models (so the cards are new items).
+/// models (so the cards are new items). Every card has art: one whose cover Home hasn't asked
+/// for (it asks as cards come near) takes another card's.
 pub fn long_home(ui: &AppWindow, shelves: usize, items: usize) {
     let d = ui.global::<HomeData>();
     let loaded: Vec<HomeShelfRow> = d.get_shelves().iter().collect();
     assert!(!loaded.is_empty(), "no shelves loaded");
+    let art: Vec<slint::Image> = loaded
+        .iter()
+        .flat_map(|s| s.items.iter().map(|c| c.cover).collect::<Vec<_>>())
+        .filter(|c| c.size().width > 0)
+        .collect();
+    let mut next_art = 0usize;
     let many: Vec<HomeShelfRow> = (0..shelves)
         .map(|i| {
             let mut row = loaded[i % loaded.len()].clone();
             let cards: Vec<CardItem> = row.items.iter().collect();
             if !cards.is_empty() {
                 let n = cards.len().max(items);
-                let filled: Vec<CardItem> =
-                    (0..n).map(|k| cards[k % cards.len()].clone()).collect();
+                let filled: Vec<CardItem> = (0..n)
+                    .map(|k| {
+                        let mut card = cards[k % cards.len()].clone();
+                        if card.cover.size().width == 0 && !art.is_empty() {
+                            card.cover = art[next_art % art.len()].clone();
+                            next_art += 1;
+                        }
+                        card
+                    })
+                    .collect();
                 row.items = ModelRc::from(Rc::new(VecModel::from(filled)));
             }
             row
@@ -287,7 +310,7 @@ pub fn long_lyrics() {
         "albumName": "Fixture", "duration": 367.0, "instrumental": false,
         "plainLyrics": plain, "syncedLyrics": synced,
     });
-    let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("lyrics-long.json");
+    let file = own_home().join("lyrics-long.json");
     std::fs::write(&file, record.to_string()).expect("lyrics file");
     // SAFETY: set before the scene starts any other thread.
     unsafe { std::env::set_var("FEATHERPLAY_FIXTURE_LYRICS", file) };
@@ -398,11 +421,19 @@ pub fn show(scene: &Scene, page: &str) {
     idle(scene, 120);
 }
 
-/// One frame's CPU time (ms) and the physical pixels it copied to the window.
+/// One frame's thread cycles (convert to ms lazily via [`Frame1::cpu`]) and the physical
+/// pixels it copied to the window.
 #[derive(Clone, Copy)]
 pub struct Frame1 {
-    pub cpu: f64,
+    pub cycles: u64,
     pub damaged: u64,
+}
+
+impl Frame1 {
+    /// This thread's CPU time for the frame, in ms.
+    pub fn cpu(&self) -> f64 {
+        cpu::ms(self.cycles)
+    }
 }
 
 /// One turn of the event loop on the frozen clock at 240 Hz: the clock moves on (timers and
@@ -414,9 +445,33 @@ pub fn step(scene: &Scene) -> Frame1 {
     scene.run_queued();
     let p = offscreen::present(scene.ui.window()).expect("present");
     Frame1 {
-        cpu: cpu::ms(cpu::cycles() - c),
+        cycles: cpu::cycles().saturating_sub(c),
         damaged: p.damaged,
     }
+}
+
+/// Advances the frozen offscreen clock so Settings' lazy below-the-fold sections (`made < 5`,
+/// 1 ms each) and any follow-up measure/scroll ticks finish without real-time sleeps.
+pub fn settle_settings(scene: &Scene) {
+    offscreen::freeze_clock();
+    let w = scene.ui.window();
+    w.take_snapshot().expect("snapshot");
+    for _ in 0..5 {
+        offscreen::advance(Duration::from_millis(2));
+        scene.settle_once();
+    }
+    w.take_snapshot().expect("snapshot");
+    for _ in 0..4 {
+        if !slint::platform::duration_until_next_timer_update()
+            .is_some_and(|d| d <= Duration::from_millis(10))
+        {
+            break;
+        }
+        offscreen::advance(Duration::from_millis(2));
+        scene.settle_once();
+        w.take_snapshot().expect("snapshot");
+    }
+    scene.settle();
 }
 
 /// Frames until nothing loads: the wait on a frozen clock for a load that hangs on a timer.
@@ -451,7 +506,12 @@ pub fn idle(scene: &Scene, n: usize) {
 pub fn frame(scene: &Scene) -> image::RgbaImage {
     let w = scene.ui.window();
     offscreen::present(w).expect("present");
-    let px = offscreen::shown(w).expect("shown");
+    shown(scene)
+}
+
+/// Returns what the window shows after the last presented frame, without presenting again.
+pub fn shown(scene: &Scene) -> image::RgbaImage {
+    let px = offscreen::shown(scene.ui.window()).expect("shown");
     image::RgbaImage::from_raw(px.width(), px.height(), px.as_bytes().to_vec()).expect("image")
 }
 
@@ -566,25 +626,20 @@ pub fn bar_y(scene: &Scene) -> f32 {
     logical(scene).height - t.get_bar_inset() - t.get_bar_h() / 2.0
 }
 
-/// The bar's microphone, found by clicking along the bar on Now playing: where a click
-/// turns the lyrics on (each hit turned off again).
+/// The bar's microphone, found by its accessible label inside the bottom bar.
 pub fn lyrics_button(scene: &Scene) -> LogicalPosition {
-    let data = scene.ui.global::<LyricsData>();
-    let (width, y) = (logical(scene).width, bar_y(scene));
-    let mut hits = Vec::new();
-    for x in (0..400).step_by(3) {
-        let at = LogicalPosition::new(width - 400.0 + x as f32, y);
-        click(scene, at);
-        if data.get_full() {
-            hits.push(at.x);
-            data.set_full(false);
-        }
-        point(scene, away(scene));
-        idle(scene, 2);
-    }
-    assert!(!hits.is_empty(), "the bar's lyrics button not found");
-    idle(scene, 200);
-    LogicalPosition::new((hits[0] + hits[hits.len() - 1]) / 2.0, y)
+    use i_slint_core::items::AccessibleRole;
+    let bar_top = logical(scene).height - scene.ui.global::<Theme>().get_bar_clear();
+    let item = label::shown_where(scene, |item, l| {
+        l == "Lyrics"
+            && item.accessible_role() == AccessibleRole::Button
+            && label::rect(item).origin.y >= bar_top
+    })
+    .into_iter()
+    .next()
+    .expect("the bar's lyrics button not found");
+    let c = label::rect(&item).center();
+    LogicalPosition::new(c.x, c.y)
 }
 
 /// `n` frames of 4 ms; `each` runs first in each one (input).
@@ -596,7 +651,7 @@ pub fn frames(w: &slint::Window, n: u32, mut each: impl FnMut(u32)) -> Vec<Frame
             offscreen::advance(FRAME_240);
             let presented = offscreen::present(w).expect("present");
             Frame1 {
-                cpu: cpu::ms(cpu::cycles() - c),
+                cycles: cpu::cycles().saturating_sub(c),
                 damaged: presented.damaged,
             }
         })

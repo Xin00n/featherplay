@@ -30,16 +30,29 @@ TARGETS = {
     "aarch64-unknown-linux-gnu": "Linux aarch64",
 }
 
+# Release features per target: Windows release builds enable the GPU renderer (`--features gpu`),
+# which links wgpu, naga and gpu-allocator; Linux builds stay software-only.
+TARGET_FEATURES = {
+    "x86_64-pc-windows-msvc": ["featherplay/gpu"],
+    "aarch64-pc-windows-msvc": ["featherplay/gpu"],
+}
+
 
 def about(target):
     """cargo-about's JSON for one target, by way of target/third-party/ (on Windows it won't
     write to a pipe)."""
     out = ROOT / "target/third-party" / f"{target}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "cargo", "about", "generate", "--offline", "--locked", "--workspace",
+        "-c", str(HERE / "about.toml"), "--format", "json", "--target", target,
+    ]
+    features = TARGET_FEATURES.get(target)
+    if features:
+        cmd += ["--features", " ".join(features)]
+    cmd += ["-o", str(out)]
     run = subprocess.run(
-        ["cargo", "about", "generate", "--offline", "--locked", "--workspace",
-         "-c", str(HERE / "about.toml"), "--format", "json", "--target", target,
-         "-o", str(out)],
+        cmd,
         cwd=ROOT, check=True, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
     )
     sys.stderr.write(run.stderr)

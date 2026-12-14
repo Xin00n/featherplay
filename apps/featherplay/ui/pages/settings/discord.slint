@@ -1,9 +1,9 @@
 // Settings' Discord section: the status and its options, with the profile card beside
 // them where the page has room (`discord_card.slint`).
 import { Theme, Curves } from "../../theme.slint";
-import { Body } from "../../parts.slint";
+import { Body, Pill } from "../../parts.slint";
 import { DiscordPart, DiscordState, SettingId, SettingKey, SettingsData } from "data.slint";
-import { Group, DropdownRow, RowButton, SettingRow, Switch, Topic, ToggleRow } from "rows.slint";
+import { Field, Group, DropdownRow, SettingRow, Switch, Topic, ToggleRow } from "rows.slint";
 import { DiscordPane } from "discord_card.slint";
 
 // A Discord option's rows: hovering them lights the part of the profile card the option
@@ -44,10 +44,11 @@ component MinutesStepper inherits HorizontalLayout {
     in property <int> minutes;
     in property <bool> enabled: true;
     spacing: Theme.s2;
-    RowButton {
+    Pill {
+        height: 32px;
         label: "−";
         accessible-label: @tr("Shorter");
-        enabled: root.enabled;
+        enabled: root.enabled && root.minutes > 1;
         clicked => { SettingsData.discord-step-minutes(-1); }
     }
     Body {
@@ -57,10 +58,11 @@ component MinutesStepper inherits HorizontalLayout {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    RowButton {
+    Pill {
+        height: 32px;
         label: "+";
         accessible-label: @tr("Longer");
-        enabled: root.enabled;
+        enabled: root.enabled && root.minutes < 120;
         clicked => { SettingsData.discord-step-minutes(1); }
     }
 }
@@ -99,13 +101,14 @@ export component DiscordSection inherits Group {
                 discord-rows := VerticalLayout {
                     Topic {
                         heading: @tr("Connection");
-                        topic: 12;
+                        topic: 13;
                         DiscordOption {
                             shown: root.card-beside;
                             part: DiscordPart.card;
                             option: 1;
                             SettingRow {
                                 divider: false;
+                                row-hover: false;
                                 label: @tr("Discord status");
                                 search: SettingId.discord;
                                 detail: SettingsData.discord-state == DiscordState.unavailable ? @tr("This build has no Discord app ID.")
@@ -114,7 +117,8 @@ export component DiscordSection inherits Group {
                                     : SettingsData.discord-state == DiscordState.connecting ? @tr("Connecting to Discord…")
                                     : SettingsData.discord-auto-reconnect ? @tr("Not connected. Discord isn't running; featherplay tries again while music plays.")
                                     : @tr("Not connected. Discord isn't running, or it closed.");
-                                if SettingsData.discord && SettingsData.discord-state == DiscordState.not-connected: RowButton {
+                                if SettingsData.discord && SettingsData.discord-state == DiscordState.not-connected: Pill {
+                                    height: 32px;
                                     label: @tr("Connect");
                                     clicked => { SettingsData.discord-connect(); }
                                 }
@@ -137,17 +141,58 @@ export component DiscordSection inherits Group {
                             key: SettingKey.discord-auto-reconnect;
                             checked: SettingsData.discord-auto-reconnect;
                         }
+                        SettingRow {
+                            label: @tr("Custom app ID");
+                            search: SettingId.discord-custom-app-id;
+                            detail: SettingsData.discord-custom-app-id-error != "" ? SettingsData.discord-custom-app-id-error
+                                : @tr("Use your own Discord application ID so your status shows its name. Leave blank for featherplay's default.");
+                            detail-error: SettingsData.discord-custom-app-id-error != "";
+                            Field {
+                                min-width: 112px;
+                                preferred-width: 196px;
+                                max-width: 196px;
+                                horizontal-stretch: 1;
+                                text <=> SettingsData.discord-custom-app-id-input;
+                                label: @tr("Custom app ID");
+                                placeholder: @tr("Default (featherplay)");
+                                commit-on-blur: false;
+                                edited => { SettingsData.discord-custom-app-id-error = ""; }
+                                committed(t) => { SettingsData.discord-custom-app-id-entered(t); }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Pill {
+                                    height: 32px;
+                                    label: @tr("Apply");
+                                    accessible-label: @tr("Apply custom app ID");
+                                    enabled: SettingsData.discord-custom-app-id-input != SettingsData.discord-custom-app-id && SettingsData.discord-custom-app-id-input != "";
+                                    solid: self.enabled;
+                                    clicked => { SettingsData.discord-custom-app-id-entered(SettingsData.discord-custom-app-id-input); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Pill {
+                                    height: 32px;
+                                    label: @tr("Clear");
+                                    accessible-label: @tr("Clear custom app ID");
+                                    enabled: SettingsData.discord-custom-app-id != "" || SettingsData.discord-custom-app-id-input != "";
+                                    clicked => { SettingsData.discord-custom-app-id-entered(""); }
+                                }
+                            }
+                        }
                     }
                     if SettingsData.discord: VerticalLayout {
                         Topic {
                             heading: @tr("On your profile");
-                            topic: 13;
+                            topic: 14;
                             DiscordOption {
                                 shown: root.card-beside;
                                 part: DiscordPart.button;
                                 option: 4;
                                 ToggleRow {
                                     divider: false;
+                                    row-hover: false;
                                     label: @tr("Play song button");
                                     search: SettingId.discord-play-button;
                                     detail: @tr("A button under the activity that opens the song in a browser.");
@@ -160,6 +205,7 @@ export component DiscordSection inherits Group {
                                 part: DiscordPart.links;
                                 option: 5;
                                 ToggleRow {
+                                    row-hover: false;
                                     label: @tr("Links");
                                     search: SettingId.discord-links;
                                     detail: @tr("The title opens the song, the artist their page and the cover the album.");
@@ -173,6 +219,7 @@ export component DiscordSection inherits Group {
                                 part: DiscordPart.time;
                                 option: 6;
                                 DropdownRow {
+                                    row-hover: false;
                                     label: @tr("Time");
                                     search: SettingId.discord-time;
                                     detail: @tr("What your profile shows of the track's time while it plays.");
@@ -185,6 +232,7 @@ export component DiscordSection inherits Group {
                                 part: DiscordPart.status;
                                 option: 7;
                                 DropdownRow {
+                                    row-hover: false;
                                     label: @tr("Status text");
                                     search: SettingId.discord-status-text;
                                     detail: @tr("What your status says in member lists and DMs.");
@@ -195,17 +243,19 @@ export component DiscordSection inherits Group {
                         }
                         Topic {
                             heading: @tr("Clearing");
-                            topic: 14;
+                            topic: 15;
                             DiscordOption {
                                 shown: root.card-beside;
                                 part: DiscordPart.activity;
                                 option: 2;
                                 SettingRow {
                                     divider: false;
+                                    row-hover: false;
                                     label: @tr("Clear activity");
                                     search: SettingId.discord-clear;
                                     detail: @tr("Remove the track from your profile until the next one starts or you resume.");
-                                    RowButton {
+                                    Pill {
+                                        height: 32px;
                                         label: @tr("Clear");
                                         enabled: SettingsData.discord-state == DiscordState.connected;
                                         clicked => { SettingsData.discord-clear(); }
@@ -217,6 +267,7 @@ export component DiscordSection inherits Group {
                                 part: DiscordPart.activity;
                                 option: 3;
                                 SettingRow {
+                                    row-hover: false;
                                     label: @tr("Clear after a pause");
                                     search: SettingId.discord-clear-on-pause;
                                     detail: @tr("Remove the track when paused this long.");
@@ -254,8 +305,9 @@ export component DiscordSection inherits Group {
         property <length> stick: min(Theme.page-top, root.view-h - pane.card-end);
         pane := DiscordPane {
             visible: root.card-beside;
+            away: root.away || !root.card-beside;
             x: lane.x;
-            y: max(0px, min(root.scrolled + block.stick - root.discord-top, discord-rows.height - block.pane-h));
+            y: root.away ? 0px : max(0px, min(root.scrolled + block.stick - root.discord-top, discord-rows.height - block.pane-h));
             width: block.card-w;
             height: self.preferred-height;
             card-w: block.card-w;

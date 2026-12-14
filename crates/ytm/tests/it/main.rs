@@ -10,6 +10,7 @@
 mod convert;
 mod discography;
 mod lenient;
+mod library;
 mod live;
 mod plays;
 mod suggestions;

@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use featherplay::offscreen;
 use featherplay::ui::{AppWindow, Frame, QueueData, Theme, TrackRow};
-use slint::{ComponentHandle, LogicalPosition, ModelRc, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, VecModel};
 
 use crate::support::{click, point, press, release};
 
@@ -77,6 +77,8 @@ fn drag_reorders_click_plays_hover_removes_and_follows_the_pointer() {
     let l = log.clone();
     data.on_play(move |i| l.borrow_mut().push(format!("play {i}")));
     let l = log.clone();
+    data.on_play_next(move |i| l.borrow_mut().push(format!("play next {i}")));
+    let l = log.clone();
     data.on_remove(move |i| l.borrow_mut().push(format!("remove {i}")));
 
     // Drag the first row down two rows.
@@ -99,6 +101,27 @@ fn drag_reorders_click_plays_hover_removes_and_follows_the_pointer() {
     point(w, wobble);
     release(w, wobble);
     assert_eq!(*log.borrow(), ["play 1"], "a wobble is a click");
+
+    // The Play next button moves an upcoming track to the front.
+    log.borrow_mut().clear();
+    let play_next_x = 1280.0 - 16.0 - 8.0 - 54.0;
+    click(w, at(play_next_x, row_y(3)));
+    assert_eq!(
+        *log.borrow(),
+        ["play next 3"],
+        "Play next moves the selected track to the front"
+    );
+    point(w, at(300.0, 400.0));
+
+    // Row 0 is already next, so clicking at Play next's x-coordinate plays it instead.
+    log.borrow_mut().clear();
+    click(w, at(play_next_x, row_y(0)));
+    assert_eq!(
+        *log.borrow(),
+        ["play 0"],
+        "row 0 hides Play next so clicking there plays it"
+    );
+    point(w, at(300.0, 400.0));
 
     // Hovering shows the × at the row's right end; it removes the row.
     log.borrow_mut().clear();
@@ -153,4 +176,25 @@ fn drag_reorders_click_plays_hover_removes_and_follows_the_pointer() {
     );
     point(w, at(PANEL_X + 124.0, row_y(0) + 1.0));
     assert!(lit(w, 0), "moving the pointer lights the row it's on");
+    point(w, at(300.0, 400.0));
+
+    // Play next moves the hovered row to the front: neither the row that moved away nor
+    // the row that slid under the resting pointer stays lit.
+    let model = rows(&ids);
+    data.set_upcoming(ModelRc::from(model.clone()));
+    point(w, on_row(3));
+    assert!(lit(w, 3), "hovering row 3 lights it");
+    let moved = model.row_data(3).unwrap();
+    model.remove(3);
+    model.insert(0, moved);
+    assert!(!lit(w, 0), "the row moved to the front kept its hover");
+    assert!(
+        !lit(w, 3),
+        "the row that slid under the resting pointer lit up"
+    );
+    point(w, on_row(3));
+    assert!(
+        !lit(w, 3),
+        "a move without movement lit the row that slid under the pointer"
+    );
 }

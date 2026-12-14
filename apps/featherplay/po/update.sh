@@ -6,7 +6,7 @@
 # 1. The strings Rust marks with tr!(…) and trn!(…), in src/ and in the crates, are extracted
 #    here with Perl (Git for Windows ships it).
 # 2. The @tr(…) strings in ui/ are added by slint-tr-extractor, at the Slint version the app
-#    uses: `cargo install slint-tr-extractor --version 1.18.1` (or point SLINT_TR_EXTRACTOR at
+#    uses: `cargo install slint-tr-extractor --version 1.19.1` (or point SLINT_TR_EXTRACTOR at
 #    it). No default context, as build.rs compiles them.
 # 3. Each po/<lang>/LC_MESSAGES/featherplay.po is merged with the new template by msgmerge
 #    (GNU gettext) when it's installed. Without it the script says so, and a translation tool
@@ -23,14 +23,16 @@ cd "$(dirname "$0")/.."
 extractor=${SLINT_TR_EXTRACTOR:-slint-tr-extractor}
 if ! command -v "$extractor" >/dev/null; then
     echo "update.sh: slint-tr-extractor not found." >&2
-    echo "  cargo install slint-tr-extractor --version 1.18.1, or set SLINT_TR_EXTRACTOR" >&2
+    echo "  cargo install slint-tr-extractor --version 1.19.1, or set SLINT_TR_EXTRACTOR" >&2
     exit 1
 fi
 
 pot=po/featherplay.pot
 
 # 1. Rust: the header, then one entry per (context, id), with every place it's used.
-mapfile -t rust < <({ find src -name '*.rs'; find ../../crates/*/src -name '*.rs'; } | sort)
+# A loop rather than `mapfile`, which macOS's bash 3.2 doesn't have.
+rust=()
+while IFS= read -r f; do rust+=("$f"); done < <({ find src -name '*.rs'; find ../../crates/*/src -name '*.rs'; } | sort)
 perl -e '
     my $str = qr/"((?:[^"\\]|\\.)*)"/s;
     my (%refs, @order, %plural);
@@ -71,8 +73,12 @@ perl -e '
 ' "${rust[@]}" > "$pot"
 
 # 2. Slint, joined into the same template.
-mapfile -t slint < <(find ui -name '*.slint' | sort)
+slint=()
+while IFS= read -r f; do slint+=("$f"); done < <(find ui -name '*.slint' | sort)
 "$extractor" --no-default-translation-context -j -o "$pot" "${slint[@]}"
+# On Windows the extractor writes its references with backslashes (ui\pages\x.slint): the
+# same template must come out on every system, so they're turned into forward slashes.
+perl -i -pe 'tr{\\}{/} if /^#:/' "$pot"
 
 # 3. The languages.
 for po in po/*/LC_MESSAGES/featherplay.po; do

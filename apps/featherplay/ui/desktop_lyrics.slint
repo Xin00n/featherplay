@@ -232,7 +232,8 @@ export component DesktopLyrics inherits Window {
                 Rectangle {
                     min-height: line.preferred-height;
                     preferred-height: line.preferred-height;
-                    if root.step < 1: StripLine {
+                    StripLine {
+                        visible: root.step < 1;
                         width: parent.width;
                         y: root.going-y;
                         opacity: root.going-opacity;
@@ -250,7 +251,8 @@ export component DesktopLyrics inherits Window {
                 // The second line, and over it, while pointed at, the controls.
                 Rectangle {
                     min-height: max(24px, under.preferred-height);
-                    if root.step < 1: StripNext {
+                    StripNext {
+                        visible: root.step < 1;
                         width: parent.width;
                         height: parent.height;
                         y: root.going-y;

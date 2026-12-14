@@ -8,7 +8,7 @@
 # - tests don't share globals (the frozen offscreen clock, the generated fixture covers).
 # `cargo test` runs a whole program in one process, so it can't run the app's program in one
 # go; it still runs one app test at a time (`cargo test -p featherplay --test app -- <name>`).
-# nextest doesn't run doctests: `cargo test --workspace --doc`.
+# The workspace has no doctests, so CI runs nextest alone.
 
 # The timing tests run alone, in the `serial-perf` group: the group keeps them from
 # overlapping each other, and `threads-required` makes each one take every test slot, so
@@ -17,9 +17,10 @@
 serial-perf = { max-threads = 1 }
 
 # Frame-cost and CPU-time ceilings, and the measurements (ignored, run with
-# `--run-ignored only`). Their numbers only mean something on an otherwise idle machine.
+# `--run-ignored only`). Their numbers only mean something on an otherwise idle machine. The
+# GPU frame tests (`--features gpu`) too: sharing the graphics card, their redraw counts drift.
 [[profile.default.overrides]]
-filter = 'package(featherplay) & binary(app) & test(/^(smoothness|first_frames|home_scroll_bump|lyrics_frames|scroll_frames|resize_frames|lyrics_arrive|lyrics_button|skeleton_frames|content_fade|menu_frames|memory)::/)'
+filter = 'package(featherplay) & binary(app) & test(/^(smoothness|first_frames|home_scroll_bump|home_shelves_dropped|lyrics_frames|scroll_frames|resize_frames|lyrics_arrive|lyrics_button|skeleton_frames|content_fade|menu_frames|memory|gpu_memory|gpu_frames|backdrop_frames|restore_frames)::/)'
 test-group = 'serial-perf'
 threads-required = 'num-test-threads'
 
@@ -30,7 +31,7 @@ threads-required = 'num-test-threads'
 # CI's Linux job always runs this profile: the ceilings were set on Windows, and the CPU-time
 # ones count thread cycles, which only Windows reports.
 [profile.ci]
-default-filter = 'not (package(featherplay) & binary(app) & test(/^(smoothness|first_frames|home_scroll_bump|lyrics_frames|scroll_frames|resize_frames|lyrics_arrive|lyrics_button|skeleton_frames|content_fade|menu_frames|memory)::/))'
+default-filter = 'not (package(featherplay) & binary(app) & test(/^(smoothness|first_frames|home_scroll_bump|home_shelves_dropped|lyrics_frames|scroll_frames|resize_frames|lyrics_arrive|lyrics_button|skeleton_frames|content_fade|menu_frames|memory)::/))'
 
 # The `ceilings` profile: only the frame-cost ceilings, for an optimised build
 # (`cargo nextest run --release -p featherplay --profile ceilings`). Their millisecond limits
@@ -43,6 +44,18 @@ default-filter = 'package(featherplay) & binary(app) & test(/^(first_frames|home
 # so it runs alone.
 [[profile.default.overrides]]
 filter = 'package(featherplay-audio) & test(/^under_load::/)'
+test-group = 'serial-perf'
+threads-required = 'num-test-threads'
+
+# A fetched-ahead start must come within a few hundred ms of the head's answer. On a crowded
+# CI runner a stall of ~20 ms past that has failed it twice (2026-12-02); 120 local runs under
+# load, before and after the change it was blamed on, never did. A retry keeps the bound.
+# Retries weren't enough on 2026-12-05 (575 to 720 ms, three tries, with the other tests
+# beside it on a Windows runner), so it runs alone too, as the timing tests above do: its
+# three cases take about 3 s.
+[[profile.default.overrides]]
+filter = 'package(featherplay-audio) & test(=stream_tests::engine::engine_starts_a_track_fetched_ahead_without_waiting)'
+retries = 2
 test-group = 'serial-perf'
 threads-required = 'num-test-threads'
 

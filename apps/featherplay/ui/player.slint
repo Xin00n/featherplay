@@ -29,6 +29,13 @@ export global Player {
     in property <bool> radio;
     // Updated once a second while playing, never per frame.
     in property <float> position-s;
+    // Where the seek line's end is: `position-s`, moved on besides each time the end reaches
+    // the next physical pixel of the line (`bar::next_step`), so the line creeps by the pixel
+    // while the times change by the second.
+    in property <float> line-s;
+    // The seek line's length in physical pixels, set by the line itself (`SeekLine`): 0 while
+    // it doesn't show or a drag moves it, when the clock ticks only by the second.
+    in-out property <float> line-px;
     in property <float> duration-s;
     in property <string> elapsed;
     in property <string> total;

@@ -1,9 +1,10 @@
 // The card grid: its lines from `src/pages/grid.rs`, the cards a row holds, and the
-// virtualised grid itself.
+// virtualised grid itself; and the same cards as a list (Library's List view).
 import { ListView } from "../../list_view.slint";
-import { Theme } from "../../theme.slint";
-import { CardItem, Card } from "../../parts.slint";
+import { Theme, Curves } from "../../theme.slint";
+import { CardItem, Card, Cover, CoverPlay, Body, PageIntent } from "../../parts.slint";
 import { KeyRing } from "key_ring.slint";
+import { ItemMenu } from "../../item_menu.slint";
 
 // One line of a card grid: its cards, and the index of its first in the page's model.
 export struct CardLine {
@@ -20,6 +21,21 @@ export global Grid {
     }
     public pure function card(width: length, per-row: int) -> length {
         return floor((width - (per-row - 1) * Theme.card-gap) / per-row / 1px) * 1px;
+    }
+    // Vertical grids (`CardGrid`, `SkeletonGrid`): responsive column counts for the user's
+    // Card size (0 Compact, 1 Standard, 2 Large). Horizontal shelves keep `per-row` and `card`.
+    public pure function grid-gap(size: int) -> length {
+        return size == 0 ? 16px : Theme.card-gap;
+    }
+    // Large always holds fewer than Standard where Standard holds 3 or more, so the pick shows.
+    public pure function grid-per-row(width: length, size: int) -> int {
+        return size == 2 && self.fits(width, 1) >= 3 ? min(self.fits(width, 2), self.fits(width, 1) - 1) : self.fits(width, size);
+    }
+    pure function fits(width: length, size: int) -> int {
+        return max(2, floor((width + self.grid-gap(size)) / ((size == 0 ? 134px : (size == 2 ? 220px : 176px)) + self.grid-gap(size))));
+    }
+    public pure function grid-card(width: length, per-row: int, gap: length) -> length {
+        return floor((width - (per-row - 1) * gap) / per-row / 1px) * 1px;
     }
     // `cards` in lines of `per-row`, each line a model of its own (src/pages/grid.rs), so a
     // card set (its cover in) reaches that card only.
@@ -42,23 +58,42 @@ export component CardGrid inherits Rectangle {
     // A line of cards was made, so it's in or at the edge of the view: its first card's index
     // and how many it holds (the discography asks for their covers then).
     callback line-shown(int, int);
+    // The cards from `first` to `last` are within a screen of what shows, above and below,
+    // told as the range moves: Library asks for their covers and lets go of those farther off
+    // (`covers::NearCards`), so a long grid decodes only what's near.
+    callback near(int, int);
     property <length> inner: root.width - 2 * root.pad;
-    property <int> per-row: Grid.per-row(root.inner);
-    property <length> card: Grid.card(root.inner, root.per-row);
-    property <length> line-h: root.card + Theme.card-text-gap + 40px + Theme.s6;
+    property <length> gap: Grid.grid-gap(Theme.card-size);
+    property <length> row-gap: Theme.card-size == 0 ? Theme.s5 : Theme.s6;
+    property <int> per-row: Grid.grid-per-row(root.inner, Theme.card-size);
+    property <length> card: Grid.grid-card(root.inner, root.per-row, root.gap);
+    property <length> line-h: root.card + Theme.card-text-gap + 40px + root.row-gap;
     // Each card is its line's own data, not read out of `items` by index: a model read by
     // index is one dependency for all of it, so a cover handed to one card repainted them all.
     property <[CardLine]> lines: Grid.lines(root.items, root.per-row);
-    ListView {
+    // The lines a screen above the view's top to a screen below its foot (line 0 starts the
+    // list, `top` taller).
+    property <length> view-top: -list.content-y - root.top;
+    property <int> near-first: max(0, floor((root.view-top - list.visible-height) / root.line-h)) * root.per-row;
+    property <int> near-last: min(root.items.length, (floor((root.view-top + 2 * list.visible-height) / root.line-h) + 1) * root.per-row) - 1;
+    function tell-near() {
+        if root.items.length > 0 && root.near-last >= root.near-first {
+            root.near(root.near-first, root.near-last);
+        }
+    }
+    init => { root.tell-near(); }
+    changed near-first => { root.tell-near(); }
+    changed near-last => { root.tell-near(); }
+    list := ListView {
         for line[r] in root.lines: Rectangle {
             // The last line leaves room to scroll past the floating bar.
-            height: (r == 0 ? root.top : 0px) + root.line-h + (r == root.lines.length - 1 ? Theme.page-end - Theme.s6 : 0px);
+            height: (r == 0 ? root.top : 0px) + root.line-h + (r == root.lines.length - 1 ? Theme.page-end - root.row-gap : 0px);
             init => { root.line-shown(line.first, line.cards.length); }
             for it[c] in line.cards: Rectangle {
-                x: root.pad + c * (root.card + Theme.card-gap);
+                x: root.pad + c * (root.card + root.gap);
                 y: r == 0 ? root.top : 0px;
                 width: root.card;
-                height: root.line-h - Theme.s6;
+                height: root.line-h - root.row-gap;
                 if root.keys: KeyRing {
                     x: 0;
                     y: 0;
@@ -73,6 +108,106 @@ export component CardGrid inherits Rectangle {
                     playable: root.playable;
                     clicked => { root.open(it); }
                     play => { root.play(it); }
+                }
+            }
+        }
+    }
+}
+
+// Library's cards as a list (its List view): rows like the song lists' (the cover, the title
+// over a quieter line), the cover's play button under the pointer, a click opens the item and
+// a right-click its menu (`ItemMenu`). It tells the rows near the view as `CardGrid` does, so
+// only their covers load. Fills its parent.
+export component CardList inherits Rectangle {
+    in property <[CardItem]> items;
+    in property <length> pad: Theme.pad-for(root.width);
+    // Space above the first row (scrolls with the list).
+    in property <length> top: 0px;
+    callback open(CardItem);
+    callback play(CardItem);
+    // As `CardGrid.near`: the rows from `first` to `last` are within a screen of what shows.
+    callback near(int, int);
+    property <length> view-top: -list.content-y - root.top;
+    property <int> near-first: max(0, floor((root.view-top - list.visible-height) / Theme.row-h));
+    property <int> near-last: min(root.items.length, floor((root.view-top + 2 * list.visible-height) / Theme.row-h) + 1) - 1;
+    function tell-near() {
+        if root.items.length > 0 && root.near-last >= root.near-first {
+            root.near(root.near-first, root.near-last);
+        }
+    }
+    init => { root.tell-near(); }
+    changed near-first => { root.tell-near(); }
+    changed near-last => { root.tell-near(); }
+    list := ListView {
+        for it[i] in root.items: Rectangle {
+            // The last row leaves room to scroll past the floating bar.
+            height: Theme.row-h + (i == 0 ? root.top : 0px) + (i == root.items.length - 1 ? Theme.page-end : 0px);
+            Rectangle {
+                x: root.pad - 8px;
+                y: i == 0 ? root.top : 0px;
+                width: parent.width - 2 * root.pad + 16px;
+                height: Theme.row-h;
+                border-radius: Theme.r-m;
+                background: Theme.state(ta.pressed, ta.has-hover);
+                animate background { duration: Theme.t-hover; easing: Curves.ease-hover; }
+                accessible-role: button;
+                accessible-label: it.title;
+                accessible-description: it.subtitle;
+                accessible-action-default => { root.open(it); }
+                // An album, playlist or artist row starts loading its page: its click opens it.
+                PageIntent {
+                    hovered: ta.has-hover;
+                    pressed: ta.pressed;
+                    pointer-x: ta.mouse-x;
+                    pointer-y: ta.mouse-y;
+                    kind: it.kind;
+                    id: it.id;
+                }
+                Cover {
+                    x: 8px;
+                    y: (parent.height - self.height) / 2;
+                    width: Theme.row-cover;
+                    height: Theme.row-cover;
+                    radius: Theme.r-s;
+                    round: it.round;
+                    source: it.cover;
+                }
+                ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open(it); }
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                            ItemMenu.show(it, false, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                    // Inside the touch area, so hovering the button keeps the row hovered.
+                    CoverPlay {
+                        x: 8px;
+                        y: (parent.height - self.height) / 2;
+                        width: Theme.row-cover;
+                        height: Theme.row-cover;
+                        radius: it.round ? self.width / 2 : Theme.r-s;
+                        current: false;
+                        mark: false;
+                        title: it.title;
+                        play => { root.play(it); }
+                        right-clicked(x, y) => { ItemMenu.show(it, false, x, y, y); }
+                    }
+                }
+                VerticalLayout {
+                    x: 8px + Theme.row-cover + 12px;
+                    width: parent.width - self.x - 8px;
+                    alignment: center;
+                    spacing: 1px;
+                    Body {
+                        text: it.title;
+                        font-weight: 600;
+                    }
+                    Body {
+                        text: it.subtitle;
+                        font-size: Theme.t-meta;
+                        color: Theme.text2;
+                    }
                 }
             }
         }

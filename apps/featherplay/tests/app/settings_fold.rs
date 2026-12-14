@@ -1,17 +1,19 @@
 //! Settings makes the sections below the fold after its first frame, one a tick: making and
 //! laying out every row with the page was most of that frame. Lyrics and Scrobbling are among
 //! them in any view up to `Rows.lyrics-least-y` tall, which can't show them in its first
-//! frame; a taller view makes them with the page. On the offscreen platform with the
-//! fixtures; no window is shown.
-
-use std::time::Duration;
+//! frame; a taller view makes them with the page. Once made, the sections far out of view
+//! clip, so a frame of a scroll skips them. On the offscreen platform with the fixtures; no
+//! window is shown.
 
 use featherplay::snapshot::Scene;
 use featherplay::ui::{SettingsData, Theme};
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
+use i_slint_core::items::{AccessibleRole, Clip, Flickable};
 use slint::ComponentHandle;
 use slint::platform::WindowEvent;
 
-use crate::support::label;
+use crate::support::{self, label};
 
 /// `Rows.lyrics-least-y`: where Lyrics starts at the least, down the view.
 const LEAST: f32 = 1500.0;
@@ -32,12 +34,7 @@ fn first_frame(width: u32, height: u32) -> Scene {
 
 /// The frames after the first, a tick each: every section is made by the end.
 fn later_frames(scene: &Scene) {
-    for _ in 0..8 {
-        scene.ui.window().take_snapshot().expect("snapshot");
-        std::thread::sleep(Duration::from_millis(2));
-        scene.settle_once();
-    }
-    scene.settle();
+    support::settle_settings(scene);
 }
 
 /// Whether a row labelled `row` is made, in view or not.
@@ -111,4 +108,57 @@ fn lyrics_starts_no_higher_than_the_rule_takes_it_to() {
         top >= LEAST,
         "Lyrics starts {top} px down the view, above the {LEAST} px the rule counts on"
     );
+}
+
+/// The nearest element above `item` that clips what it holds, short of the page's Flickable:
+/// `None` when the Flickable is the first.
+fn clipped_by(item: &ItemRc) -> Option<ItemRc> {
+    let mut up = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(p) = up {
+        if p.downcast::<Flickable>().is_some() {
+            return None;
+        }
+        if p.downcast::<Clip>().is_some_and(|c| c.as_pin_ref().clip()) {
+            return Some(p);
+        }
+        up = p.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    None
+}
+
+/// The sections far out of view cost a frame nothing: each one clips (`Group.away`), so
+/// each frame of a scroll the renderer skips it whole. With the page's
+/// Flickable the only clip, it walked every row of every section twice a frame (the damage
+/// and the drawing), and a frame of Settings cost about twice another page's.
+#[test]
+fn the_sections_below_the_view_clip_what_they_hold() {
+    let height = 800.0;
+    let scene = first_frame(1280, height as u32);
+    later_frames(&scene);
+    // Lyrics and the sections after it start well below the view (`Rows.lyrics-least-y`).
+    let lyrics = section_top(&scene, "Lyrics");
+    assert!(
+        lyrics > height + 100.0,
+        "Lyrics starts at {lyrics}, in view"
+    );
+    let below: Vec<ItemRc> = label::any_where(&scene, |item, _| {
+        item.accessible_role() == AccessibleRole::Switch && label::rect(item).min_y() >= lyrics
+    });
+    assert!(
+        below.len() > 10,
+        "only {} switches below the view: nothing to check",
+        below.len()
+    );
+    for switch in &below {
+        let name = switch
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .unwrap_or_default();
+        let clip = clipped_by(switch)
+            .unwrap_or_else(|| panic!("the {name:?} switch is in no clip but the page's"));
+        let top = label::rect(&clip).min_y();
+        assert!(
+            top >= height,
+            "the {name:?} switch's clip starts at {top}, in the {height} px view"
+        );
+    }
 }

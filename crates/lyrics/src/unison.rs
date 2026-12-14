@@ -103,7 +103,7 @@ struct Submitter {
 }
 
 /// What Unison's answer comes to: its entry's word-timed lyrics, if it has any.
-pub fn parse_reply(json: &str) -> Result<Lookup, Error> {
+pub(crate) fn parse_reply(json: &str) -> Result<Lookup, Error> {
     let reply: Reply = serde_json::from_str(json).map_err(|e| Error::Parse(e.to_string()))?;
     let Some(entry) = reply.data.filter(|e| !e.hidden) else {
         return Ok(Lookup::Missed);
@@ -165,7 +165,7 @@ fn video_id(id: &str) -> bool {
 /// The Unison client. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct Unison {
-    client: reqwest::Client,
+    client: std::sync::Arc<featherplay_proxy::Fresh>,
     base: String,
 }
 

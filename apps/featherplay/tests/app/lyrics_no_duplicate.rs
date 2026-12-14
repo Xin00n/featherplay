@@ -2,6 +2,7 @@
 //! next and the Lyrics tab steps aside; closing the full view brings back the tab the user
 //! had. On the offscreen platform with the fixtures; no window is shown.
 
+use featherplay::offscreen;
 use featherplay::snapshot::Scene;
 use featherplay::ui::{LyricsData, LyricsState, NowPlayingData, Theme};
 use slint::{ComponentHandle, Model};
@@ -29,7 +30,9 @@ fn side_lines(scene: &Scene) -> usize {
 /// One test: the platform can be installed once per process.
 #[test]
 fn the_side_panel_steps_aside_while_the_full_lyrics_view_is_open() {
-    let scene = Scene::new(W, H, true, true).expect("scene");
+    // With motion, so the side panel's tabs would fade.
+    let scene = Scene::new(W, H, false, true).expect("scene");
+    scene.ui.global::<Theme>().set_motion(true);
     scene.play(false).expect("player");
     scene.open("now-playing").expect("now playing");
     scene.theme(true);
@@ -44,8 +47,16 @@ fn the_side_panel_steps_aside_while_the_full_lyrics_view_is_open() {
     assert_eq!(data.get_state(), LyricsState::Synced);
     assert!(side_lines(&scene) > 0, "the side tab's lyrics don't show");
 
-    // The full view opens: the side panel shows Up next, not the lyrics a second time.
+    // The full view opens: the side panel shows Up next, not the lyrics a second time, from
+    // the toggle's first frame (no crossfade behind the view opening).
     data.invoke_toggle_view();
+    scene.run_queued();
+    offscreen::present(scene.ui.window()).expect("present");
+    assert_eq!(
+        side_lines(&scene),
+        0,
+        "the side panel's lyrics stayed on in the toggle's first frame"
+    );
     scene.settle();
     assert!(data.get_showing());
     let twice = side_lines(&scene);

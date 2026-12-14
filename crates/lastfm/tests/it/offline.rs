@@ -1,19 +1,32 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use featherplay_lastfm::{OfflineQueue, PendingScrobble};
 
 const DAY: i64 = 86_400;
 
-/// A folder of this test's own under `FEATHERPLAY_HOME` (so never on C: or in a real
-/// profile). `None`, after printing why, when the variable is unset: the test returns early.
-fn test_dir() -> Option<PathBuf> {
-    let Some(base) = std::env::var_os("FEATHERPLAY_HOME").filter(|v| !v.is_empty()) else {
-        eprintln!(
-            "skipped: FEATHERPLAY_HOME is not set; point it at a scratch folder to run this test"
-        );
-        return None;
-    };
-    Some(PathBuf::from(base).join(format!("test-lastfm-offline-{}", std::process::id())))
+/// A folder of this test's own under `FEATHERPLAY_HOME`, or `CARGO_TARGET_TMPDIR` when unset
+/// (so never on C: or in a real profile), removed on drop.
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::var_os("FEATHERPLAY_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")));
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("test-lastfm-offline-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Self(dir)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn pending(i: i64, timestamp: i64) -> PendingScrobble {
@@ -29,9 +42,7 @@ fn pending(i: i64, timestamp: i64) -> PendingScrobble {
 
 #[test]
 fn offline_drops_old_and_batches_50() {
-    let Some(dir) = test_dir() else {
-        return;
-    };
+    let dir = TestDir::new();
     let now = 1_800_000_000;
     let mut queue = OfflineQueue::default();
     for i in 0..120 {
@@ -41,10 +52,10 @@ fn offline_drops_old_and_batches_50() {
     }
 
     // Round-trip through disk so the batches come from a loaded queue.
-    let path = dir.join("scrobble-queue.json");
+    let path = dir.0.join("scrobble-queue.json");
     queue.save(&path).unwrap();
     let mut queue = OfflineQueue::load(&path);
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir.0).unwrap();
     assert_eq!(queue.len(), 120);
 
     let first = queue.take_batch(now);

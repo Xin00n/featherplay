@@ -39,7 +39,7 @@ export const faqGroups: FaqGroup[] = [
       {
         q: "What does it sound like?",
         a: [
-          "featherplay plays YouTube Music’s Opus stream, about 130 to 140 kbps, where a song has one. It sounds better than AAC at about the same data use. *Settings > Streaming quality* switches to Standard, AAC at 128 kbps.",
+          "featherplay plays YouTube Music’s Opus stream, about 130 to 140 kbps, where a song has one. It sounds better than AAC at about the same data use. *Settings > Sound > Streaming quality* switches to Standard, AAC at 128 kbps.",
         ],
       },
     ],
@@ -64,13 +64,13 @@ export const faqGroups: FaqGroup[] = [
           "**If you’d rather sign in in a browser you know,** choose *Use Microsoft Edge*, *Use Google Chrome*, *Use Brave* or *Use Vivaldi*, or another channel of Chrome, Edge or Brave, or Yandex Browser. The browser opens as you’d start it yourself, in a temporary profile, with its own address bar, your passkeys and Windows Hello. Sign in, then close the browser. Once it has closed, featherplay opens that profile again without a window, keeps only the YouTube Music session and deletes the profile. If you close the browser before you’ve signed in, nothing is kept; if you leave it open, featherplay closes it after 15 minutes and still keeps a sign-in you finished. Your own profile is never touched.",
           "**Linux** has no sign-in window, so it always signs in this way, with Chrome, Chromium, Firefox, Edge, Brave, Vivaldi, Opera, Brave Origin or the others above, Snap and Flatpak ones too. featherplay reads the session from the closed browser’s temporary profile itself.",
           "**With any other browser,** choose *Paste from any browser*: open music.youtube.com there signed in, press F12, open the Network tab, type browse in its filter and reload, then right-click the browse request, pick Copy and then Copy as cURL, and paste it into featherplay.",
-          "**The session is kept** in *Windows Credential Manager*, or on Linux in your desktop’s keyring (the Secret Service, such as GNOME Keyring or KWallet). While yt-dlp looks up a song’s audio it reads the session from a temporary file, which featherplay deletes as soon as yt-dlp is done. The session gives the same access to your account as a signed-in browser, so treat it like a password; *Sign out* in Settings removes it.",
+          "**The session is kept** in *Windows Credential Manager*, or on Linux in your desktop’s keyring (the Secret Service, such as GNOME Keyring or KWallet). yt-dlp never receives your session cookies: stream lookups run without an account, and only age-restricted songs or lookups that hit YouTube’s bot check on a VPN or proxy are requested directly by featherplay using your session. The session gives the same access to your account as a signed-in browser, so treat it like a password; *Sign out* in Settings removes it.",
         ],
       },
       {
         q: "Is my account safe with it?",
         a: [
-          "Your YouTube Music session, your Last.fm session and your ListenBrainz token stay on your PC, in Windows Credential Manager, or on Linux in your desktop’s keyring. With no keyring running, Linux keeps a sign-in only until featherplay closes, never in a file. The YouTube Music session also goes into a temporary file while yt-dlp looks up a song, deleted as soon as it’s done. The code is public for anyone to read.",
+          "Your YouTube Music session, your Last.fm session and API key, your ListenBrainz token, the local API’s token and your proxy’s user name and password stay on your PC, in Windows Credential Manager, or on Linux in your desktop’s keyring. With no keyring running, Linux keeps a sign-in only until featherplay closes, never in a file. yt-dlp never receives your session, and featherplay writes it to no file. The code is public for anyone to read.",
           "It is still an unofficial client, using YouTube Music in a way Google doesn’t support. If that worries you, sign in with a second account, or listen without signing in.",
         ],
       },
@@ -79,7 +79,7 @@ export const faqGroups: FaqGroup[] = [
         q: "What does it connect to?",
         a: [
           "featherplay sends no telemetry and has no server of its own. It connects to YouTube Music and Google for your music, covers, streams and sign-in, and to GitHub to fetch yt-dlp and Deno in the background on the first run and to update yt-dlp. Only when GitHub can’t be reached, it fetches them from this site and from Deno’s download server instead (on Linux, yt-dlp comes from GitHub only for now).",
-          "With Lyrics timed by the word on (it’s off by default), and while lyrics are on screen, Unison (Better Lyrics’ community lyrics) gets the song’s YouTube video ID, and for a music video it has nothing for, the title, artist, album and length, and Lyrictified, an independent lyrics service, gets only the song’s title. LRCLIB gets the song’s title, artist, album and length, only while lyrics are on screen, and in Choose other lyrics the words you search for. Google Translate gets the lyric lines on screen only while Translate or Romanize is on (for an English song, only its first eight lines). SponsorBlock, on by default, is asked only about music videos and uploads (songs have nothing to skip), by the first four characters of a hash of the video’s ID, so it doesn’t learn which video you play.",
+          "With Lyrics timed by the word on (it’s off by default), and while lyrics are on screen, Unison (Better Lyrics’ community lyrics) gets the song’s YouTube video ID, and for a music video it has nothing for, the title, artist, album and length, and Lyrictified, an independent lyrics service, gets only the song’s title. LRCLIB gets the song’s title, artist, album and length, only while lyrics are on screen, and in Choose other lyrics the words you search for. Google Translate gets the lyric lines on screen only while Translate or Romanize is on (for a song already in the language it translates into, only its first eight lines). SponsorBlock, on by default, is asked only about music videos and uploads (songs have nothing to skip), by the first four characters of a hash of the video’s ID, so it doesn’t learn which video you play.",
           "Last.fm and ListenBrainz hear from it only if you connect them, and Discord only if you turn on the status, through the Discord app on your own PC. Google’s or Cloudflare’s DNS over HTTPS is asked only with Look up YouTube directly on, and only for YouTube’s server names.",
         ],
       },
@@ -117,6 +117,7 @@ export const faqGroups: FaqGroup[] = [
         a: [
           "YouTube refuses some songs where it places you, when they aren’t licensed there. featherplay dims them, skips them in the queue and says so once per queue.",
           "If many songs fail but play in a browser, the usual cause is a DNS service or filter that sends YouTube to its own servers in another country, as NextDNS’s YouTube option and some smart-DNS services do. featherplay may then say “Songs can’t play: DNS reroutes YouTube.” Turn that option off in your DNS service, or turn on *Look up YouTube directly* in *Settings > Playback*: featherplay then asks Google’s or Cloudflare’s DNS over HTTPS for YouTube’s servers only.",
+          "On a VPN or proxy, YouTube sometimes asks to confirm you aren’t a bot. If you’re signed in, featherplay falls back to a signed-in lookup automatically; if you’re signed out or YouTube still blocks that network, playback stops with a notice so you can sign in, switch servers, or set a custom *Proxy* (HTTP, HTTPS, SOCKS4 or SOCKS5) in *Settings > Playback*.",
         ],
         link: { href: links.cantPlay, text: "How to check, in the README" },
       },
@@ -125,7 +126,7 @@ export const faqGroups: FaqGroup[] = [
         q: "How do I uninstall it?",
         a: [
           "**Installed:** uninstall it from *Settings > Apps*. That removes everything featherplay keeps: settings, cache, the helpers, the sign-in window’s data, its entries in Credential Manager and its entry for starting when you sign in.",
-          "**Portable:** sign out and disconnect Last.fm in Settings first, which clears both from Credential Manager, and turn off Start when you sign in to Windows if it’s on. Then delete the exe and its two folders, %APPDATA%\\featherplay and %LOCALAPPDATA%\\featherplay.",
+          "**Portable:** turn off *Start when you sign in to Windows* if it’s on, delete the exe and its two folders, %APPDATA%\\featherplay and %LOCALAPPDATA%\\featherplay, then remove the Windows Credentials whose names end in .featherplay in Credential Manager.",
           "**Linux:** turn off Start when you log in if it’s on, then delete the AppImage, or the unpacked .tar.gz and what you installed from it in ~/.local, and the folders ~/.config/featherplay, ~/.cache/featherplay and ~/.local/state/featherplay. Then remove the items whose names end in @featherplay from your keyring.",
         ],
       },

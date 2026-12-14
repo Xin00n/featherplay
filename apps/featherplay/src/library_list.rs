@@ -147,6 +147,41 @@ pub fn played(played: &mut Vec<Entry>, hidden: &mut Vec<String>, e: Entry) {
     note(played, e);
 }
 
+/// Entries keyed `from` keyed `to` (`to` an entry's key of the same kind) from now on, at
+/// the first place either had: an artist kept under the id its page no longer goes by.
+/// True if any was.
+pub fn rename(list: &mut Vec<Entry>, from: &str, to: &str) -> bool {
+    let Some((_, id)) = parse_key(to) else {
+        return false;
+    };
+    if !list.iter().any(|e| e.is(from)) {
+        return false;
+    }
+    let mut kept = false;
+    list.retain_mut(|e| {
+        if e.is(from) {
+            e.id = id.to_string();
+        }
+        !e.is(to) || !std::mem::replace(&mut kept, true)
+    });
+    true
+}
+
+/// As `rename`, for a list of keys (the pins, the removed suggestions).
+pub fn rename_key(keys: &mut Vec<String>, from: &str, to: &str) -> bool {
+    if !keys.iter().any(|k| k == from) {
+        return false;
+    }
+    let mut kept = false;
+    keys.retain_mut(|k| {
+        if k == from {
+            *k = to.to_string();
+        }
+        k != to || !std::mem::replace(&mut kept, true)
+    });
+    true
+}
+
 /// Removes `key` from Shortcuts' suggestions until it's played again.
 pub fn hide(hidden: &mut Vec<String>, key: &str) {
     hidden.retain(|h| h != key);
@@ -331,6 +366,20 @@ mod tests {
         assert_eq!(pins, ["album:b", "playlist:a"]);
         assert!(!toggle_pin(&mut pins, "playlist:a"));
         assert_eq!(pins, ["album:b"]);
+    }
+
+    /// Records kept under an artist's old id name its page's id, once, where either was.
+    #[test]
+    fn a_record_under_an_old_id_takes_the_new_one_once() {
+        let (old, new) = (key(Kind::Artist, "UCold"), key(Kind::Artist, "UCnew"));
+        let mut recent = vec![p("a"), e(Kind::Artist, "UCold"), e(Kind::Artist, "UCnew")];
+        assert!(rename(&mut recent, &old, &new));
+        let ids: Vec<&str> = recent.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["a", "UCnew"]);
+        assert!(!rename(&mut recent, &old, &new), "nothing left to rename");
+        let mut pins = vec![new.clone(), "playlist:a".into(), old.clone()];
+        assert!(rename_key(&mut pins, &old, &new));
+        assert_eq!(pins, [new.as_str(), "playlist:a"]);
     }
 
     #[test]

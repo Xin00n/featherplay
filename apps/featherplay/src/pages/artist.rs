@@ -12,12 +12,20 @@
 //! Top songs, Albums, Singles & EPs and Videos have a "Show all" when the page links to the
 //! rest (`Artist::songs_all`, …): the songs and videos open on the playlist page under the
 //! artist's header, the albums and singles on the discography page.
+//!
+//! The header's Subscribe subscribes to the header's channel (`saves::toggle_subscribe`), and
+//! the meta line carries the count the page gives ("Artist · 7.2M subscribers").
+//!
+//! A podcast channel (an episode's byline links one) opens here too: its latest episodes
+//! are the top songs, titled "Episodes", its shows (playlists) take Featured on's place as
+//! "Podcasts", its meta line says "Podcast", and Subscribe shows only if the page offers it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use featherplay_controller::place::Place;
+use featherplay_controller::stats::CountOf;
 use featherplay_core::model::ArtistId;
 use featherplay_core::tr;
 use featherplay_ytm::{
@@ -47,6 +55,8 @@ thread_local! {
     /// The banner: the artist's photo, and the size and ground it's made for
     /// (`ArtistData.banner-size`), once each is known; the wait before a new size is made.
     static BANNER: RefCell<Banner> = RefCell::new(Banner::default());
+    /// The artist shown and the channel Subscribe names, once loaded.
+    static SUBSCRIBE: RefCell<Option<(ArtistSummary, ArtistId)>> = const { RefCell::new(None) };
 }
 
 /// The banner's photo is made again this long after its size last changed (a window being
@@ -198,19 +208,22 @@ fn near(ctx: &Ctx, shelf: usize, first: usize, last: usize) {
     let wanted = SHELVES.with_borrow_mut(|shelves| {
         let s = shelves.get_mut(shelf)?.as_mut()?;
         let end = last.min(s.urls.len().checked_sub(1)?);
-        let mut urls = vec![None; s.urls.len()];
+        if first > end {
+            return None;
+        }
+        let mut items = Vec::new();
         for i in first..=end {
-            if !std::mem::replace(&mut s.asked[i], true) {
-                urls[i] = s.urls[i].clone();
+            if !std::mem::replace(&mut s.asked[i], true)
+                && let Some(url) = &s.urls[i]
+            {
+                items.push((i, url.clone()));
             }
         }
-        urls.iter()
-            .any(Option::is_some)
-            .then(|| (s.model.clone(), urls))
+        (!items.is_empty()).then(|| (s.model.clone(), items))
     });
-    if let Some((model, urls)) = wanted {
+    if let Some((model, items)) = wanted {
         ctx.covers
-            .cards(PageKind::Artist, &model, urls, COVER_PX.get());
+            .cards_indices(PageKind::Artist, &model, items, COVER_PX.get());
     }
 }
 
@@ -243,17 +256,23 @@ pub fn init(ctx: &Rc<Ctx>) {
     let c = ctx.clone();
     data.on_radio(move || {
         with_top(|l| {
-            if let Some(t) = l.tracks.first() {
+            if let Some(t) = l.tracks().first() {
                 c.send(Action::Radio(t.id.clone()));
             }
         })
     });
     let c = ctx.clone();
-    data.on_like(move |i| with_top(|l| l.toggle_like(&c, i.max(0) as usize)));
+    data.on_subscribe(move || {
+        if let Some((artist, channel)) = SUBSCRIBE.with_borrow(Clone::clone) {
+            crate::saves::toggle_subscribe(&c, artist, channel);
+        }
+    });
+    let c = ctx.clone();
+    data.on_like(move |i| TOP.with(|l| content::toggle_like_cell(l, &c, i)));
     let c = ctx.clone();
     data.on_play_video(move |i| with_videos(|l| l.play(&c, i.max(0) as usize, false)));
     let c = ctx.clone();
-    data.on_like_video(move |i| with_videos(|l| l.toggle_like(&c, i.max(0) as usize)));
+    data.on_like_video(move |i| VIDEOS.with(|l| content::toggle_like_cell(l, &c, i)));
     let c = ctx.clone();
     data.on_play_card(move |it| content::play_card(&c, &it));
     let c = ctx.clone();
@@ -298,6 +317,35 @@ fn with_videos(f: impl FnOnce(&mut TrackList)) {
     });
 }
 
+/// Drops decoded row covers held by the artist page's song and video lists when leaving the page.
+pub fn release_covers() {
+    with_top(|l| l.release_covers());
+    with_videos(|l| l.release_covers());
+}
+
+/// Drops off-GPU decoded row covers while the window is hidden (`memory::let_go_of_kept`).
+pub fn release_off_gpu_covers() {
+    with_top(|l| l.release_off_gpu_covers());
+    with_videos(|l| l.release_off_gpu_covers());
+}
+
+/// Reloads row covers released during hide when the window shows again.
+pub fn restore_covers(covers: &crate::covers::Covers) {
+    with_top(|l| l.restore_covers(covers));
+    with_videos(|l| l.restore_covers(covers));
+}
+
+/// Updates `liked` on top songs and videos matching `id` without cloning non-matching `TrackRow`s.
+pub fn set_liked(
+    top_rows: &slint::ModelRc<crate::ui::TrackRow>,
+    video_rows: &slint::ModelRc<crate::ui::TrackRow>,
+    id: &str,
+    liked: bool,
+) {
+    TOP.with(|l| content::set_liked_cell(l, top_rows, id, liked));
+    VIDEOS.with(|l| content::set_liked_cell(l, video_rows, id, liked));
+}
+
 /// The page is being shown.
 pub fn open(ctx: &Rc<Ctx>, id: &ArtistId) {
     let Some(ui) = ctx.window() else { return };
@@ -310,6 +358,10 @@ pub fn open(ctx: &Rc<Ctx>, id: &ArtistId) {
     data.set_photo(Default::default());
     data.set_banner(Default::default());
     data.set_has_photo(false);
+    data.set_podcast(false);
+    data.set_no_subscribe(false);
+    data.set_subscribed(false);
+    SUBSCRIBE.with_borrow_mut(|s| *s = None);
     BANNER.with_borrow_mut(|b| {
         b.url = None;
         b.shown = false;
@@ -352,13 +404,45 @@ pub fn open(ctx: &Rc<Ctx>, id: &ArtistId) {
                     return;
                 }
             };
+            if let Some(channel) = &artist.channel {
+                crate::sidebar::artist_known_as(ctx, &channel.0, &artist.summary.id.0);
+            }
             crate::sidebar::opened(ctx, crate::sidebar::artist_entry(&artist.summary));
             let more = More::of(&artist);
             let links: Vec<bool> = (0..4).map(|i| more.page(i).is_some()).collect();
             data.set_more(slint::ModelRc::new(VecModel::from(links)));
             MORE.with_borrow_mut(|m| *m = Some(more));
             data.set_name(shown(&artist.summary.name));
-            data.set_meta(tr!("Artist").into());
+            data.set_podcast(artist.podcast);
+            data.set_no_subscribe(artist.no_subscribe);
+            let kind = if artist.podcast {
+                tr!("Podcast")
+            } else {
+                tr!("Artist")
+            };
+            let meta = match &artist.subscribers {
+                Some(count) => format!("{kind} · {count}"),
+                None => kind.to_string(),
+            };
+            data.set_meta(meta.as_str().into());
+            data.set_subscribed(crate::saves::subscribed(
+                &artist.summary.id.0,
+                artist.subscribed,
+            ));
+            let channel = artist.subscribe_to().clone();
+            SUBSCRIBE.with_borrow_mut(|s| *s = Some((artist.summary.clone(), channel)));
+            let wanted = data.get_id();
+            crate::pages::stats::header_line(
+                ctx,
+                CountOf::Artist,
+                wanted.to_string(),
+                move |ui, line| {
+                    let data = ui.global::<ArtistData>();
+                    if data.get_id() == wanted {
+                        data.set_meta(format!("{meta} · {line}").into());
+                    }
+                },
+            );
             data.set_has_photo(artist.summary.thumbnail.is_some());
             if let Some(url) = &artist.summary.thumbnail {
                 // The banner's (`ask_banner`), made for its size once the page tells it.
@@ -401,7 +485,12 @@ pub fn open(ctx: &Rc<Ctx>, id: &ArtistId) {
             let (videos, model) = video_list(ctx, &artist.videos, from);
             data.set_videos(model);
             VIDEOS.with(|l| *l.borrow_mut() = Some(videos));
-            data.set_featured(playlist_cards(&artist.featured_on));
+            // A podcast channel's shows take the place of "Featured on".
+            data.set_featured(playlist_cards(if artist.podcast {
+                &artist.playlists
+            } else {
+                &artist.featured_on
+            }));
             data.set_related(artist_cards(&artist.related));
         },
     );

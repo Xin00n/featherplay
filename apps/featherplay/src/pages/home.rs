@@ -30,11 +30,14 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::app::Ctx;
 use crate::controller::{Action, PlayerState};
+use crate::covers::NearCards;
 use crate::pages::content;
 use crate::router::Page;
 use crate::sidebar;
 use crate::song_menu;
-use crate::ui::{AppWindow, CardItem, HomeData, HomeShelfRow, ItemKind, MoreState, PageKind};
+use crate::ui::{
+    AppWindow, CardItem, HomeData, HomeShelfRow, ItemKind, MoreState, PageKind, ShelfShape,
+};
 use crate::ui_bridge::{model, shown};
 
 mod feed;
@@ -43,8 +46,9 @@ mod shelves;
 
 pub use feed::{MAX_PAGES, More, Paging};
 use feed::{Owner, account_news, fetch, more, owner_of, show_cached, show_feed};
-pub use hero::{Hero, choose_hero, cover_again};
+pub use hero::{Hero, choose_hero, cover_again, prefetch_cover};
 use hero::{show_hero, show_hero_for};
+use shelves::home_shelf;
 pub(crate) use shelves::shelf_row;
 pub use shelves::{arrange, without_liked};
 
@@ -90,6 +94,10 @@ struct State {
     paging: Paging,
     /// The shelves `HomeData` shows, so a later page's are added to them.
     rows: Option<Rc<VecModel<HomeShelfRow>>>,
+    /// Each of those shelves' shape and cards (none for a song grid), their covers asked for
+    /// as they come near (`shelf_near`), and what a shelf's row last told.
+    near: Vec<NearShelf>,
+    told: Option<Told>,
     /// The Shortcuts' tile size the grid last told (`HomeData.shortcut-tile`), their cards
     /// and how many, and those cards with their cover URLs while the grid may yet tell a
     /// new size for them.
@@ -97,6 +105,28 @@ struct State {
     shortcut_cards: Weak<VecModel<CardItem>>,
     shortcut_count: usize,
     shortcut_wait: Option<ShortcutCovers>,
+    /// The height and cards a page of each shelf shape, as their rows last told.
+    learned: Vec<(ShelfShape, f32, usize)>,
+}
+
+/// A shelf on Home, its covers asked for as it comes near the view.
+struct NearShelf {
+    shape: ShelfShape,
+    cards: Option<NearCards>,
+    /// The cards its row last said were near its rail's page, while it may still show them.
+    own: Option<(usize, usize)>,
+}
+
+/// What a shelf's row told last (`HomeData.shelf-near`), logical pixels.
+#[derive(Clone, Copy)]
+struct Told {
+    shelf: usize,
+    first: usize,
+    last: usize,
+    per_row: usize,
+    top: f32,
+    height: f32,
+    view: f32,
 }
 
 /// Shortcuts' cards and their cover URLs, by row.
@@ -127,6 +157,22 @@ pub fn init(ctx: &Rc<Ctx>) {
     });
     let c = ctx.clone();
     data.on_near_end(move || more(&c, false));
+    let c = ctx.clone();
+    data.on_shelf_near(move |shelf, first, last, per_row, top, height, view| {
+        let at = |v: i32| usize::try_from(v).unwrap_or(0);
+        shelf_near(
+            &c,
+            Told {
+                shelf: at(shelf),
+                first: at(first),
+                last: at(last),
+                per_row: at(per_row).max(1),
+                top,
+                height,
+                view,
+            },
+        );
+    });
     let c = ctx.clone();
     data.on_retry_more(move || more(&c, true));
     bind_rows(&ui);
@@ -260,15 +306,121 @@ fn show_shelves(ctx: &Ctx, shelves: &[HomeShelf]) {
     let Some(ui) = ctx.window() else { return };
     sidebar::seen_on_shelves(shelves);
     let shelves = &without_liked(shelves);
-    let rows: Vec<HomeShelfRow> = arrange(shelves)
+    let (rows, near): (Vec<HomeShelfRow>, Vec<NearShelf>) = arrange(shelves)
         .into_iter()
-        .map(|(i, shape)| shelf_row(ctx, &shelves[i], shape, PageKind::Home))
-        .collect();
+        .map(|(i, shape)| near_shelf(ctx, &shelves[i], shape))
+        .unzip();
     let data = ui.global::<HomeData>();
     data.set_empty(rows.is_empty());
     let (rows, model) = model(rows);
     data.set_shelves(model);
-    STATE.with(|s| s.borrow_mut().rows = Some(rows));
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.rows = Some(rows);
+        s.near = near;
+    });
+    // Rows already on screen keep what they told: the new shelves near them come now.
+    ask_near(ctx);
+}
+
+/// A shelf for Home's rows, and its cards whose covers come as they near the view.
+fn near_shelf(ctx: &Ctx, shelf: &HomeShelf, shape: ShelfShape) -> (HomeShelfRow, NearShelf) {
+    let (row, cards) = home_shelf(ctx, shelf, shape);
+    let near = NearShelf {
+        shape,
+        cards,
+        own: None,
+    };
+    (row, near)
+}
+
+/// Until a shelf's row has told where it is (the feed came before Home's first frame, or the
+/// rows on screen are all above the shelves): the first shelf at the view's top, a page of
+/// cards as wide as the window, as high as a card shelf. Asked for as the shelves are made, as
+/// they were, so the covers come no later; the first row to tell corrects it.
+fn guess(ctx: &Ctx) -> Option<Told> {
+    let ui = ctx.window()?;
+    let w = ui.window();
+    let size = w.size().to_logical(w.scale_factor());
+    let per_row = ((size.width / GUESS_TILE).ceil() as usize).max(1);
+    Some(Told {
+        shelf: 0,
+        first: 0,
+        last: 2 * per_row - 1,
+        per_row,
+        top: 0.0,
+        height: GUESS_SHELF,
+        view: size.height,
+    })
+}
+
+/// A card shelf's tile with its gap, and its height with its title and gap, logical pixels
+/// (home.slint's `Rails`): for `guess`.
+const GUESS_TILE: f32 = 216.0;
+const GUESS_SHELF: f32 = 330.0;
+
+/// A shelf's row is made, or its rail moved (`HomeData.shelf-near`).
+fn shelf_near(ctx: &Ctx, told: Told) {
+    STATE.with(|s| s.borrow_mut().told = Some(told));
+    ask_near(ctx);
+}
+
+/// The covers of the shelves within a screen of the view come (the cards a page either side
+/// of a rail's page; a rail not on screen at its first two pages), and those of shelves more
+/// than another screen away go, as do a shown rail's cards more than two pages from its page.
+/// Where shelves are is worked out from the row that told last, down and up the feed, each
+/// shelf as high as the last of its shape that told (a few pixels off at most: a row's top
+/// gap). Home decoded every card of every shelf as the feed came, and kept them all: 40 MB or
+/// more at 4K, past the in-memory cache's cap.
+fn ask_near(ctx: &Ctx) {
+    let guess = guess(ctx);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let told = s.told;
+        let Some(t) = told.or(guess) else { return };
+        let n = s.near.len();
+        if t.shelf >= n || t.view <= 0.0 {
+            return;
+        }
+        // Heights and pages by shape: the told row's, else the last told for its shape.
+        if told.is_some() {
+            let shape = s.near[t.shelf].shape;
+            s.learned.retain(|l| l.0 != shape);
+            s.learned.push((shape, t.height, t.per_row));
+        }
+        let learned = s.learned.clone();
+        let of = |shape: ShelfShape| learned.iter().find(|l| l.0 == shape);
+        let height = |shape| of(shape).map_or(t.height, |l| l.1);
+        let per_row = |shape| of(shape).map_or(t.per_row, |l| l.2);
+        let mut tops = vec![0.0f32; n];
+        tops[t.shelf] = t.top;
+        for k in t.shelf + 1..n {
+            tops[k] = tops[k - 1] + height(s.near[k - 1].shape);
+        }
+        for k in (0..t.shelf).rev() {
+            tops[k] = tops[k + 1] - height(s.near[k].shape);
+        }
+        let view = t.view;
+        for (k, shelf) in s.near.iter_mut().enumerate() {
+            let (top, bottom) = (tops[k], tops[k] + height(shelf.shape));
+            if k == t.shelf {
+                shelf.own = Some((t.first, t.last));
+            }
+            let Some(cards) = shelf.cards.as_mut() else {
+                continue;
+            };
+            if top < 2.0 * view && bottom > -view {
+                let pr = per_row(shelf.shape);
+                let (first, last) = shelf.own.unwrap_or((0, 2 * pr - 1));
+                cards.ask(&ctx.covers, first..=last);
+                cards.keep(&ctx.covers, first.saturating_sub(2 * pr)..=last + 2 * pr);
+            } else if !(top < 3.0 * view && bottom > -2.0 * view) {
+                // Far off: its row, made again when it comes back, starts at its rail's start.
+                shelf.own = None;
+                cards.let_go(&ctx.covers);
+            }
+        }
+    });
 }
 
 /// What Shortcuts is made of changed (the library arrived; a pin, a move, a removal; a
@@ -289,6 +441,7 @@ fn show_shortcuts(ctx: &Ctx, visit: bool) {
     if !on {
         data.set_shortcuts(Default::default());
         data.set_shortcut_pins(Default::default());
+        mark_tile(&data);
         STATE.with(|s| s.borrow_mut().shortcut_wait = None);
         return;
     }
@@ -321,6 +474,7 @@ fn show_shortcuts(ctx: &Ctx, visit: bool) {
     let (rows, items) = model(cards);
     let count = rows.row_count();
     data.set_shortcuts(items);
+    mark_tile(&data);
     let px = STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.shortcut_cards = Rc::downgrade(&rows);
@@ -404,6 +558,22 @@ pub fn playing_from_changed(ctx: &Ctx, state: &PlayerState) {
     if data.get_playing_id() != id || data.get_playing_kind() != kind {
         data.set_playing_kind(kind);
         data.set_playing_id(id.into());
+        mark_tile(&data);
+    }
+}
+
+/// Whether a Shortcuts tile is where what plays came from (`HomeData.playing-tile`): only
+/// then does Home keep the playing mark's clock for it (app.slint's `marks-shown`). Played
+/// from a page with no tile, or with the row off, nothing on Home shows the mark.
+fn mark_tile(data: &HomeData) {
+    let (kind, id) = (data.get_playing_kind(), data.get_playing_id());
+    let tile = !id.is_empty()
+        && data
+            .get_shortcuts()
+            .iter()
+            .any(|it| it.kind == kind && it.id == id);
+    if data.get_playing_tile() != tile {
+        data.set_playing_tile(tile);
     }
 }
 
@@ -415,8 +585,12 @@ fn add_shelves(ctx: &Ctx, shelves: &[HomeShelf]) {
     sidebar::seen_on_shelves(shelves);
     let shelves = &without_liked(shelves);
     for (i, shape) in arrange(shelves) {
-        rows.push(shelf_row(ctx, &shelves[i], shape, PageKind::Home));
+        let (row, near) = near_shelf(ctx, &shelves[i], shape);
+        rows.push(row);
+        STATE.with(|s| s.borrow_mut().near.push(near));
     }
+    // Shelves the rows on screen are near come now (the rows say nothing new).
+    ask_near(ctx);
 }
 
 /// Gives Home's `ListView` one model for its rows, for the window's life, so it only ever

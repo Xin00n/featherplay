@@ -1,12 +1,9 @@
 //! What draws the window (Settings › Window › Performance): the chips pick the graphics card
 //! or the processor; with the graphics card unusable a row says the processor draws, with
-//! "Why?"; a hidden window keeps what a quick restore draws with (its GPU surface, the shown
-//! page's covers) for `memory::KEEP_FOR_RESTORE`, then lets it go, and shown again before that,
-//! it keeps it (in a `gpu` build: run these with `--features gpu` too).
+//! "Why?". The hidden-window restore hold is in `covers_kept.rs`.
 
 use std::time::Duration;
 
-use featherplay::memory::{self, KEEP_FOR_RESTORE};
 use featherplay::offscreen;
 use featherplay::snapshot::Scene;
 use featherplay::ui::SettingsData;
@@ -48,9 +45,10 @@ fn the_chips_pick_what_draws_and_a_fallback_says_why() {
     scene.open("settings").expect("settings");
     scene.settle();
     // The Window section's rows are made a tick each after the page's first frame.
+    offscreen::freeze_clock();
     for _ in 0..8 {
         scene.ui.window().take_snapshot().expect("snapshot");
-        std::thread::sleep(Duration::from_millis(2));
+        offscreen::advance(Duration::from_millis(2));
         scene.settle_once();
     }
     let data = scene.ui.global::<SettingsData>();
@@ -104,51 +102,59 @@ fn the_chips_pick_what_draws_and_a_fallback_says_why() {
     assert!(label::any_where(&scene, |_, l| l.contains("Remote Desktop")).is_empty());
 }
 
-/// The window minimised, or shown again, as the app's WM_SIZE hook reports it.
-fn hide(scene: &Scene, hidden: bool) {
-    scene.ui.window().set_minimized(hidden);
-    memory::hidden(&scene.ctx, hidden);
-}
-
-fn wait(by: Duration) {
-    offscreen::advance(by);
-}
-
 #[test]
-fn a_hidden_window_keeps_what_a_restore_draws_with_for_thirty_seconds() {
-    let scene = Scene::new(1100, 800, true, false).expect("scene");
-    scene.ui.show().expect("show");
+fn switching_gpu_and_cpu_does_not_shift_draw_with() {
+    if !cfg!(windows) {
+        return;
+    }
+    let scene = Scene::new(1280, 6000, true, false).expect("scene");
+    scene.open("settings").expect("settings");
     scene.settle();
-    offscreen::freeze_clock();
-    let second = Duration::from_secs(1);
+    crate::support::settle_settings(&scene);
+    let data = scene.ui.global::<SettingsData>();
+    assert!(data.get_frosted_glass());
+    assert!(data.get_lyrics_effects());
 
-    // In either renderer: the shown page's covers are kept too.
-    hide(&scene, true);
-    assert!(memory::keeps_for_restore(), "hidden: kept");
-    wait(KEEP_FOR_RESTORE - second);
-    assert!(
-        memory::keeps_for_restore(),
-        "just under the time: still kept"
-    );
-    wait(2 * second);
-    assert!(!memory::keeps_for_restore(), "after the time: let go");
+    for width in [1280u32, 1568u32] {
+        crate::support::resize(scene.ui.window(), width, 6000);
+        scene.settle();
 
-    // Shown again before the time: kept, and a later hide counts from its own start.
-    hide(&scene, false);
-    hide(&scene, true);
-    wait(KEEP_FOR_RESTORE / 2);
-    hide(&scene, false);
-    assert!(
-        !memory::keeps_for_restore(),
-        "shown: nothing waits to let go"
-    );
-    hide(&scene, true);
-    wait(KEEP_FOR_RESTORE - second);
-    assert!(
-        memory::keeps_for_restore(),
-        "hidden again: the time starts over"
-    );
-    wait(2 * second);
-    assert!(!memory::keeps_for_restore());
-    hide(&scene, false);
+        let draw_with_y = || {
+            let items = label::any_where(&scene, |_, l| l == "Draw with");
+            assert_eq!(items.len(), 1, "{width} px: Draw with row");
+            label::rect(&items[0]).origin.y
+        };
+
+        featherplay::app::drawn_with(Some("NVIDIA GeForce RTX 4090"));
+        scene.settle();
+        let gpu_y = draw_with_y();
+        assert_eq!(
+            made(&scene, "Solid for now: needs graphics card drawing."),
+            0
+        );
+        assert_eq!(made(&scene, "Off for now: needs graphics card drawing."), 0);
+
+        press(&scene, "Processor");
+        featherplay::app::drawn_with(None);
+        scene.settle();
+        assert_eq!(
+            made(&scene, "Solid for now: needs graphics card drawing."),
+            1
+        );
+        assert_eq!(made(&scene, "Off for now: needs graphics card drawing."), 1);
+        let cpu_y = draw_with_y();
+        assert!(
+            (cpu_y - gpu_y).abs() < 0.5,
+            "{width} px: Draw with shifted from {gpu_y} to {cpu_y} when switching GPU -> CPU"
+        );
+
+        press(&scene, "Graphics card");
+        featherplay::app::drawn_with(Some("NVIDIA GeForce RTX 4090"));
+        scene.settle();
+        let gpu_y_again = draw_with_y();
+        assert!(
+            (gpu_y_again - gpu_y).abs() < 0.5,
+            "{width} px: Draw with shifted from {gpu_y} to {gpu_y_again} when switching CPU -> GPU"
+        );
+    }
 }

@@ -64,7 +64,8 @@ export component HoverIntent {
 }
 
 // The song lists whose rows on screen are resolved ahead of a click (`src/prepare.rs`).
-export enum SongList { playlist, album, liked, search, artist, home, related, up-next }
+// History's only tell the playing mark whether its song's row shows.
+export enum SongList { playlist, album, liked, search, artist, home, history, related, up-next }
 
 // Which song rows show, from `RowsShown`: once a list settles, `src/prepare.rs` resolves
 // them ahead of a click while a song plays.

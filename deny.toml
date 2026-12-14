@@ -4,14 +4,16 @@
 # https://embarkstudios.github.io/cargo-deny/
 
 [graph]
-# featherplay ships for Windows x64 and ARM64 and for Linux x86_64 and aarch64, so the macOS,
-# Android and wasm crates in the lockfile never build. Build and dev dependencies stay in:
-# they run on our machines and CI.
+# featherplay ships for Windows x64 and ARM64 and for Linux x86_64 and aarch64, and CI builds
+# the experimental macOS one (Apple silicon and Intel), so the Android and wasm crates in the
+# lockfile never build. Build and dev dependencies stay in: they run on our machines and CI.
 targets = [
   "x86_64-pc-windows-msvc",
   "aarch64-pc-windows-msvc",
   "x86_64-unknown-linux-gnu",
   "aarch64-unknown-linux-gnu",
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
 ]
 
 [advisories]
@@ -41,7 +43,8 @@ ignore = [
 ]
 
 [licenses]
-# Exactly the licences in the Windows and Linux dependency trees (and so in THIRD_PARTY.md).
+# Exactly the licences in the Windows, Linux and macOS dependency trees (the first two are
+# in THIRD_PARTY.md).
 # A new dependency under any other licence fails the check until it is reviewed and added here.
 allow = [
   "MIT",
@@ -84,7 +87,7 @@ wildcards = "deny"
 allow-wildcard-paths = true
 
 [sources]
-# Only crates.io. The one patched crate is a path dependency in `vendor/`, which this check
+# Only crates.io. The patched crates are path dependencies in `vendor/`, which this check
 # doesn't cover; there are no git dependencies.
 unknown-registry = "deny"
 unknown-git = "deny"

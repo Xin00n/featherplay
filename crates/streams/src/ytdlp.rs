@@ -4,11 +4,12 @@ use std::time::{Duration, SystemTime};
 
 use featherplay_core::model::TrackId;
 use featherplay_core::sync::LockExt;
-use serde_json::Value;
+use serde::Deserialize;
 use tokio::sync::Notify;
 
 use crate::chain::{Chain, Check, Steps};
 use crate::expiry::query_param;
+use crate::lenient;
 use crate::native::{NativeError, NativeResolver, VISIONOS};
 use crate::sidecars::{Installer, tail};
 use crate::{
@@ -19,78 +20,99 @@ use featherplay_proxy::Proxy;
 
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// Reads the `-J` output of `yt-dlp -f 251/140` (or `-f 140`): yt-dlp copies the selected
-/// format's fields to the top level. Format 251 is Opus in WebM, which the `opus-decoder`
-/// crate in crates/audio decodes; 140 is AAC in m4a.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct YtDlpInfo {
+    #[serde(deserialize_with = "lenient::opt_bool")]
+    has_drm: Option<bool>,
+    #[serde(deserialize_with = "lenient::opt_string")]
+    url: Option<String>,
+    #[serde(deserialize_with = "lenient::opt_string")]
+    format_id: Option<String>,
+    #[serde(deserialize_with = "lenient::opt_string")]
+    ext: Option<String>,
+    #[serde(deserialize_with = "lenient::opt_f64")]
+    abr: Option<f64>,
+    #[serde(deserialize_with = "lenient::opt_f64")]
+    tbr: Option<f64>,
+    #[serde(deserialize_with = "lenient::opt_u64")]
+    filesize: Option<u64>,
+    #[serde(deserialize_with = "lenient::opt_f64")]
+    duration: Option<f64>,
+    #[serde(deserialize_with = "lenient::opt_u64")]
+    available_at: Option<u64>,
+    #[serde(deserialize_with = "lenient::opt_trimmed")]
+    title: Option<String>,
+    #[serde(deserialize_with = "lenient::first_trimmed")]
+    tags: Option<String>,
+}
+
+/// Reads the `-J` output of `yt-dlp -f` for formats 251 then 140 (or 140 only,
+/// `Quality::ytdlp_formats`): yt-dlp copies the selected format's fields to the top level.
+/// Format 251 is Opus in WebM, which the `opus-decoder` crate in crates/audio decodes; 140
+/// is AAC in m4a. One of a video's several audio tracks is named `251-<n>`.
 pub fn parse_ytdlp_json(json: &str, now: SystemTime) -> Result<ResolvedStream, ResolveError> {
-    let v: Value = serde_json::from_str(json).map_err(|e| ResolveError::ToolFailed {
-        code: 0,
-        stderr_tail: format!("yt-dlp printed invalid JSON: {e}"),
-    })?;
-    if v.is_null() {
+    let Some(lenient::ObjectOnly(v)) =
+        serde_json::from_str::<Option<lenient::ObjectOnly<YtDlpInfo>>>(json).map_err(|e| {
+            ResolveError::ToolFailed {
+                code: 0,
+                stderr_tail: format!("yt-dlp printed invalid JSON: {e}"),
+            }
+        })?
+    else {
         return Err(ResolveError::Unavailable(
             "yt-dlp returned no video info".into(),
         ));
-    }
-    if v["has_drm"].as_bool() == Some(true) {
+    };
+    if v.has_drm == Some(true) {
         return Err(ResolveError::Unavailable(
             "the stream is DRM-protected".into(),
         ));
     }
-    let url = v["url"]
-        .as_str()
+    let url = v
+        .url
         .filter(|u| u.starts_with("https://"))
         .ok_or_else(|| ResolveError::Unavailable("no stream URL for the selected format".into()))?;
-    let itag = v["format_id"]
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .or_else(|| query_param(url, "itag")?.parse().ok())
+    let itag = v
+        .format_id
+        .as_deref()
+        .and_then(|s| s.split('-').next()?.parse().ok())
+        .or_else(|| query_param(&url, "itag")?.parse().ok())
         .ok_or_else(|| ResolveError::Unavailable("the selected format has no itag".into()))?;
-    let mime = query_param(url, "mime")
+    let mime = query_param(&url, "mime")
         .filter(|m| m.contains('/'))
         .unwrap_or_else(|| {
-            match v["ext"].as_str() {
+            match v.ext.as_deref() {
                 Some("m4a" | "mp4") => "audio/mp4",
                 Some("webm") => "audio/webm",
                 _ => "application/octet-stream",
             }
             .to_string()
         });
-    let kbps = v["abr"]
-        .as_f64()
-        .or_else(|| v["tbr"].as_f64())
-        .filter(|k| k.is_finite() && *k > 0.0);
+    let kbps = v.abr.or(v.tbr).filter(|k| k.is_finite() && *k > 0.0);
+    let expires_at = expires_at_from_url(&url, now);
+    let content_length = v
+        .filesize
+        .or_else(|| query_param(&url, "clen")?.parse().ok());
     Ok(ResolvedStream {
-        url: url.to_string(),
+        url,
         mime,
         itag,
         bitrate_kbps: kbps.map_or(0, |k| k.round() as u32),
-        content_length: v["filesize"]
-            .as_u64()
-            .or_else(|| query_param(url, "clen")?.parse().ok()),
-        expires_at: expires_at_from_url(url, now),
-        duration: v["duration"]
-            .as_f64()
-            .filter(|d| d.is_finite() && *d > 0.0)
-            .map(Duration::from_secs_f64),
-        available_at: v["available_at"]
-            .as_u64()
-            .and_then(crate::expiry::unix_secs),
-        video_title: text(&v["title"]),
-        first_tag: text(&v["tags"][0]),
+        content_length,
+        expires_at,
+        duration: v
+            .duration
+            .and_then(|d| Duration::try_from_secs_f64(d).ok())
+            .filter(|d| !d.is_zero()),
+        available_at: v.available_at.and_then(crate::expiry::unix_secs),
+        video_title: v.title,
+        first_tag: v.tags,
         // yt-dlp's formats don't carry YouTube's `loudnessDb`.
         loudness_db: None,
         // The chain names the embedded client's runs (`Chain::embedded_answer`).
         via: Via::YtDlpDefault,
     })
-}
-
-/// A non-blank string field, trimmed.
-fn text(v: &Value) -> Option<String> {
-    v.as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 /// Maps a failed yt-dlp run to `Unavailable` when its `ERROR:` line says the video can't be played,
@@ -168,8 +190,6 @@ pub struct YtDlpResolver {
     updates: AtomicU64,
     /// Downloads the helpers when they're missing (`with_downloads`).
     installer: Option<Installer>,
-    /// For `first_byte`, made at the first check.
-    checks: OnceLock<Option<reqwest::Client>>,
     /// The `Quality` resolves ask for (`set_quality`), as `quality_to_u8`.
     quality: AtomicU8,
     /// yt-dlp's `--proxy`: the proxy the HTTP clients take for YouTube Music, asked at each
@@ -199,7 +219,6 @@ impl YtDlpResolver {
             updating: tokio::sync::Mutex::new(()),
             updates: AtomicU64::new(0),
             installer: None,
-            checks: OnceLock::new(),
             quality: AtomicU8::new(quality_to_u8(Quality::default())),
             proxy: || None,
         }
@@ -351,6 +370,16 @@ impl YtDlpResolver {
         }
     }
 
+    /// The route to YouTube changed (DoH, proxy, VPN): clear per-route state (such as
+    /// bot-check signed-in fallback and embedded-client backoff) so the next resolve tries
+    /// anonymously from the new route.
+    pub fn route_changed(&self) {
+        self.chain.route_changed();
+        if let Some(n) = &self.native {
+            n.route_changed();
+        }
+    }
+
     /// `resolve`, ahead of a click: its yt-dlp steps wait for those of other resolves
     /// ahead, so one yt-dlp runs ahead at a time. Notify `urgent` when the player asks for
     /// `id` meanwhile: the resolve then stops waiting. `ahead`: how soon that may be.
@@ -364,7 +393,7 @@ impl YtDlpResolver {
     }
 
     /// One step of `resolve` on its own, without cookies: no fallback, no `yt-dlp -U`, no
-    /// wait for `available_at`. For the play probe (`crates/audio/tests/it/play_probe.rs`),
+    /// wait for `available_at`. For the play probe (`crates/controller/tests/it/play_probe.rs`),
     /// which measures which steps get through from where. The error is the step's own text
     /// (the native refusal, or yt-dlp's exit code and stderr tail).
     pub async fn probe(&self, id: &TrackId, step: Probe<'_>) -> Result<ResolvedStream, String> {
@@ -435,7 +464,7 @@ impl YtDlpResolver {
     ) -> tokio::process::Command {
         let mut cmd = self.sidecars.command(&self.sidecars.ytdlp());
         cmd.args(["--ignore-config", "--no-playlist", "-J", "-f"])
-            .arg(quality.formats("/"))
+            .arg(quality.ytdlp_formats())
             .arg("--cache-dir")
             .arg(self.sidecars.home().join("yt-dlp-cache"))
             .arg("--js-runtimes")
@@ -443,10 +472,12 @@ impl YtDlpResolver {
         if let Some(a) = extractor_args {
             cmd.arg("--extractor-args").arg(a);
         }
-        if let Some(proxy) = (self.proxy)()
-            && let Some(p) = proxy.argument()
-        {
-            cmd.arg("--proxy").arg(p);
+        if let Some(proxy) = (self.proxy)() {
+            if let Some(p) = proxy.argument() {
+                cmd.arg("--proxy").arg(p);
+            } else {
+                featherplay_proxy::apply_custom_env(cmd.as_std_mut());
+            }
         }
         cmd.arg(format!("https://music.youtube.com/watch?v={}", id.0));
         cmd
@@ -596,8 +627,8 @@ impl Steps for Live<'_> {
     }
 
     async fn check(&self, url: &str) -> Check {
-        let check = match self.r.checks.get_or_init(check_client) {
-            Some(http) => first_byte(http, url).await,
+        let check = match check_client() {
+            Some(http) => first_byte(&http, url).await,
             None => Check::Unknown,
         };
         if check == Check::Refused
@@ -619,14 +650,23 @@ impl Steps for Live<'_> {
 /// A check that takes longer is no answer (a normal one takes ~0.2 s).
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The client for `first_byte`: like the engine's (no User-Agent), and keeping no
-/// connection idle, so no reaper timer runs while paused.
+/// Shared client for `first_byte`: like the engine's (no User-Agent), keeping no connection
+/// idle so no reaper timer runs while paused, and rebuilt when "Look up YouTube directly"
+/// changes (`featherplay_proxy::Fresh`).
 pub(crate) fn check_client() -> Option<reqwest::Client> {
-    featherplay_proxy::client()
-        .connect_timeout(CHECK_TIMEOUT)
-        .pool_max_idle_per_host(0)
-        .build()
-        .ok()
+    static CLIENT: OnceLock<Option<featherplay_proxy::Fresh>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            featherplay_proxy::Fresh::new(|| {
+                featherplay_proxy::client()
+                    .connect_timeout(CHECK_TIMEOUT)
+                    .pool_max_idle_per_host(0)
+                    .build()
+            })
+            .ok()
+        })
+        .as_ref()
+        .map(featherplay_proxy::Fresh::client)
 }
 
 /// One `Range: bytes=0-0` request for `url`: the engine's first request, for one byte.
@@ -666,3 +706,450 @@ pub enum Probe<'a> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod proptests {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use proptest::prelude::*;
+    use serde_json::{Number, Value};
+
+    use super::parse_ytdlp_json;
+    use crate::expiry::query_param;
+    use crate::lenient::test_support::{
+        arb_extra_entries, arb_finite_f64, arb_json_value, arb_tricky_string, arb_unicode_string,
+        permute, serialize_entries,
+    };
+    use crate::{ResolveError, ResolvedStream, Via, expires_at_from_url};
+
+    const KNOWN_KEYS: &[&str] = &[
+        "has_drm",
+        "url",
+        "format_id",
+        "ext",
+        "abr",
+        "tbr",
+        "filesize",
+        "duration",
+        "available_at",
+        "title",
+        "tags",
+    ];
+
+    /// Independent reference implementation over `serde_json::Value` (the DOM parser that
+    /// the streaming deserializer replaced).
+    fn oracle_parse_ytdlp_json(v: &Value, now: SystemTime) -> Result<ResolvedStream, ResolveError> {
+        if v.is_null() {
+            return Err(ResolveError::Unavailable(
+                "yt-dlp returned no video info".into(),
+            ));
+        }
+        let Some(obj) = v.as_object() else {
+            return Err(ResolveError::ToolFailed {
+                code: 0,
+                stderr_tail: "non-object".into(),
+            });
+        };
+        if obj.get("has_drm").and_then(Value::as_bool) == Some(true) {
+            return Err(ResolveError::Unavailable(
+                "the stream is DRM-protected".into(),
+            ));
+        }
+        let url = obj
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                ResolveError::Unavailable("no stream URL for the selected format".into())
+            })?;
+        let itag = obj
+            .get("format_id")
+            .and_then(Value::as_str)
+            .and_then(|s| s.split('-').next()?.parse().ok())
+            .or_else(|| query_param(&url, "itag")?.parse().ok())
+            .ok_or_else(|| ResolveError::Unavailable("the selected format has no itag".into()))?;
+        let mime = query_param(&url, "mime")
+            .filter(|m| m.contains('/'))
+            .unwrap_or_else(|| {
+                match obj.get("ext").and_then(Value::as_str) {
+                    Some("m4a" | "mp4") => "audio/mp4",
+                    Some("webm") => "audio/webm",
+                    _ => "application/octet-stream",
+                }
+                .to_string()
+            });
+        let abr = obj.get("abr").and_then(Value::as_f64);
+        let tbr = obj.get("tbr").and_then(Value::as_f64);
+        let kbps = abr.or(tbr).filter(|k| k.is_finite() && *k > 0.0);
+        let expires_at = expires_at_from_url(&url, now);
+        let content_length = obj
+            .get("filesize")
+            .and_then(Value::as_u64)
+            .or_else(|| query_param(&url, "clen")?.parse().ok());
+        let duration = obj
+            .get("duration")
+            .and_then(Value::as_f64)
+            .and_then(|d| Duration::try_from_secs_f64(d).ok())
+            .filter(|d| !d.is_zero());
+        let available_at = obj
+            .get("available_at")
+            .and_then(Value::as_u64)
+            .and_then(crate::expiry::unix_secs);
+        let video_title = obj
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let first_tag = obj
+            .get("tags")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        Ok(ResolvedStream {
+            url,
+            mime,
+            itag,
+            bitrate_kbps: kbps.map_or(0, |k| k.round() as u32),
+            content_length,
+            expires_at,
+            duration,
+            available_at,
+            video_title,
+            first_tag,
+            loudness_db: None,
+            via: Via::YtDlpDefault,
+        })
+    }
+
+    fn arb_https_url() -> BoxedStrategy<String> {
+        let opt_itag = prop::option::of(prop::sample::select(vec![140_u32, 251, 250, 0, 999]));
+        let opt_mime = prop::option::of(prop::sample::select(vec![
+            "audio%2Fwebm",
+            "audio%2Fmp4",
+            "invalid",
+        ]));
+        let opt_clen = prop::option::of(any::<u64>());
+        let opt_expire = prop::option::of(prop_oneof![
+            1_700_000_000_u64..2_000_000_000_u64,
+            Just(u64::MAX),
+        ]);
+        (opt_itag, opt_mime, opt_clen, opt_expire)
+            .prop_map(|(itag, mime, clen, expire)| {
+                let mut params = Vec::new();
+                if let Some(i) = itag {
+                    params.push(format!("itag={i}"));
+                }
+                if let Some(m) = mime {
+                    params.push(format!("mime={m}"));
+                }
+                if let Some(c) = clen {
+                    params.push(format!("clen={c}"));
+                }
+                if let Some(e) = expire {
+                    params.push(format!("expire={e}"));
+                }
+                if params.is_empty() {
+                    "https://rr1.googlevideo.com/videoplayback".to_string()
+                } else {
+                    format!(
+                        "https://rr1.googlevideo.com/videoplayback?{}",
+                        params.join("&")
+                    )
+                }
+            })
+            .boxed()
+    }
+
+    fn arb_field_or_wrong(good: BoxedStrategy<Value>) -> BoxedStrategy<Option<Value>> {
+        prop_oneof![
+            3 => good.prop_map(Some),
+            1 => Just(None),
+            1 => arb_json_value().prop_map(Some),
+        ]
+        .boxed()
+    }
+
+    fn f64_value(x: f64) -> Value {
+        Number::from_f64(x).map_or_else(|| Value::Number(0.into()), Value::Number)
+    }
+
+    /// Generates structured `yt-dlp` JSON entries with a realistic mix of valid, missing,
+    /// and wrong-typed values for every field.
+    fn arb_ytdlp_entries() -> BoxedStrategy<Vec<(String, Value)>> {
+        let has_drm = prop_oneof![
+            5 => Just(None),
+            2 => Just(Some(Value::Bool(false))),
+            1 => Just(Some(Value::Bool(true))),
+            1 => arb_json_value().prop_map(Some),
+        ];
+        let url = prop_oneof![
+            5 => arb_https_url().prop_map(|u| Some(Value::String(u))),
+            1 => Just(Some(Value::String("http://insecure.example/v?itag=140".into()))),
+            1 => Just(None),
+            1 => arb_json_value().prop_map(Some),
+        ];
+        let format_id = arb_field_or_wrong(
+            prop_oneof![
+                Just(Value::String("251".into())),
+                Just(Value::String("140".into())),
+                Just(Value::String("251-12".into())),
+                Just(Value::String("140-drc".into())),
+                Just(Value::String("-3".into())),
+                any::<u32>().prop_map(|n| Value::String(n.to_string())),
+                arb_tricky_string().prop_map(Value::String),
+            ]
+            .boxed(),
+        );
+        let ext = arb_field_or_wrong(
+            prop::sample::select(vec!["webm", "m4a", "mp4", "opus", ""])
+                .prop_map(|s| Value::String(s.into()))
+                .boxed(),
+        );
+        let abr = arb_field_or_wrong(arb_finite_f64().prop_map(f64_value).boxed());
+        let tbr = arb_field_or_wrong(arb_finite_f64().prop_map(f64_value).boxed());
+        let filesize =
+            arb_field_or_wrong(any::<u64>().prop_map(|n| Value::Number(n.into())).boxed());
+        let duration = arb_field_or_wrong(arb_finite_f64().prop_map(f64_value).boxed());
+        let available_at = arb_field_or_wrong(
+            prop_oneof![1_700_000_000_u64..2_000_000_000_u64, any::<u64>()]
+                .prop_map(|n| Value::Number(n.into()))
+                .boxed(),
+        );
+        let title = arb_field_or_wrong(arb_tricky_string().prop_map(Value::String).boxed());
+        let tags = arb_field_or_wrong(
+            prop::collection::vec(
+                prop_oneof![
+                    arb_tricky_string().prop_map(Value::String),
+                    arb_json_value(),
+                ],
+                0..5,
+            )
+            .prop_map(Value::Array)
+            .boxed(),
+        );
+
+        (
+            has_drm,
+            url,
+            format_id,
+            ext,
+            abr,
+            tbr,
+            filesize,
+            duration,
+            available_at,
+            title,
+            tags,
+        )
+            .prop_map(
+                |(
+                    has_drm,
+                    url,
+                    format_id,
+                    ext,
+                    abr,
+                    tbr,
+                    filesize,
+                    duration,
+                    available_at,
+                    title,
+                    tags,
+                )| {
+                    let fields: [(&str, Option<Value>); 11] = [
+                        ("has_drm", has_drm),
+                        ("url", url),
+                        ("format_id", format_id),
+                        ("ext", ext),
+                        ("abr", abr),
+                        ("tbr", tbr),
+                        ("filesize", filesize),
+                        ("duration", duration),
+                        ("available_at", available_at),
+                        ("title", title),
+                        ("tags", tags),
+                    ];
+                    fields
+                        .into_iter()
+                        .filter_map(|(k, v)| v.map(|v| (k.to_owned(), v)))
+                        .collect()
+                },
+            )
+            .boxed()
+    }
+
+    /// Generates guaranteed-valid `yt-dlp` payload entries (so every case succeeds and tests
+    /// perturbation invariance without filtering).
+    fn arb_valid_ytdlp_entries() -> BoxedStrategy<Vec<(String, Value)>> {
+        (
+            arb_https_url(),
+            any::<u32>(),
+            prop::sample::select(vec!["webm", "m4a", "mp4", "other"]),
+            prop::option::of(0.1_f64..1000.0_f64),
+            prop::option::of(0.1_f64..1000.0_f64),
+            prop::option::of(any::<u64>()),
+            prop::option::of(0.1_f64..86_400.0_f64),
+            prop::option::of(1_700_000_000_u64..2_000_000_000_u64),
+            prop::option::of(arb_tricky_string()),
+            prop::option::of(prop::collection::vec(arb_tricky_string(), 0..4)),
+        )
+            .prop_map(
+                |(url, itag, ext, abr, tbr, filesize, duration, available_at, title, tags)| {
+                    let mut entries = vec![
+                        ("has_drm".to_owned(), Value::Bool(false)),
+                        ("url".to_owned(), Value::String(url)),
+                        ("format_id".to_owned(), Value::String(itag.to_string())),
+                        ("ext".to_owned(), Value::String(ext.to_owned())),
+                    ];
+                    if let Some(a) = abr {
+                        entries.push(("abr".to_owned(), f64_value(a)));
+                    }
+                    if let Some(t) = tbr {
+                        entries.push(("tbr".to_owned(), f64_value(t)));
+                    }
+                    if let Some(f) = filesize {
+                        entries.push(("filesize".to_owned(), Value::Number(f.into())));
+                    }
+                    if let Some(d) = duration {
+                        entries.push(("duration".to_owned(), f64_value(d)));
+                    }
+                    if let Some(a) = available_at {
+                        entries.push(("available_at".to_owned(), Value::Number(a.into())));
+                    }
+                    if let Some(t) = title {
+                        entries.push(("title".to_owned(), Value::String(t)));
+                    }
+                    if let Some(ts) = tags {
+                        entries.push((
+                            "tags".to_owned(),
+                            Value::Array(ts.into_iter().map(Value::String).collect()),
+                        ));
+                    }
+                    entries
+                },
+            )
+            .boxed()
+    }
+
+    fn assert_stream_invariants(stream: &ResolvedStream) -> Result<(), TestCaseError> {
+        prop_assert!(stream.url.starts_with("https://"), "url={}", stream.url);
+        prop_assert!(stream.mime.contains('/'), "mime={}", stream.mime);
+        prop_assert_eq!(stream.via, Via::YtDlpDefault);
+        prop_assert_eq!(stream.loudness_db, None);
+        if let Some(title) = &stream.video_title {
+            prop_assert!(!title.is_empty());
+            prop_assert_eq!(title.as_str(), title.trim());
+        }
+        if let Some(tag) = &stream.first_tag {
+            prop_assert!(!tag.is_empty());
+            prop_assert_eq!(tag.as_str(), tag.trim());
+        }
+        if let Some(dur) = stream.duration {
+            prop_assert!(!dur.is_zero());
+        }
+        Ok(())
+    }
+
+    proptest! {
+        /// Streaming `parse_ytdlp_json` produces the exact same `ResolvedStream` (or same
+        /// `Unavailable` error) as the `serde_json::Value` oracle across valid, missing,
+        /// wrong-typed, and unknown fields in arbitrary key order.
+        #[test]
+        fn parse_ytdlp_json_matches_value_oracle(
+            mut entries in arb_ytdlp_entries(),
+            extra in arb_extra_entries(KNOWN_KEYS, 8),
+            swaps in prop::collection::vec(any::<u8>(), 0..32),
+        ) {
+            let now = UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+            entries.extend(extra);
+            let ordered = permute(entries, &swaps);
+            let json = serialize_entries(&ordered);
+
+            let got = parse_ytdlp_json(&json, now);
+            let dom: Value = serde_json::from_str(&json).expect("valid JSON");
+            let expected = oracle_parse_ytdlp_json(&dom, now);
+
+            prop_assert_eq!(&got, &expected);
+            if let Ok(stream) = &got {
+                assert_stream_invariants(stream)?;
+            }
+        }
+
+        /// Adding arbitrary extra unknown keys and permuting key order never changes the
+        /// `ResolvedStream` parsed from a valid `yt-dlp` payload.
+        #[test]
+        fn parse_ytdlp_json_ignores_unknown_keys_and_key_order(
+            base_entries in arb_valid_ytdlp_entries(),
+            extra in arb_extra_entries(KNOWN_KEYS, 10),
+            swaps in prop::collection::vec(any::<u8>(), 0..32),
+        ) {
+            let now = UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+            let clean_json = serialize_entries(&base_entries);
+            let clean = parse_ytdlp_json(&clean_json, now).expect("valid payload must parse");
+            assert_stream_invariants(&clean)?;
+
+            let mut perturbed_entries = base_entries;
+            perturbed_entries.extend(extra);
+            let ordered = permute(perturbed_entries, &swaps);
+            let perturbed_json = serialize_entries(&ordered);
+            let perturbed = parse_ytdlp_json(&perturbed_json, now);
+
+            prop_assert_eq!(perturbed, Ok(clean));
+        }
+
+        /// Any arbitrary JSON value produces the documented `Ok`/`Err` outcome without
+        /// panicking: `null` -> `Unavailable`, non-object -> `ToolFailed`, object -> matches
+        /// the DOM oracle.
+        #[test]
+        fn parse_ytdlp_json_handles_arbitrary_json_values(val in arb_json_value()) {
+            let now = UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+            let json = serde_json::to_string(&val).unwrap();
+            let got = parse_ytdlp_json(&json, now);
+            let dom: Value = serde_json::from_str(&json).unwrap();
+            match &dom {
+                Value::Null => prop_assert!(matches!(got, Err(ResolveError::Unavailable(_)))),
+                Value::Object(_) => {
+                    prop_assert_eq!(&got, &oracle_parse_ytdlp_json(&dom, now));
+                    if let Ok(stream) = &got {
+                        assert_stream_invariants(stream)?;
+                    }
+                }
+                _ => prop_assert!(
+                    matches!(got, Err(ResolveError::ToolFailed { code: 0, .. })),
+                    "expected ToolFailed {{ code: 0 }}, got {got:?}"
+                ),
+            }
+        }
+
+        /// Arbitrary raw Unicode strings never panic `parse_ytdlp_json`.
+        #[test]
+        fn parse_ytdlp_json_arbitrary_text_never_panics(input in arb_unicode_string()) {
+            let now = UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+            if let Ok(stream) = parse_ytdlp_json(&input, now) {
+                assert_stream_invariants(&stream)?;
+            }
+        }
+    }
+
+    #[test]
+    fn positional_array_and_extreme_durations_are_handled_safely() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+        // A JSON array must not be deserialized as positional YtDlpInfo struct fields.
+        let arr = r#"[false, "https://rr1.googlevideo.com/videoplayback?itag=140", "140"]"#;
+        assert!(matches!(
+            parse_ytdlp_json(arr, now),
+            Err(ResolveError::ToolFailed { code: 0, .. })
+        ));
+        // Overflowing or sub-nanosecond durations become `None` without panicking.
+        let huge =
+            r#"{"url":"https://rr1.googlevideo.com/videoplayback?itag=140","duration":1e300}"#;
+        assert_eq!(parse_ytdlp_json(huge, now).unwrap().duration, None);
+        let tiny =
+            r#"{"url":"https://rr1.googlevideo.com/videoplayback?itag=140","duration":1e-308}"#;
+        assert_eq!(parse_ytdlp_json(tiny, now).unwrap().duration, None);
+    }
+}

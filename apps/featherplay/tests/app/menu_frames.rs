@@ -19,7 +19,7 @@ const EXPANDER_MS: f64 = 12.0;
 const RUN: u32 = 90;
 
 fn worst(run: &[Frame1]) -> f64 {
-    quantile(&run.iter().map(|f| f.cpu).collect::<Vec<_>>(), 1.0)
+    quantile(&run.iter().map(Frame1::cpu).collect::<Vec<_>>(), 1.0)
 }
 
 /// The motion `act` starts, run out; its worst frame against `ceiling`.
@@ -45,6 +45,7 @@ fn strings(v: &[&str]) -> ModelRc<SharedString> {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a release-build ceiling")]
 fn menus_and_expanders_unfold_without_long_frames() {
     let scene = scene_at(3840, 2160, 1.5, "settings", true);
     let menu = scene.ui.global::<ChoiceMenu>();

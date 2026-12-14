@@ -1,0 +1,85 @@
+// The sidebar's toggle (issue #19): a quiet round button in the window's top row, before Back
+// and Forward, with a sidebar-panel symbol whose divider stands where the sidebar's edge is
+// and follows it as it slides. Text2 at rest; under the pointer or the keys' focus text1 on
+// the hover ground; the press ground; the accent ring from the keys. Its tip hangs under it
+// (`SideTip`). A click, Enter or Space folds or unfolds the sidebar (where the rail is forced,
+// opens the full sidebar over the page). Self-contained: whoever places it gives it its place
+// and the sidebar's state, nothing else (top_bar.slint).
+import { Theme, Curves } from "theme.slint";
+import { Icon } from "parts.slint";
+import { Frame } from "nav.slint";
+import { SideTip } from "bar_tip.slint";
+
+export component SidebarToggle inherits Rectangle {
+    // The sidebar is full (or open over the rail): pressing it folds it.
+    in property <bool> expanded;
+    // How far the sidebar is toward the rail, 0 full to 1 the rail: the divider follows.
+    in property <float> k;
+    // Clicked, or Enter or Space while it has the keys (`by-key`).
+    callback activated(bool);
+    public function focus-by-key() {
+        fs.focus();
+        root.ring = true;
+    }
+    property <bool> ring;
+    property <bool> lit: ta.has-hover || (fs.has-focus && root.ring);
+    function press(by-key: bool) {
+        SideTip.dismiss();
+        root.activated(by-key);
+    }
+    width: Theme.top-control;
+    height: Theme.top-control;
+    border-radius: self.height / 2;
+    background: ta.pressed ? Theme.pressed : (root.lit ? Theme.hover : transparent);
+    animate background { duration: Theme.t-hover; }
+    accessible-role: button;
+    accessible-label: @tr("Sidebar");
+    accessible-description: @tr("Ctrl+B");
+    accessible-expandable: true;
+    accessible-expanded: root.expanded;
+    accessible-action-default => { root.press(false); }
+    fs := FocusScope {
+        enabled: root.visible;
+        focus-on-click: false;
+        focus-gained(reason) => { root.ring = reason == FocusReason.tab-navigation; }
+        focus-lost => { root.ring = false; }
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") && !e.repeat {
+                root.press(true);
+                return accept;
+            }
+            reject
+        }
+    }
+    // Above the focus scope, so a click is the touch area's. Its tip hangs 8 px under it,
+    // from its left edge.
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.press(false); }
+        changed has-hover => {
+            if self.has-hover {
+                SideTip.enter("toggle", root.expanded ? @tr("Collapse sidebar") : @tr("Expand sidebar"), @tr("Ctrl+B"), self.absolute-position.x, self.absolute-position.y + root.height + Theme.s2, true);
+            } else {
+                SideTip.leave("toggle");
+            }
+        }
+    }
+    // A rounded frame with the sidebar's column: the divider at 10 of 24 beside the full
+    // sidebar, 7.5 on the rail.
+    Icon {
+        commands: "M5.5 5 H18.5 A1.5 1.5 0 0 1 20 6.5 V17.5 A1.5 1.5 0 0 1 18.5 19 H5.5 A1.5 1.5 0 0 1 4 17.5 V6.5 A1.5 1.5 0 0 1 5.5 5 Z M" + (10 - 2.5 * root.k) + " 5 V19";
+        stroke: Frame.contrast ? Frame.hc-text : (root.lit ? Theme.text1 : Theme.side-text2);
+        stroke-width: 1.8px;
+        animate stroke { duration: Theme.t-hover; easing: Curves.ease-hover; }
+    }
+    Rectangle {
+        visible: fs.has-focus && root.ring;
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: self.height / 2;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
+}

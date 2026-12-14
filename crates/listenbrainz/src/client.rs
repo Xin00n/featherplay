@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::listens::{ListensPage, MAX_COUNT, parse_listens, wait_from};
 use crate::payload::{Listen, ListenType, payload};
 
 pub const API_ROOT: &str = "https://api.listenbrainz.org/1/";
@@ -70,13 +71,11 @@ impl ListenBrainzError {
 
 /// A ListenBrainz client for one user token. No `Debug`: it holds the token.
 pub struct ListenBrainz {
-    http: reqwest::Client,
     root: String,
     token: String,
+    timeout: Duration,
 }
 
-/// A connection to ListenBrainz opens in well under a second; after 5 s it isn't coming.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// A call is a few KB each way (a batch of 50 listens at most), so 20 s is room for a
 /// slow link; past it the connection is likely dead, and the listen stays queued.
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -100,27 +99,27 @@ impl ListenBrainz {
         root: &str,
         timeout: Duration,
     ) -> Result<ListenBrainz, ListenBrainzError> {
-        let http = featherplay_proxy::client()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(timeout)
-            .user_agent(USER_AGENT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
         let mut root = root.to_string();
         if !root.ends_with('/') {
             root.push('/');
         }
         Ok(ListenBrainz {
-            http,
             root,
             token: token.trim().to_string(),
+            timeout,
         })
+    }
+
+    fn get(&self, url: String) -> reqwest::RequestBuilder {
+        featherplay_proxy::shared_api_client()
+            .get(url)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .timeout(self.timeout)
     }
 
     /// `GET validate-token`: the user name the token belongs to.
     pub async fn validate_token(&self) -> Result<String, ListenBrainzError> {
         let response = self
-            .http
             .get(format!("{}validate-token", self.root))
             .header("Authorization", self.auth())
             .send()
@@ -134,6 +133,72 @@ impl ListenBrainz {
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| ListenBrainzError::BadResponse("missing user_name".into()))
+    }
+
+    /// `GET user/{user}/listens`: up to `count` (at most `MAX_COUNT`) of `user`'s listens
+    /// from before `max_ts` (none: the newest), newest first, with the wait the rate limit
+    /// asks for before the next page.
+    pub async fn listens(
+        &self,
+        user: &str,
+        max_ts: Option<i64>,
+        count: u32,
+    ) -> Result<ListensPage, ListenBrainzError> {
+        let mut url = format!(
+            "{}user/{}/listens?count={}",
+            self.root,
+            percent(user),
+            count.clamp(1, MAX_COUNT)
+        );
+        if let Some(ts) = max_ts {
+            url.push_str(&format!("&max_ts={ts}"));
+        }
+        let response = self.get(url).send().await?;
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let reset_in = header("X-RateLimit-Reset-In");
+        let wait = wait_from(
+            header("X-RateLimit-Remaining").as_deref(),
+            reset_in.as_deref(),
+        );
+        if response.status().as_u16() == 429 {
+            return Ok(ListensPage {
+                listens: Vec::new(),
+                wait: Some(wait.unwrap_or(Duration::from_secs(
+                    reset_in.and_then(|r| r.trim().parse().ok()).unwrap_or(10),
+                ))),
+                limited: true,
+            });
+        }
+        let status = response.status();
+        let body = response.text().await?;
+        if !status.is_success() {
+            return Err(ListenBrainzError::Api {
+                status: status.as_u16(),
+                message: String::new(),
+            });
+        }
+        Ok(ListensPage {
+            listens: parse_listens(&body)?,
+            wait,
+            limited: false,
+        })
+    }
+
+    /// `GET user/{user}/listen-count`: how many listens `user` has.
+    pub async fn listen_count(&self, user: &str) -> Result<u32, ListenBrainzError> {
+        let url = format!("{}user/{}/listen-count", self.root, percent(user));
+        let reply = read(self.get(url).send().await?).await?;
+        reply
+            .pointer("/payload/count")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| ListenBrainzError::BadResponse("missing payload.count".into()))
     }
 
     /// `playing_now` for `listen`, sent when it starts playing.
@@ -161,9 +226,10 @@ impl ListenBrainz {
     }
 
     async fn post(&self, body: &Value) -> Result<(), ListenBrainzError> {
-        let response = self
-            .http
+        let response = featherplay_proxy::shared_api_client()
             .post(format!("{}submit-listens", self.root))
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .timeout(self.timeout)
             .header("Authorization", self.auth())
             .header("Content-Type", "application/json")
             .body(body.to_string())
@@ -171,6 +237,19 @@ impl ListenBrainz {
             .await?;
         read(response).await.map(drop)
     }
+}
+
+/// A user name as a path segment: anything but letters, digits and `-_.~` escaped.
+fn percent(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// The reply's JSON, or the error its status and `error` field describe.

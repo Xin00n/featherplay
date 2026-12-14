@@ -21,6 +21,8 @@ pub mod open;
 pub mod process;
 pub mod proxy;
 pub mod session_end;
+// Only the GPU renderer compiles shaders.
+pub mod shader_cache;
 pub mod system;
 pub mod taskbar;
 pub mod thread;

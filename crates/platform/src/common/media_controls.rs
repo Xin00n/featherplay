@@ -11,8 +11,8 @@ pub enum MediaEvent {
     Previous,
     /// Bring the app's window forward.
     Show,
-    /// Jump to this point of the song. Only Linux's MPRIS sends the seek and quit events: the
-    /// Windows media card has no seek bar of featherplay's, and no Quit.
+    /// Jump to this point of the song: MPRIS on Linux, the media card's seek bar on Windows.
+    /// Only MPRIS sends Quit.
     SeekTo(Duration),
     /// Jump this far back.
     SeekBack(Duration),

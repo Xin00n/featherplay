@@ -67,6 +67,7 @@ fn a_theme_switch_crossfades_the_window_and_the_mini_player_and_the_bar_takes_th
     mini.show().expect("show");
     scene.settle();
     let own = mini.global::<Theme>();
+    assert!(own.get_dark(), "the mini player didn't open dark");
     // Just inside the bar's top edge, in the middle, clear of its buttons; and the sidebar's
     // ground above the bar, clear of its shadow and of the rows.
     let y = H - theme.get_bar_clear() as u32 + 4;
@@ -104,7 +105,10 @@ fn a_theme_switch_crossfades_the_window_and_the_mini_player_and_the_bar_takes_th
     assert_eq!(light_ground, rgba(theme.get_surface()));
     assert_eq!(theme.get_shade(), 0.0, "the window didn't end on light");
     assert_eq!(own.get_shade(), 0.0, "the mini player didn't end on light");
+    assert!(!theme.get_dark());
+    assert!(!own.get_dark(), "the mini player stayed dark");
     assert_eq!(own.get_bar(), theme.get_bar());
+    assert_eq!(own.get_accent(), theme.get_accent());
 
     // The ground well inside the crossfade; the bar on the light theme's field already, only
     // its tone still on its way from the dark theme's (toward black) to the light one's

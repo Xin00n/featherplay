@@ -125,6 +125,24 @@ fn the_window_never_shows_through() {
     opaque_frames(w, 30, "closing Up next", |_| {});
     matches_full_render(w, "Up next closed");
 
+    // The sidebar folding and unfolding beside Up next: the page glides at its new width, the
+    // window's ground filling the strip it leaves at its right edge as it unfolds. Settled,
+    // the next frame repaints at most the playing marks.
+    scene.ui.global::<Frame>().set_queue_open(true);
+    opaque_frames(w, 30, "opening Up next", |_| {});
+    for way in ["folding", "unfolding"] {
+        crate::support::label::act(&scene, "Sidebar");
+        opaque_frames(w, 30, &format!("the sidebar {way}"), |_| {});
+        let damaged = frame(w).damaged;
+        assert!(
+            damaged <= 2 * 20 * 20,
+            "the frame after the sidebar's {way} still repainted {damaged} px"
+        );
+        matches_full_render(w, &format!("the sidebar {way}"));
+    }
+    scene.ui.global::<Frame>().set_queue_open(false);
+    opaque_frames(w, 30, "closing Up next", |_| {});
+
     // Restored from minimized: Windows has a new surface for the window at the same size
     // (Slint ignores the 0×0 in between), and one thing changes, the hovered card.
     let hover = LogicalPosition::new(700.0, 400.0);

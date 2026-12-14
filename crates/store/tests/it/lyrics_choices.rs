@@ -16,9 +16,7 @@ fn nudge(ms: i32) -> LyricsChoice {
 
 #[test]
 fn choices_load_back_by_video_id_and_the_defaults_forget_a_song() {
-    let Some(home) = TestHome::new("lyrics-choices-round-trip") else {
-        return;
-    };
+    let home = TestHome::new("lyrics-choices-round-trip");
     let mut choices = LyricsChoices::load(&home.paths());
     assert_eq!(choices.get("vid-a"), LyricsChoice::default());
     let picked = LyricsChoice {
@@ -53,9 +51,7 @@ fn choices_load_back_by_video_id_and_the_defaults_forget_a_song() {
 
 #[test]
 fn past_the_cap_the_oldest_change_goes() {
-    let Some(home) = TestHome::new("lyrics-choices-cap") else {
-        return;
-    };
+    let home = TestHome::new("lyrics-choices-cap");
     let mut choices = LyricsChoices::load(&home.paths());
     for i in 0..CAP {
         choices.set(&format!("vid-{i}"), nudge(500));
@@ -70,9 +66,7 @@ fn past_the_cap_the_oldest_change_goes() {
 
 #[test]
 fn a_hand_edited_or_newer_file_loads_what_it_can_and_never_fails() {
-    let Some(home) = TestHome::new("lyrics-choices-lenient") else {
-        return;
-    };
+    let home = TestHome::new("lyrics-choices-lenient");
     let file = home.paths().config.join("lyrics.json");
     std::fs::create_dir_all(home.paths().config).expect("config");
     std::fs::write(

@@ -19,8 +19,9 @@ use std::fmt;
 use std::ops::Range;
 use std::time::Duration;
 
-use reqwest::redirect::{Attempt, Policy};
 use serde_json::Value;
+
+use crate::http::BodyError;
 
 const BASE: &str = "https://translate.googleapis.com/translate_a";
 const USER_AGENT: &str = concat!("featherplay/", env!("CARGO_PKG_VERSION"));
@@ -95,7 +96,6 @@ impl std::error::Error for Error {}
 /// The Google Translate client. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct Client {
-    http: reqwest::Client,
     base: String,
 }
 
@@ -107,23 +107,8 @@ impl Client {
     /// A client pointed at another endpoint, for tests. `base` stands for the `translate_a`
     /// directory: requests go to `{base}/t` and `{base}/single`.
     pub fn with_base(base: &str) -> Result<Client, Error> {
-        let base_url = reqwest::Url::parse(base).map_err(Error::network)?;
-        let allowed_host = base_url.host_str().map(str::to_owned);
-        let redirects = Policy::custom(move |attempt: Attempt<'_>| {
-            if attempt.url().host_str() == allowed_host.as_deref() && attempt.previous().len() < 3 {
-                attempt.follow()
-            } else {
-                attempt.error("translation redirect to another host refused")
-            }
-        });
-        let http = featherplay_proxy::client()
-            .user_agent(USER_AGENT)
-            .timeout(TIMEOUT)
-            .redirect(redirects)
-            .build()
-            .map_err(Error::network)?;
+        reqwest::Url::parse(base).map_err(Error::network)?;
         Ok(Client {
-            http,
             base: base.trim_end_matches('/').to_owned(),
         })
     }
@@ -132,12 +117,13 @@ impl Client {
     /// requests. The returned vector always has one entry per input line.
     pub async fn translate(&self, lines: &[String], target: &str) -> Result<Batch, Error> {
         let plan = Plan::new(lines, |text| text.chars().count() <= MAX_TEXT);
+        let source_lang = infer_script_language(lines);
         let mut answers = vec![None; plan.unique.len()];
         let mut languages = Vec::new();
         for range in chunks(plan.unique.iter().map(|text| text.chars().count())) {
             let texts = &plan.unique[range.clone()];
             let form: Vec<(&str, &str)> = texts.iter().map(|text| ("q", text.as_str())).collect();
-            let params = [("client", "gtx"), ("sl", "auto"), ("tl", target)];
+            let params = [("client", "gtx"), ("sl", source_lang), ("tl", target)];
             let body = self.post("t", &params, &form).await?;
             let read = read_translations(&body, texts.len())?;
             for ((slot, text), (translation, language)) in
@@ -149,18 +135,22 @@ impl Client {
         }
         Ok(Batch {
             lines: plan.spread(&answers),
-            detected_language: most_common(languages),
+            detected_language: most_common(languages)
+                .or_else(|| (source_lang != "auto").then(|| source_lang.to_owned())),
         })
     }
 
-    /// Romanizes lines that contain a non-Latin writing system. Source-language detection is
-    /// automatic. The returned vector always has one entry per input line.
+    /// Romanizes lines that contain a non-Latin writing system. Pins unambiguous scripts
+    /// (Japanese kana, Korean Hangul) across the song so kanji-heavy Japanese lines don't
+    /// fall back to Chinese pinyin; other scripts stay on automatic detection. The returned
+    /// vector always has one entry per input line.
     pub async fn romanize(&self, lines: &[String]) -> Result<Batch, Error> {
         let plan = Plan::new(lines, |text| {
             has_non_latin(text)
                 && !text.contains(LINE_MARK)
                 && text.chars().count() + LINE_JOIN.chars().count() <= MAX_TEXT
         });
+        let source_lang = infer_script_language(lines);
         let mut answers = vec![None; plan.unique.len()];
         let mut detected_language = None;
         let costs = plan
@@ -172,7 +162,7 @@ impl Client {
             let joined = texts.join(LINE_JOIN);
             let params = [
                 ("client", "gtx"),
-                ("sl", "auto"),
+                ("sl", source_lang),
                 ("tl", "en"),
                 ("dt", "rm"),
                 ("dj", "1"),
@@ -182,7 +172,8 @@ impl Client {
                 .await?;
             let (romanized, language) = read_romanization(&body)?;
             if detected_language.is_none() {
-                detected_language = language;
+                detected_language =
+                    language.or_else(|| (source_lang != "auto").then(|| source_lang.to_owned()));
             }
             // No romanization at all: Google has nothing to offer for these lines.
             let Some(romanized) = romanized else { continue };
@@ -204,9 +195,10 @@ impl Client {
         params: &[(&str, &str)],
         form: &[(&str, &str)],
     ) -> Result<String, Error> {
-        let mut response = self
-            .http
+        let response = featherplay_proxy::shared_api_client()
             .post(format!("{}/{path}", self.base))
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .timeout(TIMEOUT)
             .query(params)
             .form(form)
             .send()
@@ -218,20 +210,12 @@ impl Client {
                 "Google Translate answered {status}"
             )));
         }
-        let too_large = || Error::response("Google Translate's answer is too large");
-        if response
-            .content_length()
-            .is_some_and(|n| n > MAX_RESPONSE as u64)
-        {
-            return Err(too_large());
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| Error::request(&e))? {
-            if body.len() + chunk.len() > MAX_RESPONSE {
-                return Err(too_large());
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let body = crate::http::capped_body(response, MAX_RESPONSE)
+            .await
+            .map_err(|e| match e {
+                BodyError::TooLarge => Error::response("Google Translate's answer is too large"),
+                BodyError::Read(e) => Error::request(&e),
+            })?;
         String::from_utf8(body).map_err(|_| Error::response("Google Translate's answer isn't text"))
     }
 }
@@ -382,6 +366,43 @@ fn most_common(languages: Vec<String>) -> Option<String> {
     counts.into_iter().find(|(_, n)| *n == best).map(|(l, _)| l)
 }
 
+/// Infers an unambiguous source language from song-wide script markers so Google Translate
+/// doesn't mis-detect kanji-heavy Japanese lines as Chinese (`zh`) and emit pinyin. A script
+/// pins the song only when at least a quarter of its lines in other scripts than Latin carry
+/// it: one Japanese word in a Chinese song, or one Korean line in a Japanese one, doesn't.
+/// Only real kana count: the middle dot (U+30FB) and the long-vowel mark (U+30FC) turn up in
+/// Chinese text too.
+fn infer_script_language(lines: &[String]) -> &'static str {
+    let (mut other, mut kana, mut hangul) = (0usize, 0usize, 0usize);
+    for line in lines.iter().filter(|line| has_non_latin(line)) {
+        other += 1;
+        kana += usize::from(line.chars().any(is_kana));
+        hangul += usize::from(line.chars().any(is_hangul));
+    }
+    let pins = |n: usize| n > 0 && n * 4 >= other;
+    if pins(kana) && kana >= hangul {
+        "ja"
+    } else if pins(hangul) {
+        "ko"
+    } else {
+        "auto"
+    }
+}
+
+/// Hiragana and Katakana letters (full and halfwidth), without the marks Chinese text shares.
+fn is_kana(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x3041..=0x3096 | 0x309D..=0x309F | 0x30A1..=0x30FA | 0x30FD..=0x30FF
+            | 0xFF66..=0xFF6F | 0xFF71..=0xFF9D
+    )
+}
+
+/// Hangul Syllables, Jamo, and Compatibility Jamo.
+fn is_hangul(c: char) -> bool {
+    matches!(u32::from(c), 0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F)
+}
+
 /// Whether `text` contains a letter outside the Latin writing-system blocks. Combining
 /// marks and punctuation do not count; accented Latin lyrics therefore do not offer a
 /// romanization that would merely repeat them.
@@ -512,6 +533,51 @@ mod tests {
         assert!(has_non_latin("Καλημέρα"));
         assert!(!has_non_latin("Déjà vu, ça va? Ægir, łza, Đorđe"));
         assert!(!has_non_latin("1, 2, 3 ... ♪ ¶"));
+    }
+
+    #[test]
+    fn script_language_inference_pins_japanese_and_korean_songs() {
+        assert_eq!(
+            infer_script_language(&owned(&[
+                "Antipathy world",
+                "絶望の雨はあたしの傘を突いて",
+                "湿らす前髪とこころの裏面",
+            ])),
+            "ja"
+        );
+        assert_eq!(
+            infer_script_language(&owned(&["Hello", "밤하늘의 별빛"])),
+            "ko"
+        );
+        assert_eq!(
+            infer_script_language(&owned(&["絶望の裏面", "言の葉"])),
+            "ja"
+        );
+        assert_eq!(infer_script_language(&owned(&["世界真美丽"])), "auto");
+        assert_eq!(infer_script_language(&owned(&["Ночь", "Hello"])), "auto");
+    }
+
+    #[test]
+    fn a_stray_kana_word_or_mark_does_not_pin_a_chinese_song() {
+        let mut chinese = vec!["世界真美丽"; 7];
+        // A katakana word on one line of eight.
+        chinese.push("我爱你 ラブ");
+        assert_eq!(infer_script_language(&owned(&chinese)), "auto");
+        // The middle dot and the long-vowel mark are not kana.
+        assert_eq!(
+            infer_script_language(&owned(&["约翰・列侬", "咖啡ー杯"])),
+            "auto"
+        );
+        // A Japanese song with one Korean line stays Japanese; a Korean song with one
+        // Japanese line, Korean.
+        assert_eq!(
+            infer_script_language(&owned(&["夜空の星", "君を想う", "사랑해"])),
+            "ja"
+        );
+        assert_eq!(
+            infer_script_language(&owned(&["밤하늘", "별빛", "사랑해", "그대", "愛してる"])),
+            "ko"
+        );
     }
 
     proptest! {

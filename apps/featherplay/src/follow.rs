@@ -21,6 +21,7 @@ pub mod backdrop;
 pub mod colour;
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -137,6 +138,8 @@ struct State {
     cover_shown: bool,
     /// Bumped per cover, so a late extraction for an old track is dropped.
     generation: u64,
+    /// Cover extraction for the current `url`/`generation` was deferred while hidden.
+    deferred: bool,
     fade: Option<Rc<Timer>>,
     /// A theme switch's crossfade, while it runs (`theme_changed`), and the timer that steps
     /// it, kept from one switch to the next (it stops itself, from its own callback).
@@ -173,18 +176,56 @@ struct Switch {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+    /// The colours of the covers worked out lately (`cover_seed`, `washes`), newest last.
+    static SEEDS: RefCell<VecDeque<(SeedKey, Lch)>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// How many covers' colours are remembered.
+const SEEDS_KEPT: usize = 32;
+
+/// A cover as its colour was worked out: its URL, at a size in physical pixels.
+type SeedKey = (String, u32, u32);
+
+fn seed_key(url: &str, img: &slint::Image) -> SeedKey {
+    let size = img.size();
+    (url.to_string(), size.width, size.height)
+}
+
+/// The colour worked out for `key` lately, if any; it's then the newest again.
+fn known_seed(key: &SeedKey) -> Option<Lch> {
+    SEEDS.with_borrow_mut(|seeds| {
+        let i = seeds.iter().position(|(k, _)| k == key)?;
+        let found = seeds.remove(i)?;
+        let seed = found.1;
+        seeds.push_back(found);
+        Some(seed)
+    })
+}
+
+fn remember_seed(key: SeedKey, seed: Lch) {
+    SEEDS.with_borrow_mut(|seeds| {
+        seeds.retain(|(k, _)| *k != key);
+        if seeds.len() == SEEDS_KEPT {
+            seeds.pop_front();
+        }
+        seeds.push_back((key, seed));
+    });
 }
 
 /// Applies the Accent setting. A fixed colour shows at once; "From the cover" fades from
-/// what's on screen to the current cover's colours.
-pub fn set_accent(ctx: &Rc<Ctx>, accent: Accent, custom_colour: AccentColour) {
+/// what's on screen to the current cover's colours. `from_theme` (`Settings::theme_accent`):
+/// under a colour theme, its own accent instead, fixed; the Default theme has none, so
+/// `accent` shows there.
+pub fn set_accent(ctx: &Rc<Ctx>, accent: Accent, custom_colour: AccentColour, from_theme: bool) {
     let Some(ui) = ctx.window() else { return };
     let theme = ui.global::<Theme>();
+    let from_theme = from_theme && theme.get_themed();
+    theme.set_theme_accent(from_theme);
     let (dark, light) = fixed(accent, custom_colour);
     theme.set_preset_dark(to_color(colour::hex(dark)));
     theme.set_preset_light(to_color(colour::hex(light)));
 
-    let on = accent == Accent::Cover;
+    let on = accent == Accent::Cover && !from_theme;
     let was = STATE.with(|s| std::mem::replace(&mut s.borrow_mut().enabled, on));
     if was != on {
         STATE.with(|s| {
@@ -291,6 +332,7 @@ pub fn theme_changed(ctx: &Rc<Ctx>) {
     crate::mini::theme_changed(ctx);
     crate::desktop_lyrics::theme_changed(ctx);
     crate::quick_search::theme_changed(ctx);
+    crate::pages::sign_in::theme_changed(ctx);
 
     let began = i_slint_core::animations::current_tick();
     let weak = ui.as_weak();
@@ -371,7 +413,10 @@ fn step(ui: &crate::ui::AppWindow, eased: f32) {
     });
     match next {
         None => return,
-        Some(Step::End) => theme.set_switching(false),
+        Some(Step::End) => {
+            theme.set_switching(false);
+            crate::quick_search::follow_changed(&theme);
+        }
         Some(Step::At {
             shade,
             follow,
@@ -393,8 +438,8 @@ fn step(ui: &crate::ui::AppWindow, eased: f32) {
 /// The title bar in the window's colours as they are (`title_bar::colours`): its caption
 /// buttons turn dark or light halfway through a switch.
 fn title_bar(ui: &crate::ui::AppWindow) {
-    if let Some(h) = crate::shell::handle(ui.window()) {
-        crate::title_bar::colours(ui, h);
+    if let Some(native) = Ctx::get().and_then(|c| c.native()) {
+        crate::title_bar::colours(ui, &*native);
     }
 }
 
@@ -441,15 +486,6 @@ fn refresh(ctx: &Rc<Ctx>) {
     }
 }
 
-/// Whether the colours of the cover at `url` are known (worked out, or neutral for one that
-/// failed): the lyrics' inks are made from them by now.
-pub fn colours_known(url: &str) -> bool {
-    STATE.with(|s| {
-        let s = s.borrow();
-        s.url.as_deref() == Some(url) && !matches!(s.colours, Colours::Pending)
-    })
-}
-
 /// The player changed: on a new cover, extract its colour and crossfade to it. Whatever the
 /// Accent setting: the lyrics' panel and Now playing's wash take the colour too.
 pub fn player_changed(ctx: &Rc<Ctx>, state: &PlayerState) {
@@ -464,6 +500,7 @@ pub fn player_changed(ctx: &Rc<Ctx>, state: &PlayerState) {
         }
         s.url = url.clone();
         s.generation += 1;
+        s.deferred = false;
         s.shown_dark = None;
         s.colours = match url.as_deref() {
             None => Colours::Plain,
@@ -523,21 +560,56 @@ fn cover_colour(ctx: &Rc<Ctx>, url: &str, found: Option<(Lch, [backdrop::Field; 
     crate::pages::now_playing::set_field(ctx, url, fields);
 }
 
+/// Whether cover colour extraction can wait: the main window is hidden and neither the mini
+/// player nor desktop lyrics need cover colours right now.
+fn should_defer() -> bool {
+    crate::memory::is_hidden() && !crate::mini::is_open() && !crate::desktop_lyrics::is_open()
+}
+
+/// The main window, mini player, or desktop lyrics now show: run any cover colour extraction
+/// that was deferred while hidden.
+pub fn showing(ctx: &Rc<Ctx>) {
+    if should_defer() {
+        return;
+    }
+    let pending = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if !std::mem::take(&mut s.deferred) {
+            return None;
+        }
+        let url = s.url.clone().filter(|u| !u.is_empty())?;
+        Some((url, s.generation))
+    });
+    if let Some((url, generation)) = pending {
+        extract(ctx, url, generation);
+    }
+}
+
 fn extract(ctx: &Rc<Ctx>, url: String, generation: u64) {
+    if should_defer() {
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            if s.generation == generation {
+                s.deferred = true;
+            }
+        });
+        return;
+    }
+    STATE.with(|s| s.borrow_mut().deferred = false);
     let c = ctx.clone();
     let wanted = url.clone();
     ctx.covers.try_load(&wanted, COVER_PX, move |img| {
         if STATE.with(|s| s.borrow().generation != generation) {
             return;
         }
-        let Some(buffer) = img.and_then(|img| img.to_rgba8()) else {
+        let Some(buffer) = img.and_then(|img| i_slint_renderer_skia::image_pixels(&img)) else {
             // The cover failed to load: neutral, as for a song with no art.
             no_colour(&c);
             return;
         };
         c.load(
             move |_| async move {
-                tokio::task::spawn_blocking(move || work(&buffer))
+                featherplay_controller::task::blocking(move || work(&buffer))
                     .await
                     .ok()
                     .flatten()
@@ -620,6 +692,9 @@ fn adopt(ctx: &Rc<Ctx>, url: &str, (seed, (dark, light), fields): Found, turning
 /// A crossfade is bringing in the song whose cover is at `url` (`crate::turn`): its colours
 /// and its field are worked out now, off the UI thread, so its turn can start on time.
 pub fn prepare(ctx: &Rc<Ctx>, url: &str) {
+    if should_defer() {
+        return;
+    }
     STATE.with(|s| {
         s.borrow_mut().ahead = Some(Ahead {
             url: url.to_owned(),
@@ -630,12 +705,12 @@ pub fn prepare(ctx: &Rc<Ctx>, url: &str) {
     let c = ctx.clone();
     let wanted = url.to_owned();
     ctx.covers.try_load(url, COVER_PX, move |img| {
-        let Some(buffer) = img.and_then(|img| img.to_rgba8()) else {
+        let Some(buffer) = img.and_then(|img| i_slint_renderer_skia::image_pixels(&img)) else {
             return;
         };
         c.load(
             move |_| async move {
-                tokio::task::spawn_blocking(move || work(&buffer))
+                featherplay_controller::task::blocking(move || work(&buffer))
                     .await
                     .ok()
                     .flatten()
@@ -875,24 +950,11 @@ pub struct Washes {
     pub light: Color,
 }
 
-/// Works out `img`'s washes off the UI thread, then calls `done` on it. One short job per
-/// cover, on the cover's own pixels; nothing repeats.
-pub fn washes(ctx: &Rc<Ctx>, img: &slint::Image, done: impl FnOnce(Washes) + 'static) {
-    let Some(buffer) = img.to_rgba8() else { return };
-    ctx.load(
-        move |_| async move {
-            tokio::task::spawn_blocking(move || {
-                Some(colour::washes(colour::dominant(&rgba_view(&buffer)?)))
-            })
-            .await
-            .ok()
-            .flatten()
-        },
-        move |_, _, washes| {
-            let Some(washes) = washes else { return };
-            done(translucent(washes));
-        },
-    );
+/// Works out `img`'s washes (the cover at `url`) off the UI thread, then calls `done` on it.
+/// One short job per cover, on the cover's own pixels; a cover worked out lately (a page
+/// visited again) calls `done` at once, without reading its pixels back.
+pub fn washes(ctx: &Rc<Ctx>, url: &str, img: &slint::Image, done: impl FnOnce(Washes) + 'static) {
+    cover_seed(ctx, url, img, move |seed| done(washes_for(seed)));
 }
 
 /// The washes for a cover's colour (`colour::washes`), as `washes` gives them.
@@ -946,26 +1008,40 @@ pub(crate) fn lyric_ink(i: colour::LyricInk) -> crate::ui::LyricInk {
     }
 }
 
-/// Works out `img`'s colour off the UI thread (`colour::dominant`), then calls `done` with it
-/// on the UI thread: what the lyrics' panel and Home's band (a featured pick's) are made from.
-pub fn cover_seed(ctx: &Rc<Ctx>, img: &slint::Image, done: impl FnOnce(Lch) + 'static) {
-    let Some(buffer) = img.to_rgba8() else { return };
+/// Works out `img`'s colour (the cover at `url`) off the UI thread (`colour::dominant`), then
+/// calls `done` with it on the UI thread: what the lyrics' panel, Home's band (a featured
+/// pick's) and the headers' washes are made from. The last `SEEDS_KEPT` covers' are
+/// remembered, by URL and size: one of them calls `done` at once, without reading the cover
+/// back (on the GPU, a sync of a millisecond or more on the UI thread) or working it out.
+pub fn cover_seed(ctx: &Rc<Ctx>, url: &str, img: &slint::Image, done: impl FnOnce(Lch) + 'static) {
+    let key = seed_key(url, img);
+    if let Some(seed) = known_seed(&key) {
+        done(seed);
+        return;
+    }
+    let Some(buffer) = i_slint_renderer_skia::image_pixels(img) else {
+        return;
+    };
+    let done: Box<dyn FnOnce(Lch)> = Box::new(done);
     ctx.load(
         move |_| async move {
-            tokio::task::spawn_blocking(move || Some(colour::dominant(&rgba_view(&buffer)?)))
-                .await
-                .ok()
-                .flatten()
+            featherplay_controller::task::blocking(move || {
+                Some(colour::dominant(&rgba_view(&buffer)?))
+            })
+            .await
+            .ok()
+            .flatten()
         },
         move |_, _, seed| {
             if let Some(seed) = seed {
+                remember_seed(key, seed);
                 done(seed);
             }
         },
     );
 }
 
-/// A cover's pixels as an image, borrowed: `Image::to_rgba8` shares a decoded cover's buffer,
+/// A cover's pixels as an image, borrowed: `image_pixels` shares a decoded cover's buffer,
 /// so the blocking task reads the pixels in place and the UI thread copies none.
 fn rgba_view(
     buffer: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
@@ -982,6 +1058,29 @@ fn with_alpha(rgb: Rgb, alpha: f32) -> Color {
 mod tests {
     use super::*;
     use colour::{ACCENT_MIN, DARK, LIGHT, contrast};
+
+    /// A cover's colour is remembered by URL and size, a lookup makes it the newest again,
+    /// and past `SEEDS_KEPT` the oldest goes.
+    #[test]
+    fn cover_colours_are_remembered_by_url_and_size_the_oldest_going_first() {
+        let seed = |l: f32| Lch { l, c: 0.1, h: 1.0 };
+        let key = |i: usize, px: u32| (format!("https://covers/{i}"), px, px);
+        for i in 0..SEEDS_KEPT {
+            remember_seed(key(i, 200), seed(i as f32));
+        }
+        assert_eq!(known_seed(&key(3, 200)), Some(seed(3.0)));
+        assert_eq!(
+            known_seed(&key(3, 300)),
+            None,
+            "another size is another cover"
+        );
+        // One more: the oldest (0) goes; 3, looked up just now, stays.
+        remember_seed(key(SEEDS_KEPT, 200), seed(99.0));
+        assert_eq!(known_seed(&key(0, 200)), None);
+        assert_eq!(known_seed(&key(3, 200)), Some(seed(3.0)));
+        assert_eq!(known_seed(&key(SEEDS_KEPT, 200)), Some(seed(99.0)));
+        SEEDS.with_borrow(|s| assert_eq!(s.len(), SEEDS_KEPT));
+    }
 
     fn seeds() -> impl Iterator<Item = Lch> {
         [0.1, 0.4, 0.6, 0.9].into_iter().flat_map(|l| {

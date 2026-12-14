@@ -125,7 +125,7 @@ fn close_hidden(
         s.page = Some(BLANK);
     });
     run_with(profile, |profile| {
-        create_webview(parent, profile, &BLANK)?;
+        create_webview(parent, profile, &BLANK, None)?;
         let webview = STATE
             .with(|s| s.borrow().webview.clone())
             .ok_or("no webview")?;
@@ -244,6 +244,7 @@ fn open_in(ui: &UiThread, profile: &Path) -> (Remote, std::sync::mpsc::Receiver<
         ROOM,
         profile.to_path_buf(),
         BLANK,
+        None,
         |_| {},
         move |outcome| {
             let _ = tx.send(matches!(outcome, Outcome::NotSignedIn));

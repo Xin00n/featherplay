@@ -448,7 +448,7 @@ fn flush_tiny(samples: &mut [f32]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{MAX_SPEED, MIN_SPEED, Stretch};
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
@@ -501,7 +501,8 @@ mod tests {
     #[global_allocator]
     static ALLOCATOR: Counting = Counting;
 
-    fn allocations() -> usize {
+    /// This thread's allocations so far.
+    pub(crate) fn allocations() -> usize {
         ALLOCATIONS.with(Cell::get)
     }
 

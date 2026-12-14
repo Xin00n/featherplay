@@ -1,0 +1,819 @@
+// Stats (2026-11-28): what was played on this PC, from the play record, for a week, a month,
+// a year or all time, with a stepper back through earlier ones; it opens on Month. Four
+// figures, the listening time as thin bars, the top songs, artists and albums, when you
+// listen (by hour and by weekday) and a card of moments; the Year period puts a card of four
+// sentences on top. One ink for the charts (text1 at about 22 %, the hovered bar text1), no
+// accent. No skeleton: the page shows what it has, and a short line when there's nothing.
+// Data comes from `src/pages/stats.rs`.
+import { Theme, Curves, Icons } from "../theme.slint";
+import { TrackRow, CardItem, ItemKind, Body, Display, PageTitle, ShelfTitle, Cover, CoverPlay, IconButton, Card, HoverIntent, TextLink, Icon, Pill } from "../parts.slint";
+import { Nav, PageKind, PageTop } from "../nav.slint";
+import { SongMenu } from "../song_menu.slint";
+import { BarTip } from "../bar_tip.slint";
+import { Chips, GhostRow } from "content.slint";
+
+// One bar: its tip's name and value, its height (0 to 1), a slot still to come (a dot),
+// and the label under it ("" for none).
+export struct StatBar {
+    name: string,
+    value: string,
+    level: float,
+    future: bool,
+    axis: string,
+}
+
+// "38" and " h 20 min": the number, and the unit after it set smaller ("" for none).
+export struct StatFigure {
+    value: string,
+    unit: string,
+    label: string,
+}
+
+// A row of the Moments card: the value on the right, or the cover when `has-cover`.
+export struct StatMoment {
+    title: string,
+    line: string,
+    value: string,
+    cover: image,
+    has-cover: bool,
+}
+
+// A top song's plays and minutes, beside its row in `songs`; `named`: a listen brought in
+// by name only, which can't play (a double-click searches for it, nothing resolves ahead).
+export struct StatSong {
+    plays: string,
+    time: string,
+    named: bool,
+}
+
+export global StatsData {
+    // 0 Week, 1 Month, 2 Year, 3 All time.
+    in property <int> period: 1;
+    // "23–29 November", "November 2026", "2026"; "" for all time (no stepper).
+    in property <string> step-label;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    // Nothing recorded at all: the page is its title and a line.
+    in property <bool> nothing;
+    // The period has nothing: the line saying so, "" when it has plays.
+    in property <string> empty-line;
+    in property <[StatFigure]> figures;
+    // "1 h 22 min a day on average".
+    in property <string> average;
+    in property <[StatBar]> bars;
+    in property <[TrackRow]> songs;
+    in property <[StatSong]> song-counts;
+    in property <[CardItem]> artists;
+    in property <[CardItem]> albums;
+    in property <[StatBar]> hours;
+    in property <[StatBar]> days;
+    in property <string> hours-line;
+    in property <string> days-line;
+    in property <[StatMoment]> moments;
+    // The Year period's card: "Your 2026", its sentences and the song of the year's cover.
+    in property <string> year-title;
+    in property <[string]> year-lines;
+    in property <image> year-cover;
+    // The foot line (listens brought in), or "".
+    in property <string> note;
+    // A ListenBrainz token is set: the empty page offers to bring its listens in.
+    in property <bool> can-bring-in;
+    callback bring-in();
+    callback pick(int);
+    // -1 an earlier period, 1 a later one.
+    callback step(int);
+    // Plays the top songs from row `i`.
+    callback play(int);
+    // An artist without an id opens a search for its name.
+    callback search(string);
+}
+
+component Heading inherits Rectangle {
+    in property <string> text;
+    in property <string> right;
+    height: 32px;
+    ShelfTitle {
+        x: 0;
+        width: parent.width - (root.right != "" ? r.width + Theme.s4 : 0px);
+        text: root.text;
+    }
+    r := Body {
+        x: parent.width - self.width;
+        width: root.right != "" ? self.preferred-width : 0px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.right;
+        color: Theme.text2;
+    }
+}
+
+// Thin bars on a hairline, the value in a tip on hover. A bar's parts are always there, the
+// ones it doesn't show see-through or hidden: an `if` each made up to four components per bar
+// as a period opened.
+component Strip inherits Rectangle {
+    in property <[StatBar]> bars;
+    in property <length> bar-w: 10px;
+    in property <length> chart-h: 130px;
+    property <length> slot: root.width / max(1, root.bars.length);
+    // Single shared tooltip driven by `hovered-index`; `shown-index` keeps the last non-future
+    // bar's position and text intact while `BarTip` fades out.
+    property <int> hovered-index: -1;
+    property <int> shown-index: -1;
+    changed bars => {
+        root.hovered-index = -1;
+        root.shown-index = -1;
+    }
+    height: root.chart-h + 28px;
+    Rectangle {
+        y: root.chart-h;
+        height: 1px;
+        background: Theme.hairline;
+    }
+    for b[i] in root.bars: Rectangle {
+        x: i * root.slot;
+        y: 0;
+        width: root.slot;
+        height: root.chart-h;
+        ta := TouchArea {
+            changed has-hover => {
+                if self.has-hover {
+                    root.hovered-index = i;
+                    if !b.future {
+                        root.shown-index = i;
+                    }
+                } else if root.hovered-index == i {
+                    root.hovered-index = -1;
+                }
+            }
+        }
+        // The bar, or nothing for a slot still to come or without plays.
+        Rectangle {
+            x: (parent.width - root.bar-w) / 2;
+            width: root.bar-w;
+            height: max(2px, b.level * (root.chart-h - 6px));
+            y: root.chart-h - self.height;
+            border-top-left-radius: 2px;
+            border-top-right-radius: 2px;
+            background: b.future || b.level <= 0 ? transparent : ta.has-hover ? Theme.text1 : Theme.text1.transparentize(0.78);
+        }
+        // A slot still to come: a dot.
+        Rectangle {
+            x: (parent.width - 3px) / 2;
+            y: root.chart-h - 4px;
+            width: 3px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: b.future ? Theme.hairline : transparent;
+        }
+        Body {
+            visible: b.axis != "";
+            x: (parent.width - 40px) / 2;
+            y: root.chart-h + 8px;
+            width: 40px;
+            text: b.axis;
+            font-size: Theme.t-meta;
+            color: Theme.text3;
+            horizontal-alignment: center;
+        }
+    }
+    BarTip {
+        x: clamp(root.shown-index, 0, max(0, root.bars.length - 1)) * root.slot;
+        y: 0;
+        width: root.slot;
+        height: root.chart-h;
+        over: root.hovered-index >= 0 && root.hovered-index < root.bars.length && !root.bars[root.hovered-index].future;
+        name: root.shown-index >= 0 && root.shown-index < root.bars.length ? root.bars[root.shown-index].name : "";
+        hint: root.shown-index >= 0 && root.shown-index < root.bars.length ? root.bars[root.shown-index].value : "";
+    }
+}
+
+// A top song: rank, cover, title and artist, plays and minutes. Double-click plays from it;
+// right-click and ⋯ open the song menu.
+component StatRow inherits Rectangle {
+    in property <int> rank;
+    in property <TrackRow> track;
+    in property <StatSong> counts;
+    callback activated();
+    callback menu-requested(length, length, length);
+    property <bool> narrow: root.width < 520px;
+    // As `SongListRow`: the tile eases with the hover, the ⋯ fades in and out with it.
+    property <brush> ground: root.track.playing && !ta.pressed && !ta.has-hover ? Theme.playing-row : Theme.state(ta.pressed, ta.has-hover);
+    animate ground { duration: Theme.t-hover; easing: Curves.ease-hover; }
+    property <float> tools: ta.has-hover ? 1 : 0;
+    animate tools { duration: Theme.t-hover; easing: Curves.ease-hover; }
+    height: Theme.row-h;
+    border-radius: Theme.r-m;
+    background: root.ground;
+    accessible-role: list-item;
+    accessible-label: root.track.title + ", " + root.track.artist + ", " + root.counts.plays;
+    HoverIntent {
+        hovered: ta.has-hover && !root.track.playing;
+        pressed: ta.pressed;
+        id: root.counts.named ? "" : root.track.id;
+    }
+    Body {
+        x: 8px;
+        width: 24px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.rank;
+        font-weight: 600;
+        color: Theme.text2;
+        accessible-role: none;
+    }
+    Cover {
+        x: 36px;
+        y: (parent.height - self.height) / 2;
+        width: 40px;
+        height: 40px;
+        radius: Theme.r-s;
+        source: root.track.cover;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        double-clicked => { root.activated(); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                root.menu-requested(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y, root.absolute-position.y + self.mouse-y);
+            }
+        }
+        CoverPlay {
+            x: 36px;
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            current: root.track.playing;
+            title: root.track.title;
+            play => { root.activated(); }
+            right-clicked(x, y) => { root.menu-requested(x, y, y); }
+        }
+        if root.tools > 0: IconButton {
+            x: parent.width - 44px;
+            y: (parent.height - self.height) / 2;
+            icon: Icons.more;
+            label: @tr("More");
+            filled: true;
+            enabled: ta.has-hover;
+            fade: root.tools;
+            clicked => {
+                root.menu-requested(self.absolute-position.x + self.width - 4px, self.absolute-position.y + self.height, root.absolute-position.y);
+            }
+        }
+    }
+    VerticalLayout {
+        x: 88px;
+        width: parent.width - self.x - (root.narrow ? 120px : 252px);
+        alignment: center;
+        spacing: 1px;
+        Body {
+            text: root.track.title;
+            font-weight: 600;
+        }
+        Body {
+            text: root.track.artist;
+            font-size: Theme.t-meta;
+            color: Theme.text2;
+        }
+    }
+    // Plays, then the time ("16 h 34 min"), its right edge under the ⋯ that takes its place.
+    Body {
+        visible: !root.narrow;
+        x: parent.width - 236px;
+        width: 100px;
+        height: parent.height;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        text: root.counts.plays;
+        color: Theme.text2;
+    }
+    Body {
+        x: parent.width - 120px;
+        width: 96px;
+        height: parent.height;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        text: root.narrow ? root.counts.plays : root.counts.time;
+        color: Theme.text2.transparentize(root.tools);
+    }
+}
+
+// Artists or albums: as many tiles as fit a row, at least four.
+component Tiles inherits Rectangle {
+    in property <[CardItem]> items;
+    property <int> n: max(4, floor((root.width + Theme.s4) / 156px));
+    property <length> size: floor((root.width - (root.n - 1) * Theme.s4) / root.n / 1px) * 1px;
+    height: root.size + Theme.card-text-gap + 40px;
+    for it[i] in root.items: Card {
+        x: i * (root.size + Theme.s4);
+        y: 0;
+        visible: i < root.n;
+        size: root.size;
+        item: it;
+        // One known by name only (an artist without an id, a listen brought in) opens a
+        // search for it.
+        clicked => {
+            if it.id == "" {
+                StatsData.search(it.title);
+            } else if it.kind == ItemKind.album {
+                Nav.open-album(it.id);
+            } else {
+                Nav.open-artist(it.id);
+            }
+        }
+    }
+}
+
+component Figures inherits Rectangle {
+    // Four across, or two by two when narrow; three (no "Songs new to you") stay one row.
+    property <int> cols: root.width >= 700px ? 4 : StatsData.figures.length == 3 && root.width >= 540px ? 3 : 2;
+    property <length> cw: min(root.width / root.cols, 240px);
+    height: ceil(StatsData.figures.length / root.cols) * 92px - 16px;
+    for f[i] in StatsData.figures: Rectangle {
+        x: Math.mod(i, root.cols) * root.cw;
+        y: floor(i / root.cols) * 92px;
+        width: root.cw - Theme.s4;
+        height: 76px;
+        accessible-role: text;
+        accessible-label: f.label + ": " + f.value + f.unit;
+        n := Display {
+            x: 0;
+            y: 0;
+            width: min(self.preferred-width, parent.width);
+            height: 40px;
+            text: f.value;
+            font-size: Theme.t-display-m;
+            vertical-alignment: top;
+            accessible-role: none;
+        }
+        // On the number's baseline: Manrope's ascent is 1.066 em, 34 px at 32, 21 at 20.
+        Display {
+            x: n.width;
+            y: 13px;
+            width: parent.width - self.x;
+            height: 28px;
+            text: f.unit;
+            font-size: Theme.t-display-xs;
+            font-weight: 600;
+            vertical-alignment: top;
+            accessible-role: none;
+        }
+        Body {
+            x: 0;
+            y: 44px;
+            width: parent.width;
+            text: f.label;
+            color: Theme.text2;
+            accessible-role: none;
+        }
+    }
+}
+
+// By hour and by weekday, side by side on a wide page, the day strip under on a narrow one.
+component When inherits Rectangle {
+    property <bool> side: root.width >= 700px;
+    property <length> hw: root.side ? round(root.width * 0.6 / 1px) * 1px : root.width;
+    height: root.side ? 176px : 366px;
+    Body {
+        x: 0;
+        y: 0;
+        width: root.hw;
+        text: @tr("By hour");
+        font-weight: 600;
+    }
+    Body {
+        x: 0;
+        y: 20px;
+        width: root.hw;
+        text: StatsData.hours-line;
+        color: Theme.text2;
+    }
+    Strip {
+        x: 0;
+        y: 52px;
+        width: root.hw;
+        chart-h: 96px;
+        bar-w: 8px;
+        bars: StatsData.hours;
+    }
+    Rectangle {
+        x: root.side ? root.hw + Theme.s8 : 0px;
+        y: root.side ? 0px : 190px;
+        width: root.side ? root.width - root.hw - Theme.s8 : root.width;
+        height: 176px;
+        Body {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            text: @tr("By day");
+            font-weight: 600;
+        }
+        Body {
+            x: 0;
+            y: 20px;
+            width: parent.width;
+            text: StatsData.days-line;
+            color: Theme.text2;
+        }
+        Strip {
+            x: 0;
+            y: 52px;
+            width: parent.width;
+            chart-h: 96px;
+            bar-w: 12px;
+            bars: StatsData.days;
+        }
+    }
+}
+
+component Moments inherits Rectangle {
+    height: StatsData.moments.length * 72px;
+    border-radius: Theme.r-l;
+    background: Theme.page-card;
+    border-width: 1px;
+    border-color: Theme.card-edge;
+    for m[i] in StatsData.moments: Rectangle {
+        y: i * 72px;
+        height: 72px;
+        accessible-role: text;
+        accessible-label: m.title + ": " + (m.value != "" ? m.value + ", " : "") + m.line;
+        Rectangle {
+            x: Theme.s5;
+            y: 0;
+            width: parent.width - 2 * Theme.s5;
+            height: 1px;
+            background: i > 0 ? Theme.hairline : transparent;
+        }
+        Body {
+            x: Theme.s5;
+            y: 14px;
+            width: parent.width - 2 * Theme.s5 - 200px;
+            height: 22px;
+            text: m.title;
+            font-size: Theme.t-body-l;
+            font-weight: 600;
+            accessible-role: none;
+        }
+        Body {
+            x: Theme.s5;
+            y: 38px;
+            width: parent.width - 2 * Theme.s5 - 200px;
+            text: m.line;
+            color: Theme.text2;
+            accessible-role: none;
+        }
+        Body {
+            visible: !m.has-cover;
+            x: parent.width - Theme.s5 - self.width;
+            width: 200px;
+            height: parent.height;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            text: m.value;
+            font-size: Theme.t-body-l;
+            font-weight: 600;
+            accessible-role: none;
+        }
+        Cover {
+            visible: m.has-cover;
+            x: parent.width - Theme.s5 - 40px;
+            y: 16px;
+            width: 40px;
+            height: 40px;
+            radius: Theme.r-s;
+            source: m.cover;
+        }
+    }
+}
+
+// The Year period's card: four plain sentences and the song of the year's cover.
+component YearCard inherits Rectangle {
+    property <length> cover: root.width >= 560px ? 112px : 0px;
+    height: max(lines.preferred-height, root.cover) + 2 * Theme.s5;
+    border-radius: Theme.r-l;
+    background: Theme.page-card;
+    border-width: 1px;
+    border-color: Theme.card-edge;
+    lines := VerticalLayout {
+        x: Theme.s5;
+        y: Theme.s5;
+        width: parent.width - 2 * Theme.s5 - (root.cover > 0 ? root.cover + Theme.s5 : 0px);
+        height: self.preferred-height;
+        spacing: Theme.s1;
+        Display {
+            text: StatsData.year-title;
+            font-size: Theme.t-display-xs;
+            height: 36px;
+        }
+        for line in StatsData.year-lines: Body {
+            text: line;
+            font-size: Theme.t-body-l;
+            wrap: word-wrap;
+            overflow: clip;
+        }
+    }
+    Cover {
+        visible: root.cover > 0;
+        x: parent.width - Theme.s5 - root.cover;
+        y: Theme.s5;
+        width: root.cover;
+        height: root.cover;
+        source: StatsData.year-cover;
+    }
+}
+
+// Top artists or albums under their title; hidden, 0 px tall, without any.
+component TopTiles inherits VerticalLayout {
+    in property <string> title;
+    in property <[CardItem]> items;
+    visible: root.items.length > 0;
+    height: root.items.length > 0 ? self.preferred-height : 0px;
+    padding-top: Theme.s7;
+    spacing: Theme.s4;
+    ShelfTitle {
+        text: root.title;
+    }
+    Tiles {
+        items: root.items;
+    }
+}
+
+export component StatsPage inherits Rectangle {
+    property <length> pad: Theme.pad-for(self.width);
+    property <length> w: min(self.width - 2 * root.pad, 1248px);
+    // "Show all": every top song, not five.
+    property <bool> all-songs: false;
+    property <bool> full: !StatsData.nothing && StatsData.empty-line == "";
+
+    // How far the page has scrolled under the row at the window's top (`PageTop`).
+    property <length> scrolled: -flick.content-y;
+    init => { PageTop.scrolled = root.scrolled; }
+    changed scrolled => { PageTop.scrolled = root.scrolled; }
+    flick := Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-height: col.preferred-height + Theme.page-top + Theme.page-end;
+
+        // Spaced by hand (`Theme.s7` above each block after the title) rather than by the
+        // column's spacing: the blocks a period doesn't have are there, hidden and 0 px tall,
+        // instead of an `if` each (a component apiece in the exe, made and dropped as the
+        // period changes). What a period with plays shows is made with it (`full`).
+        col := VerticalLayout {
+            x: root.pad;
+            y: Theme.page-top;
+            width: root.w;
+            height: self.preferred-height;
+
+            VerticalLayout {
+                spacing: StatsData.nothing ? 0px : Theme.s4;
+                PageTitle {
+                    text: @tr("Stats");
+                }
+                Rectangle {
+                    visible: !StatsData.nothing;
+                    height: StatsData.nothing ? 0px : 36px;
+                    Chips {
+                        x: 0;
+                        width: min(self.preferred-width, parent.width - (StatsData.step-label != "" ? stepper.width + Theme.s4 : 0px));
+                        labels: [@tr("Week"), @tr("Month"), @tr("Year"), @tr("All time")];
+                        active: StatsData.period;
+                        selected(i) => {
+                            root.all-songs = false;
+                            StatsData.pick(i);
+                        }
+                    }
+                    stepper := HorizontalLayout {
+                        x: parent.width - self.width;
+                        width: StatsData.step-label != "" ? self.preferred-width : 0px;
+                        visible: StatsData.step-label != "";
+                        spacing: Theme.s1;
+                        padding-top: 2px;
+                        padding-bottom: 2px;
+                        IconButton {
+                            width: 32px;
+                            height: 32px;
+                            icon: Icons.chevron-left;
+                            label: @tr("Earlier");
+                            enabled: StatsData.can-back;
+                            clicked => {
+                                if StatsData.can-back {
+                                    root.all-songs = false;
+                                    StatsData.step(-1);
+                                }
+                            }
+                        }
+                        Body {
+                            text: StatsData.step-label;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                            min-width: self.preferred-width + Theme.s2;
+                        }
+                        IconButton {
+                            width: 32px;
+                            height: 32px;
+                            icon: Icons.chevron-right;
+                            label: @tr("Later");
+                            enabled: StatsData.can-forward;
+                            clicked => {
+                                if StatsData.can-forward {
+                                    root.all-songs = false;
+                                    StatsData.step(1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Nothing kept yet: the gate's shape (house rule 6, `AccountGate`) at its y, with
+            // Go to Home and, when ListenBrainz is connected, a way to bring its listens in.
+            VerticalLayout {
+                visible: StatsData.nothing;
+                height: StatsData.nothing ? self.preferred-height : 0px;
+                padding-top: Theme.s6;
+                HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 56px;
+                        height: 56px;
+                        border-radius: Theme.r-l;
+                        background: Theme.page-card;
+                        border-width: 1px;
+                        border-color: Theme.card-edge;
+                        Icon {
+                            width: 26px;
+                            height: 26px;
+                            commands: Icons.stats;
+                            stroke: Theme.text2;
+                        }
+                    }
+                }
+                Rectangle { height: Theme.s4; }
+                Display {
+                    text: @tr("Nothing played yet");
+                    font-size: Theme.t-display-xs;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: Theme.s2; }
+                Body {
+                    max-width: 520px;
+                    text: @tr("Your stats are made from what you play here and kept on this PC. Nothing is sent.");
+                    color: Theme.text2;
+                    wrap: word-wrap;
+                    overflow: clip;
+                }
+                Rectangle { height: Theme.s5; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Theme.s4;
+                    Pill {
+                        label: @tr("Go to Home");
+                        solid: true;
+                        clicked => { Nav.go(PageKind.home); }
+                    }
+                    VerticalLayout {
+                        visible: StatsData.can-bring-in;
+                        width: StatsData.can-bring-in ? self.preferred-width : 0px;
+                        alignment: center;
+                        TextLink {
+                            text: @tr("Bring in past listens from ListenBrainz");
+                            clicked => { StatsData.bring-in(); }
+                        }
+                    }
+                }
+                Rectangle { height: Theme.s6; }
+                // Each row a step fainter, down into the ground.
+                GhostRow { title-w: 220px; line-w: 140px; fade: 0.85; }
+                GhostRow { title-w: 180px; line-w: 140px; fade: 0.5; }
+                GhostRow { title-w: 250px; line-w: 100px; fade: 0.3; }
+            }
+            VerticalLayout {
+                property <bool> shown: !StatsData.nothing && StatsData.empty-line != "";
+                visible: self.shown;
+                height: self.shown ? self.preferred-height : 0px;
+                padding-top: Theme.s7;
+                Body {
+                    text: StatsData.empty-line;
+                    color: Theme.text2;
+                    wrap: word-wrap;
+                    overflow: clip;
+                }
+            }
+
+            if root.full: VerticalLayout {
+                padding-top: Theme.s6;
+                VerticalLayout {
+                    property <bool> shown: StatsData.year-lines.length > 0;
+                    visible: self.shown;
+                    height: self.shown ? self.preferred-height : 0px;
+                    padding-bottom: Theme.s7;
+                    YearCard { }
+                }
+                Figures { }
+                VerticalLayout {
+                    padding-top: Theme.s7;
+                    spacing: Theme.s4;
+                    Heading {
+                        text: @tr("Listening time");
+                        right: StatsData.average;
+                    }
+                    Strip {
+                        bars: StatsData.bars;
+                        bar-w: StatsData.bars.length > 14 ? 10px : 16px;
+                    }
+                }
+                VerticalLayout {
+                    property <bool> shown: StatsData.songs.length > 0;
+                    visible: self.shown;
+                    height: self.shown ? self.preferred-height : 0px;
+                    padding-top: Theme.s7;
+                    spacing: Theme.s3;
+                    Rectangle {
+                        height: 32px;
+                        ShelfTitle {
+                            x: 0;
+                            width: parent.width - (more.any ? more.width + Theme.s4 : 0px);
+                            text: @tr("Top songs");
+                        }
+                        // A link, as the shelves' "Show all".
+                        more := TextLink {
+                            property <bool> any: StatsData.songs.length > 5;
+                            x: parent.width - self.width;
+                            y: (parent.height - self.height) / 2;
+                            visible: self.any;
+                            text: root.all-songs ? @tr("Show fewer") : @tr("Show all {}", StatsData.songs.length);
+                            clicked => { root.all-songs = !root.all-songs; }
+                        }
+                    }
+                    Rectangle {
+                        property <int> shown: root.all-songs ? StatsData.songs.length : min(5, StatsData.songs.length);
+                        height: self.shown * Theme.row-h;
+                        for t[i] in StatsData.songs: StatRow {
+                            x: -8px;
+                            y: i * Theme.row-h;
+                            width: parent.width + 16px;
+                            visible: i < parent.shown;
+                            rank: i + 1;
+                            track: t;
+                            counts: StatsData.song-counts[i];
+                            activated => { StatsData.play(i); }
+                            menu-requested(x, y, top) => { SongMenu.show(t, x, y, top); }
+                        }
+                    }
+                }
+                TopTiles {
+                    title: @tr("Top artists");
+                    items: StatsData.artists;
+                }
+                TopTiles {
+                    title: @tr("Top albums");
+                    items: StatsData.albums;
+                }
+                VerticalLayout {
+                    padding-top: Theme.s7;
+                    spacing: Theme.s4;
+                    ShelfTitle {
+                        text: @tr("When you listen");
+                    }
+                    When { }
+                }
+                VerticalLayout {
+                    property <bool> shown: StatsData.moments.length > 0;
+                    visible: self.shown;
+                    height: self.shown ? self.preferred-height : 0px;
+                    padding-top: Theme.s7;
+                    spacing: Theme.s4;
+                    ShelfTitle {
+                        text: @tr("Moments");
+                    }
+                    Moments { }
+                }
+            }
+            VerticalLayout {
+                visible: StatsData.note != "";
+                height: StatsData.note != "" ? self.preferred-height : 0px;
+                padding-top: root.full ? Theme.s4 : Theme.s7;
+                Body {
+                    text: StatsData.note;
+                    font-size: Theme.t-meta;
+                    color: Theme.text3;
+                    wrap: word-wrap;
+                    overflow: clip;
+                }
+            }
+        }
+    }
+
+    // Its track ends above the floating bar.
+    Rectangle {
+        visible: flick.content-height > flick.height;
+        property <length> track: flick.height - Theme.bar-clear - 8px;
+        property <length> thumb: max(32px, self.track * flick.height / flick.content-height);
+        x: parent.width - 8px;
+        y: 4px + (self.track - self.thumb) * (-flick.content-y / (flick.content-height - flick.height));
+        width: 4px;
+        height: self.thumb;
+        border-radius: 2px;
+        background: Theme.track;
+    }
+}

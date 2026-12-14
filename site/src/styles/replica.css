@@ -18,9 +18,6 @@
   --card-bg: color-mix(in srgb, #f2f2f2 calc(var(--light) * 100%), #212121);
   --text2: color-mix(in srgb, #606060 calc(var(--light) * 100%), #aaaaaa);
   --text3: color-mix(in srgb, #6b6b6b calc(var(--light) * 100%), #909090);
-  /* The bar's flat colour, tinted with the cover's hue (Theme.float-bar): what shows until a
-     song's field is in. */
-  --bar-bg: color-mix(in srgb, color-mix(in srgb, var(--song) 9%, #f7f7f7) calc(var(--light) * 100%), color-mix(in srgb, var(--song) 14%, #181818));
   /* Now playing's field, per theme (fields.css): the bands at the top, 55 % down and the foot;
      the floating Up next card's flat tint (under its field, below); its mean (the side tab's lyrics card); the
      page's three inks, the lyrics' (playing, to come, sung), each kept to its floor on it. */
@@ -65,6 +62,53 @@
   /* On and selected (pages/content.slint, bottom_bar.slint): the selected pill tab and the
      bar's round on-fill. */
   --tab-pill: color-mix(in srgb, #0000001a calc(var(--light) * 100%), #ffffff26);
+  /* Frosted glass (theme.slint's glass block, on by default where the graphics card draws):
+     the bar, the toast, the sheets and the tooltips are translucent fills over what's behind
+     them, blurred 22 px with the renderer's 1.22x vibrancy (saturate() is the same Rec. 709
+     matrix), most tinted with the accent; a 1 px edge and a catch-light rim inside it (light
+     at the top, a shade at the foot). On Now playing the bar and the Up next card are lighter
+     veils over the cover's field, unblurred. `--g-solid-sheet` is the opaque stand-in (as the app's
+     bar-cut) where the browser can't blur or the visitor asks for less transparency. */
+  --glass-blur: blur(22px) saturate(1.22);
+  --g-bar: color-mix(in srgb, #f9f9fbad calc(var(--light) * 100%), #1414189e);
+  --g-bar-now: color-mix(in srgb, #ffffff7a calc(var(--light) * 100%), #12121666);
+  --g-sheet-now: color-mix(in srgb, #ffffff80 calc(var(--light) * 100%), #1212166b);
+  --g-sheet: color-mix(
+    in srgb,
+    color-mix(in srgb, color-mix(in srgb, var(--accent) 9%, #f7f7f9) 75%, transparent) calc(var(--light) * 100%),
+    color-mix(in srgb, color-mix(in srgb, var(--accent) 15%, #16161a) 70%, transparent)
+  );
+  --g-toast: color-mix(
+    in srgb,
+    color-mix(in srgb, color-mix(in srgb, var(--accent) 9%, #fff) 81%, transparent) calc(var(--light) * 100%),
+    color-mix(in srgb, color-mix(in srgb, var(--accent) 15%, #1e1e22) 76%, transparent)
+  );
+  --g-popover: color-mix(
+    in srgb,
+    color-mix(in srgb, color-mix(in srgb, var(--accent) 8%, #fcfcfd) 79%, transparent) calc(var(--light) * 100%),
+    color-mix(in srgb, color-mix(in srgb, var(--accent) 13%, #1a1a1e) 75%, transparent)
+  );
+  --g-solid-sheet: color-mix(in srgb, color-mix(in srgb, var(--accent) 9%, #f7f7f9) calc(var(--light) * 100%), color-mix(in srgb, var(--accent) 15%, #16161a));
+  --g-edge: color-mix(in srgb, #0000001f calc(var(--light) * 100%), #ffffff24);
+  --g-pill: color-mix(in srgb, #ffffff8a calc(var(--light) * 100%), #ffffff17);
+  --g-pill-hover: color-mix(in srgb, #ffffffad calc(var(--light) * 100%), #ffffff26);
+  --g-pill-pressed: color-mix(in srgb, #ffffffc7 calc(var(--light) * 100%), #ffffff36);
+  --g-pill-edge: color-mix(in srgb, #0000001a calc(var(--light) * 100%), #ffffff28);
+  --g-search: color-mix(in srgb, #f3f3f5d4 calc(var(--light) * 100%), #232326cc);
+  --g-rim: linear-gradient(
+    color-mix(in srgb, #ffffff90 calc(var(--light) * 100%), #ffffff1e),
+    transparent 26% 84%,
+    color-mix(in srgb, #00000010 calc(var(--light) * 100%), #0000002e)
+  );
+  /* The second ink on Now playing's glass (the bar, the Up next card): the field's, and on dark
+     halfway to the first, as the accent's tint over the field lifts the ground (AA on a row
+     hovered and playing; tests/unit/data.test.ts). */
+  --g-ink2: color-mix(in srgb, var(--ink2) calc(50% + 50% * var(--light)), var(--ink1));
+  /* The sung line's glow (Theme.lyric-glow; below, .line). */
+  --lyr-ink: color-mix(in srgb, color-mix(in srgb, var(--accent) 50%, transparent) calc(var(--light) * 100%), color-mix(in srgb, color-mix(in srgb, var(--accent) 42%, #fff) 82%, transparent));
+  --lyr-glow:
+    0 0 calc(17px - 7px * var(--light)) color-mix(in srgb, var(--lyr-ink) calc(56% + 44% * var(--light)), transparent),
+    0 0 6px color-mix(in srgb, var(--lyr-ink) calc(44% - 44% * var(--light)), transparent);
 
   position: absolute;
   inset: 0;
@@ -163,8 +207,8 @@
 .replica {
   /* ---------- featherplay's own title bar (top_bar.slint) ----------
      One 48 px row over the sidebar and the page, drawn over them: on the browse pages the
-     sidebar's first row (the icon and "featherplay" at 12 px, Back at 156 and Forward at 196,
-     36 px round ghosts) and the search field in the page's part (.topbar); on Now playing the
+     sidebar's first row (the icon and "featherplay" at 16 px; the sidebar's toggle at 116, Back
+     at 156 and Forward at 196, 36 px round ghosts) and the search field in the page's part (.topbar); on Now playing the
      page's own header row. The window buttons end it at Windows' sizes (46 px wide, 10 px
      glyphs) in the app's colours; close turns Windows' red. The row is only its controls:
      what lies under its free space drags the window (src/demo/window.ts). */
@@ -194,7 +238,7 @@
   }
   .tb-nav {
     position: absolute;
-    left: 156px;
+    left: 116px;
     top: 6px;
     display: flex;
     gap: 4px;
@@ -221,6 +265,20 @@
     opacity: 0.6;
     background: none;
     cursor: default;
+  }
+  /* The sidebar's toggle (sidebar_toggle.slint): text2 at rest, text1 under the pointer; its
+     divider stands where the sidebar's edge is, 2.5 of 24 further left on the rail. */
+  .tb-side {
+    color: var(--text2);
+    transition:
+      background-color var(--t-hover) ease,
+      color var(--t-hover) ease;
+  }
+  .tb-side:hover {
+    color: var(--text);
+  }
+  &[data-rail="true"] .tb-side-edge {
+    translate: -2.5px 0;
   }
   /* The menu button: only without a sidebar (under 560 px), the field's round twin. */
   .tb-menu {
@@ -437,12 +495,15 @@
     height: 36px;
     padding: 0 8px 0 16px;
     border-radius: 999px;
-    background: color-mix(in srgb, #f2f2f2 calc(var(--light) * 100%), #262626);
-    box-shadow: inset 0 0 0 1px var(--field-edge); /* taste-skill-ignore: the app's own UI */
+    background: var(--g-search);
+    box-shadow: inset 0 0 0 1px var(--g-edge); /* taste-skill-ignore: the app's own UI */
     color: var(--text3);
-    transition: box-shadow var(--t-hover) ease;
+    transition:
+      box-shadow var(--t-hover) ease,
+      background-color var(--t-hover) ease;
   }
   .field:hover {
+    background: color-mix(in srgb, #f7f7f9de calc(var(--light) * 100%), #28282cd6);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, #00000038 calc(var(--light) * 100%), #ffffff40); /* taste-skill-ignore: the app's own UI */
   }
   .field:focus-within {
@@ -459,6 +520,7 @@
     background: none;
     color: var(--text);
     font-size: 14px;
+    text-overflow: ellipsis;
   }
   .field input::placeholder {
     color: var(--text3);
@@ -1054,6 +1116,13 @@
     grid-template-columns: repeat(6, 1fr);
     gap: 20px;
   }
+  /* Library's grid at the app's Card size, Standard (content/grid.slint CardGrid): as many
+     176 px columns as the page holds, 20 px apart, two at least, the cards sharing what's
+     left (five in the 1440 px window, four beside Up next). */
+  .library .cards {
+    grid-template-columns: repeat(auto-fill, minmax(min(176px, 50% - 10px), 1fr));
+    gap: 20px;
+  }
   .card {
     display: grid;
     gap: 2px;
@@ -1187,15 +1256,22 @@
     height: 36px;
     color: currentColor;
   }
-  :is(.back, .np-source, .lyr-act):hover {
+  :is(.back, .np-source):hover {
     background: var(--f-hover);
+  }
+  .lyr-act:hover {
+    background: var(--g-pill-hover);
   }
   :is(.back, .np-source):active {
     background: var(--f-pressed);
   }
   /* "Playing from" and the list's name (now_playing.slint, SourceButton): the label in
-     t-meta in the second ink, the name in 600 with a chevron, 36 px tall. */
+     t-meta in the second ink, the name in 600 with a chevron, 36 px tall. Centred, it keeps
+     to the room the pill and the lyrics' buttons leave it on each side (the app's
+     tools-room), the name eliding; where that's under 96 px it goes (below, by the window's
+     width: the bar's Up next says where the songs come from). */
   .np-source {
+    max-width: calc(100cqw - 2 * (var(--head-end) + var(--pill-w, 108px) + 12px + var(--acts-w, 0px)));
     position: absolute;
     z-index: 2;
     top: 6px;
@@ -1226,12 +1302,22 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
+    max-width: 100%;
     font-weight: 600;
     line-height: 18px;
     white-space: nowrap;
   }
+  .src-n {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .src-t svg {
+    flex: none;
     color: var(--ink2);
+  }
+  &[data-view="lyrics"][data-has-lyrics="true"][data-lyrics-on="true"] .stage {
+    --acts-w: 92px;
   }
   /* The pill's end, and with it the lyrics' buttons' (--head-end from the stage's right). */
   .stage {
@@ -1240,8 +1326,8 @@
   &[data-side-open="false"] .stage {
     --head-end: 150px;
   }
-  /* The Lyrics pill: tonal in the cover view; on, solid (white on dark, black on light) with
-     the field's colour for its ink. */
+  /* The Lyrics pill: a glass pill in the cover view (glass-pill, its 1 px edge); on, solid
+     (white on dark, black on light) with the field's colour for its ink. */
   .lyrics-pill {
     position: absolute;
     z-index: 2;
@@ -1253,7 +1339,8 @@
     height: 36px;
     padding: 0 18px 0 14px;
     border-radius: 999px;
-    background: var(--tonal);
+    background: var(--g-pill);
+    box-shadow: inset 0 0 0 1px var(--g-pill-edge); /* taste-skill-ignore: the app's own glass pill */
     color: var(--ink1);
     font-weight: 600;
     transition:
@@ -1262,10 +1349,10 @@
       transform var(--t-release) var(--spring-release);
   }
   .lyrics-pill:hover {
-    background: var(--tonal-hover);
+    background: var(--g-pill-hover);
   }
   .lyrics-pill:active {
-    background: var(--tonal-pressed);
+    background: var(--g-pill-pressed);
     transform: scale(var(--press-scale));
     transition:
       background-color var(--t-hover) ease,
@@ -1273,6 +1360,7 @@
   }
   &[data-has-lyrics="true"] .lyrics-pill[aria-pressed="true"] {
     background: var(--solid);
+    box-shadow: none;
     color: var(--f-ground);
   }
   &[data-has-lyrics="true"] .lyrics-pill[aria-pressed="true"]:hover {
@@ -1321,7 +1409,8 @@
     width: 36px;
     height: 36px;
     border-radius: 50%;
-    background: var(--tonal);
+    background: var(--g-pill);
+    box-shadow: inset 0 0 0 1px var(--g-pill-edge); /* taste-skill-ignore: the app's own glass pill */
     color: var(--ink1);
   }
   .lyr-act svg[fill="currentColor"] {
@@ -1538,7 +1627,9 @@
     color: var(--ink3);
     transition:
       color calc(400ms * var(--colour-easing)) ease,
-      background-color var(--t-hover) ease;
+      background-color var(--t-hover) ease,
+      filter var(--t-dof) var(--ease-out),
+      text-shadow var(--t-glow-in) var(--ease-out);
   }
   .line[data-state="next"] {
     color: var(--ink2);
@@ -1555,6 +1646,28 @@
   }
   .line:active {
     background: var(--f-pressed);
+  }
+  /* Lyrics glow and depth (lyrics.slint LyricLine; on by default where the graphics card
+     draws): the line sung glows in the accent (lighter toward white on dark: a wide aura and a
+     tight core, sigma 8.5 px; on light one halo, sigma 5 px), and the others blur by their
+     distance from it (data-d: 1.4, 2.4, 3.4 px from one, two, three lines away), easing as
+     the lines move. Resting the pointer on the lines, or holding them by hand, clears the
+     blur; before the first line nothing blurs. The lyrics menu turns it off for the page
+     (data-plain-lyrics on the root). Reduced motion: it changes at once. */
+  .line[data-d="1"] {
+    filter: blur(1.4px);
+  }
+  .line[data-d="2"] {
+    filter: blur(2.4px);
+  }
+  .line[data-d="3"] {
+    filter: blur(3.4px);
+  }
+  .line[data-state="current"] {
+    text-shadow: var(--lyr-glow);
+  }
+  :is(.lines:hover, .lines[data-held]) .line {
+    filter: none;
   }
   /* The credit: s5 under the last line, in LyricsNote's body type, s3 in. */
   .lines li.source {
@@ -1580,46 +1693,44 @@
     position: relative;
     animation: queue-in var(--t-panel) var(--ease-drawer);
   }
-  /* Its foot ends in the ground, as the page's does (the app's 24 px fade above the bar, the
-     ground under the bar's row), so the bar's colour never meets the panel's grey. */
+  /* Its rows run on behind the frosted bar and dissolve into the panel's own colour over its
+     last 18 px; the panel runs down to the window's foot, as the sidebar does (app.slint). */
   &:not([data-view="now"], [data-view="lyrics"]) .queue::after {
     content: "";
     position: absolute;
     inset: auto 0 0;
-    height: calc(var(--bar-clear) + 24px);
-    background: linear-gradient(transparent, var(--bg) 24px);
+    height: calc(var(--bar-inset) + 18px);
+    background: linear-gradient(transparent, var(--panel) 18px);
     pointer-events: none;
   }
   /* On Now playing, a card floating over the page as the bar does (QueuePanel card): in the
      panel's room, under the title bar's row, the bar's inset from the window's right and above
-     the bar, its corners and edge; the bar's pair: the slice of the field under it (its top
-     at the title bar's row), one flat colour, the middle of the field dimmed as the bar is (the app draws the field's average there, as drawing the field under a sliding card cost too much), in the field's inks (the faintest kept to
-     the second, for AA), on a soft shadow; the field's flat tint until the field is in. Its
-     tabs and text 16 px from its edges, its rows' tiles 8 px. */
+     the bar, its corners; frosted, a veil over the cover's field (which runs on under it) with
+     the bar's tint, the glass edge and rim, on a soft shadow; the field's inks (the faintest kept
+     to the second, for AA). Its tabs on the glass's own track and pill. Its tabs and text 16 px
+     from its edges, its rows' tiles 8 px. */
   &:is([data-view="now"], [data-view="lyrics"]) .queue {
-    --w-top: var(--float-mid);
-    --w-mid: var(--float-mid);
-    --w-low: var(--float-mid);
-    --text: var(--float-ink1);
-    --text2: var(--ink2);
-    --text3: var(--ink2);
+    --text: var(--th-text);
+    --text2: var(--g-ink2);
+    --text3: var(--g-ink2);
+    --paint: color-mix(in srgb, var(--accent) calc(22% - 8% * var(--light)), transparent);
     position: relative;
     z-index: 1;
     margin: var(--top-h) var(--bar-inset) calc(var(--bar-clear) + var(--bar-inset)) 0;
     padding: 12px 8px 8px;
     border-radius: 20px;
-    background: var(--f-card) linear-gradient(var(--w-top), var(--w-mid) 55%, var(--w-low)) 0 calc(-1 * var(--top-h)) / 100% var(--app-h) no-repeat; /* taste-skill-ignore: the app's cover field */
+    background: linear-gradient(var(--paint), var(--paint)) var(--g-sheet-now); /* taste-skill-ignore: the app's own glass */
     box-shadow: /* taste-skill-ignore: the app's own UI */
-      0 0 0 1px color-mix(in srgb, #00000014 calc(var(--light) * 100%), #ffffff0d),
+      inset 0 0 0 1px var(--g-edge),
       0 8px 28px color-mix(in srgb, #0000001a calc(var(--light) * 100%), #0000006b);
     color: var(--text);
-    transition:
-      --w-top var(--t-colour) ease,
-      --w-mid var(--t-colour) ease,
-      --w-low var(--t-colour) ease;
+    transition: --paint var(--t-colour) ease;
+  }
+  &:is([data-view="now"], [data-view="lyrics"]) .tabs {
+    background: color-mix(in srgb, #0000000d calc(var(--light) * 100%), #ffffff12);
   }
   &:is([data-view="now"], [data-view="lyrics"]) .tab-pill {
-    background: var(--f-pill);
+    background: color-mix(in srgb, #ffffffcc calc(var(--light) * 100%), #ffffff26);
   }
   &:is([data-view="now"], [data-view="lyrics"]) :is(.row:hover, .clear:hover, .tab[aria-selected="false"]:hover) {
     background: var(--f-hover);
@@ -1914,21 +2025,18 @@
   }
 
   /* ---------- The bar: a rounded panel floating over the window's foot ----------
-     On the song's cover field on every page (bottom_bar.slint BarField): the slice of Now
-     playing's field that lies under the bar there, the field drawn at the window's size with
-     its foot 10 px under the bar's, dimmed as the Up next card's (--float-dim, --float-lift).
-     Its inks are the field's: the title white (dark) or the playing ink, the
-     artist, the times and the icons the ink to come, the rails the sung one: every button the
-     same colour at rest (Up next too), an on-state a neutral round fill behind a text1 glyph.
-     The progress keeps the accent; the tooltips keep the theme's inks. Without a field, the
-     flat colour. */
+     Frosted glass (bottom_bar.slint, theme.slint glass-bar): off Now playing a translucent
+     fill over the page blurred behind it, the accent's tint over that (22 % on dark, 14 % on
+     light, fading with the song on t-colour), the glass edge and its rim, no shadow; the
+     theme's inks. On Now playing a lighter veil and the same tint over the cover's field
+     (the stage's, under it), unblurred as the app leaves it; its second ink the field's
+     (--g-ink2). The rails keep 3:1 (the third ink, the field's sung one on Now playing) where
+     the app's faint track would not. The progress keeps the accent. */
   .bar {
-    --w-top: var(--float-top);
-    --w-mid: var(--float-mid);
-    --w-low: var(--float-low);
-    --text: var(--float-ink1);
-    --text2: var(--ink2);
-    --track: var(--ink3);
+    --text: var(--th-text);
+    --text2: var(--th-text2);
+    --track: var(--text3);
+    --paint: color-mix(in srgb, var(--accent) calc(22% - 8% * var(--light)), transparent);
     position: absolute;
     z-index: 3;
     left: var(--bar-inset);
@@ -1940,20 +2048,44 @@
     height: var(--bar-h);
     padding: 0 12px 0 8px;
     border-radius: 20px;
-    background: var(--bar-bg) linear-gradient(var(--w-top), var(--w-mid) 55%, var(--w-low)) left 0 bottom calc(-1 * var(--bar-inset)) / 100% var(--app-h) no-repeat; /* taste-skill-ignore: the app's cover field */
-    box-shadow: /* taste-skill-ignore: the app's own UI */
-      0 0 0 1px color-mix(in srgb, #00000014 calc(var(--light) * 100%), #ffffff0d),
-      0 4px 24px color-mix(in srgb, #00000033 calc(var(--light) * 100%), #00000099);
+    background: linear-gradient(var(--paint), var(--paint)) var(--g-bar); /* taste-skill-ignore: the app's own glass */
+    box-shadow: inset 0 0 0 1px var(--g-edge); /* taste-skill-ignore: the app's own UI */
+    backdrop-filter: var(--glass-blur);
     color: var(--text);
-    transition:
-      --w-top var(--t-colour) ease,
-      --w-mid var(--t-colour) ease,
-      --w-low var(--t-colour) ease;
+    transition: --paint var(--t-colour) ease;
+  }
+  &:is([data-view="now"], [data-view="lyrics"]) .bar {
+    --text2: var(--g-ink2);
+    --track: var(--ink3);
+    background: linear-gradient(var(--paint), var(--paint)) var(--g-bar-now); /* taste-skill-ignore: the app's own glass */
+    backdrop-filter: none;
+  }
+  /* The rim: a 1 px ring inside the edge, the light at its top fading by a quarter down, a
+     shade at its foot. */
+  :is(.bar, .toast)::before,
+  &:is([data-view="now"], [data-view="lyrics"], [data-sheet="true"]) .queue::before {
+    content: "";
+    position: absolute;
+    inset: 1px;
+    padding: 1px;
+    border-radius: inherit;
+    background: var(--g-rim);
+    mask:
+      linear-gradient(#000 0 0) content-box exclude,
+      linear-gradient(#000 0 0);
+    pointer-events: none;
   }
   .bar :is(.fp-tip, .seek-tip) {
     --text: var(--th-text);
     --text2: var(--th-text2);
     color: var(--text);
+  }
+  /* The tooltips: the popover glass, translucent and unblurred (BarTip, TipCard), its edge. */
+  :is(.fp-tip, .seek-tip) {
+    background: var(--g-popover);
+    box-shadow: /* taste-skill-ignore: the app's own tooltip */
+      inset 0 0 0 1px var(--g-edge),
+      0 2px 8px color-mix(in srgb, #00000033 calc(var(--light) * 100%), #00000099);
   }
   /* The song: opens Now playing (or closes it); hovered, a veil and a chevron on the cover.
      As the app's: 24 px after the longer of the title and the artist, and never ending before
@@ -2234,10 +2366,11 @@
     height: 44px;
     padding: 0 8px 0 16px;
     border-radius: 10px;
-    background: var(--card-bg);
+    background: var(--g-toast);
     box-shadow: /* taste-skill-ignore: the app's own toast */
-      0 0 0 1px color-mix(in srgb, #00000014 calc(var(--light) * 100%), #ffffff0d),
+      inset 0 0 0 1px var(--g-edge),
       0 4px 16px color-mix(in srgb, #00000033 calc(var(--light) * 100%), #00000099);
+    backdrop-filter: var(--glass-blur);
     translate: -50% 0;
     animation: toast-in var(--t-toast) var(--ease-out);
   }
@@ -2332,25 +2465,138 @@
     justify-content: center;
     padding-inline: 0;
   }
-  /* The rail's first row has the icon alone, centred on it; Back and Forward stand in front
-     of the field, which is 440 px at most there. */
+  /* The rail's first row has the icon alone, centred on it; the toggle, Back and Forward stay
+     where they are beside the full sidebar, in front of the field, which is 440 px at most
+     there. Where the field would fall under 240 px the three slide left, 32 px at most. */
   .replica .titlebar-name {
     display: none;
   }
   .replica .tb-brand {
     left: 28px;
   }
-  .replica .tb-nav {
-    left: 84px;
+  .replica .tb-side-edge {
+    translate: -2.5px 0;
   }
+  .replica .tb-nav {
+    left: calc(116px - clamp(0px, 670px - 100cqw, 32px));
+  }
+  /* The field after Forward, its end 48 px clear of the window buttons (top_bar.slint). */
   .replica .topbar {
-    padding-left: 100px;
+    padding-left: calc(172px - clamp(0px, 670px - 100cqw, 32px));
   }
   .replica .field {
-    width: min(440px, 100% - 286px);
+    width: min(440px, 100% - 146px);
   }
   .replica .cards {
     grid-template-columns: repeat(4, 1fr);
+  }
+}
+/* Beside the forced rail the toggle opens the full sidebar over the page, which stays where it
+   is: frosted (the sheet's glass over the page, blurred), with a hairline edge and a soft
+   shadow past it (app.slint `lifted`). The title
+   bar's icon and name come back over it; the toggle, Back and Forward stay above it. */
+@container app (width < 1100px) {
+  .replica[data-side-over="true"] .sidebar {
+    position: relative;
+    z-index: 3; /* over the page, under the player bar (later, the same) */
+    width: 240px;
+    padding-inline: 8px;
+    background: var(--g-sheet);
+    backdrop-filter: var(--glass-blur);
+    box-shadow: /* taste-skill-ignore: the app's own drawer */
+      1px 0 0 var(--hairline),
+      0 0 32px color-mix(in srgb, #00000040 calc(var(--light) * 100%), #00000099);
+  }
+  .replica[data-side-over="true"] .side-item {
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 0 12px;
+  }
+  .replica[data-side-over="true"] :is(.side-item > span, .account > span:last-child, .titlebar-name) {
+    display: inline;
+    white-space: nowrap;
+  }
+  .replica[data-side-over="true"] .chips {
+    display: flex;
+  }
+  .replica[data-side-over="true"] .side-list {
+    display: grid;
+  }
+  .replica[data-side-over="true"] .side-rule {
+    display: block;
+  }
+  .replica[data-side-over="true"] .account {
+    justify-content: flex-start;
+    padding-inline: 6px;
+  }
+  .replica[data-side-over="true"] .tb-brand {
+    left: 16px;
+  }
+  .replica[data-side-over="true"] .tb-side-edge {
+    translate: 0 0;
+  }
+  .replica[data-side-slide] .sidebar {
+    transition: width var(--t-panel) var(--ease-drawer);
+  }
+}
+/* The rail the visitor chose, from wide-min up (the toggle): the forced rail's look, reached by
+   easing, so the sidebar folds and the page glides with its edge (app.slint: folding, the
+   labels are gone by 90 ms and the edge moves over 40-280 ms; unfolding, the edge moves over
+   0-240 ms and the labels come back over 160-300 ms). The field stays as wide, after Forward. */
+@container app (width >= 1100px) {
+  .replica[data-rail="true"]:not([data-view="now"], [data-view="lyrics"]) .app {
+    grid-template-columns: 72px 1fr;
+  }
+  .replica[data-rail="true"][data-queue-open="true"]:not([data-view="now"], [data-view="lyrics"]) .app {
+    grid-template-columns: 72px 1fr 340px;
+  }
+  .replica[data-rail="true"] .sidebar {
+    padding-inline: 12px;
+  }
+  .replica[data-rail="true"] .side-item {
+    padding-inline-start: 14px;
+  }
+  .replica[data-rail="true"] .account {
+    padding-inline-start: 8px;
+  }
+  /* The labels keep to one line as the column narrows, and never widen it. */
+  .replica .side-nav {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .replica .side-item > span {
+    white-space: nowrap;
+  }
+  .replica .avatar {
+    flex: none;
+  }
+  .replica[data-rail="true"] :is(.side-item > span, .chips, .side-list, .side-rule, .account > span:last-child, .titlebar-name) {
+    opacity: 0;
+    visibility: hidden;
+  }
+  .replica[data-rail="true"] .tb-brand {
+    left: 28px;
+  }
+  .replica[data-rail="true"] .topbar {
+    padding-left: 172px;
+  }
+  /* Only while it slides (replica.ts sets data-side-slide; never with reduced motion). */
+  .replica[data-side-slide] :is(.app, .sidebar, .side-item, .account, .tb-brand, .topbar, .tb-side-edge) {
+    transition-property: grid-template-columns, padding, left, translate;
+    transition-duration: var(--t-panel);
+    transition-timing-function: var(--ease-drawer);
+  }
+  .replica[data-side-slide][data-rail="true"] :is(.app, .sidebar, .side-item, .account, .tb-brand, .topbar, .tb-side-edge) {
+    transition-delay: 40ms;
+  }
+  .replica[data-side-slide] :is(.side-item > span, .chips, .side-list, .side-rule, .account > span:last-child, .titlebar-name) {
+    transition:
+      opacity 140ms var(--ease-out) 160ms,
+      visibility 0s 160ms;
+  }
+  .replica[data-side-slide][data-rail="true"] :is(.side-item > span, .chips, .side-list, .side-rule, .account > span:last-child, .titlebar-name) {
+    transition:
+      opacity 90ms var(--ease-out),
+      visibility 0s 90ms;
   }
 }
 /* Under panel-fit (952 px) neither panel fits beside the page: Now playing takes the width,
@@ -2380,15 +2626,29 @@
     width: min(640px, 100cqw - 2 * var(--bar-inset));
     padding-bottom: 12px;
     border-radius: 16px;
+    background: var(--g-sheet);
+    backdrop-filter: var(--glass-blur);
     box-shadow: /* taste-skill-ignore: the app's own sheet */
-      0 0 0 1px color-mix(in srgb, #00000014 calc(var(--light) * 100%), #ffffff0d),
-      0 8px 32px color-mix(in srgb, #00000033 calc(var(--light) * 100%), #000000a6);
+      inset 0 0 0 1px var(--g-edge),
+      0 8px 24px color-mix(in srgb, #00000033 calc(var(--light) * 100%), #000000a6);
     animation: sheet-in var(--t-panel) var(--ease-drawer);
   }
   .replica .page {
     padding-inline: 24px;
   }
   .replica .keys {
+    display: none;
+  }
+}
+/* Without the card the pill ends 150 px in: "Playing from" has no 96 px between it and the
+   pill under 636 px, or under 820 px beside the lyrics' buttons. */
+@container app (width < 820px) {
+  .replica[data-view="lyrics"][data-has-lyrics="true"][data-lyrics-on="true"] .np-source {
+    display: none;
+  }
+}
+@container app (width < 636px) {
+  .replica .np-source {
     display: none;
   }
 }
@@ -2420,6 +2680,7 @@
   }
   /* No sidebar: the menu button, Back and the field, from the window's left edge. */
   .replica .tb-brand,
+  .replica .tb-side,
   .replica .tb-fwd {
     display: none;
   }
@@ -2435,7 +2696,7 @@
     padding-left: 96px;
   }
   .replica .field {
-    width: calc(100% - 96px - 186px);
+    width: calc(100% - 146px);
   }
   .replica .page {
     padding-inline: 20px;
@@ -2631,4 +2892,30 @@
   .replica .seek .time {
     display: none;
   }
+}
+
+/* ---------- Glass that can't blur: opaque ----------
+   Where the browser has no backdrop-filter, or the visitor asks for less transparency, the
+   frosted surfaces take their opaque bases (the app's bar-cut: the base under the same tint),
+   so nothing busy shows through their text. */
+@supports not (backdrop-filter: blur(1px)) {
+  .replica {
+    --g-bar: color-mix(in srgb, #f9f9fb calc(var(--light) * 100%), #141418);
+    --g-sheet: var(--g-solid-sheet);
+    --g-toast: var(--g-solid-sheet);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .replica {
+    --glass-blur: none;
+    --g-bar: color-mix(in srgb, #f9f9fb calc(var(--light) * 100%), #141418);
+    --g-sheet: var(--g-solid-sheet);
+    --g-toast: var(--g-solid-sheet);
+  }
+}
+
+/* The lyrics menu's "Lyrics glow and depth" off: plain lines everywhere on the page. */
+:root[data-plain-lyrics] .replica .line {
+  filter: none;
+  text-shadow: none;
 }

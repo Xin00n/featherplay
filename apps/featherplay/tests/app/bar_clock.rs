@@ -3,19 +3,24 @@
 //! the mini player opened then ticks again, and the window shown again shows the time moved
 //! on. On the offscreen platform with the fixtures; no window is shown.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use featherplay::snapshot::Scene;
 use featherplay::ui::{Player, Theme};
-use featherplay::{memory, mini};
+use featherplay::{memory, mini, offscreen};
 use slint::ComponentHandle;
 
-/// Runs timers and the queued work for `ms`, as the event loop would.
+/// Steps the frozen clock and queued work by `ms`, as the event loop would.
 fn run_for(scene: &Scene, ms: u64) {
-    let end = Instant::now() + Duration::from_millis(ms);
-    while Instant::now() < end {
-        scene.settle_once();
-        std::thread::sleep(Duration::from_millis(4));
+    const STEP: u64 = 20;
+    for _ in 0..ms / STEP {
+        offscreen::advance(Duration::from_millis(STEP));
+        scene.run_queued();
+    }
+    let rem = ms % STEP;
+    if rem > 0 {
+        offscreen::advance(Duration::from_millis(rem));
+        scene.run_queued();
     }
 }
 
@@ -38,6 +43,7 @@ fn the_bars_clock_stops_while_nothing_shows_the_time() {
     scene.open("settings").expect("settings");
     scene.sound(true).expect("playing");
     scene.settle();
+    offscreen::freeze_clock();
     run_for(&scene, 300);
     let player = scene.ui.global::<Player>();
     assert!(

@@ -6,10 +6,12 @@
 //! Tests and snapshots (the fixtures) never touch the real entry: they point the page at
 //! one of their own (`use_entry`), or the switch only moves.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use featherplay_core::tr;
 use featherplay_platform::autostart::{Autostart, State, launch_path};
+use slint::ComponentHandle;
 
 use crate::app::Ctx;
 use crate::ui::SettingsData;
@@ -17,11 +19,22 @@ use crate::ui::SettingsData;
 thread_local! {
     /// The entry the page reads and writes instead of the user's (`use_entry`).
     static ENTRY: RefCell<Option<Autostart>> = const { RefCell::new(None) };
+    /// Bumped on every load or toggle so an in-flight read never overwrites a newer change.
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
+}
+
+fn next_generation() -> u64 {
+    GENERATION.with(|g| {
+        let next = g.get().wrapping_add(1);
+        g.set(next);
+        next
+    })
 }
 
 /// Points the page at `entry` instead of the user's own, for tests.
 #[doc(hidden)]
 pub fn use_entry(entry: Autostart) {
+    next_generation();
     ENTRY.with(|e| *e.borrow_mut() = Some(entry));
 }
 
@@ -44,20 +57,52 @@ fn entry(ctx: &Ctx) -> Option<Autostart> {
 }
 
 /// The page opens: the switch shows whether featherplay will start at sign-in, as the system
-/// sees it now. Off when Windows' Startup apps (or the desktop's settings) turned it off.
-pub(super) fn show(ctx: &Ctx, data: &SettingsData) {
-    if let Some(a) = entry(ctx) {
-        let state = a.state();
-        if state == State::TurnedOffBySystem {
-            log!("start with the system: the entry is there, turned off by the system");
-        }
-        data.set_start_with_system(state.on());
+/// sees it now, read off the UI thread. Off when Windows' Startup apps (or the desktop's
+/// settings) turned it off.
+pub(super) fn show(ctx: &Rc<Ctx>) {
+    let custom = ENTRY.with(|e| e.borrow().clone());
+    if custom.is_none() && ctx.catalog.fixtures().is_some() {
+        return;
     }
+    let generation = next_generation();
+    ctx.load_for_page(
+        move |_| async move {
+            featherplay_controller::task::blocking(move || {
+                let entry = match custom {
+                    Some(a) => Ok(a),
+                    None => Autostart::for_user(),
+                };
+                entry.map(|a| a.state())
+            })
+            .await
+            .ok()
+        },
+        move |_, ui, result| {
+            if GENERATION.with(Cell::get) != generation {
+                return;
+            }
+            let Some(result) = result else { return };
+            match result {
+                Ok(state) => {
+                    if state == State::TurnedOffBySystem {
+                        log!("start with the system: the entry is there, turned off by the system");
+                    }
+                    let data = ui.global::<SettingsData>();
+                    if data.get_start_with_system() != state.on() {
+                        data.set_start_with_system(state.on());
+                        super::search::refresh(ui);
+                    }
+                }
+                Err(e) => log!("start with the system: {e}"),
+            }
+        },
+    );
 }
 
 /// The switch was flipped: the entry is made (pointing at this copy) or taken away. If that
 /// fails, the switch goes back and a toast says so.
 pub(super) fn toggled(ctx: &Ctx, data: &SettingsData, on: bool) {
+    next_generation();
     data.set_start_with_system(on);
     let Some(a) = entry(ctx) else { return };
     let done = if on {

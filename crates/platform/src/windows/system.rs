@@ -90,6 +90,12 @@ const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 /// the build number tells them apart.
 const FIRST_WINDOWS_11_BUILD: u32 = 22000;
 
+/// Windows' build number (`CurrentBuild`: 26200), read once.
+pub(crate) fn build() -> Option<u32> {
+    static BUILD: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| string("CurrentBuild").and_then(|b| b.parse().ok()))
+}
+
 /// Which Windows this is, from the registry: `Windows 11 25H2, build 26200.7171`.
 pub fn os_version() -> String {
     let build = string("CurrentBuild");

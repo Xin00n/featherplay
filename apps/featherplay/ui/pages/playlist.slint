@@ -51,6 +51,12 @@ export global PlaylistData {
     callback retry();
     // Playlist `id` is the account's own, as the sidebar's list has it (or made here).
     callback is-own(string) -> bool;
+    // Save to library is offered (someone else's playlist: not the account's own, nor Liked
+    // songs), and it's saved.
+    in property <bool> can-save;
+    in property <bool> saved;
+    // Save to library, or Remove from library.
+    callback save();
     // The account may edit the playlist shown: its rows can be picked and moved
     // (`src/pages/playlist/reorder.rs`).
     in property <bool> editable;
@@ -81,37 +87,49 @@ export global PlaylistData {
     in property <int> revealed;
 }
 
-component Header inherits CollectionHeader {
-    cover: PlaylistData.cover;
-    round: PlaylistData.round;
-    byline-link: PlaylistData.artist-id != "";
-    byline-clicked => { Nav.open-artist(PlaylistData.artist-id); }
-    liked-tile: PlaylistData.liked-songs;
-    wash-dark: PlaylistData.liked-songs ? Theme.brand-accent.transparentize(0.7) : PlaylistData.wash-dark;
-    wash-light: PlaylistData.liked-songs ? Theme.brand-accent.transparentize(0.85) : PlaylistData.wash-light;
-    kind: PlaylistData.kind;
-    byline: PlaylistData.byline;
-    title: PlaylistData.title;
-    meta: PlaylistData.meta;
-    enabled: PlaylistData.tracks.length > 0;
-    // An empty playlist (a new one) hides Play and Shuffle rather than greying them.
-    plays: PlaylistData.loading || PlaylistData.tracks.length > 0;
-    // Signed out, Liked songs has nothing to play: no Play or Shuffle, rather than greyed ones.
-    actions: !(PlaylistData.liked-songs && SidebarData.signed-out);
-    // The ⋯: the playlist's menu, as its tiles have it (`ItemMenu`: Play next, Add to queue,
-    // Pin), or for the account's own the sidebar's (`PlaylistMenu`), with Rename and Delete.
-    // Liked songs has its own tile first in Shortcuts and the sidebar.
-    more: !PlaylistData.liked-songs;
+// `CollectionHeader` filled from the page's data, held rather than inherited: a component that
+// inherits another is compiled as a whole copy of it, and the playlist's header and the
+// album's were two copies besides the artist page's own.
+component Header inherits Rectangle {
     property <CardItem> item: { id: PlaylistData.id, kind: ItemKind.playlist, title: PlaylistData.title, subtitle: PlaylistData.byline, cover: PlaylistData.cover };
-    more-clicked(x, y, top) => {
-        if PlaylistData.is-own(PlaylistData.id) {
-            PlaylistMenu.show(root.item, x, y, top);
-        } else {
-            ItemMenu.show(root.item, false, x, y, top);
+    height: h.height;
+    h := CollectionHeader {
+        x: 0;
+        y: 0;
+        width: root.width;
+        cover: PlaylistData.cover;
+        round: PlaylistData.round;
+        byline-link: PlaylistData.artist-id != "";
+        byline-clicked => { Nav.open-artist(PlaylistData.artist-id); }
+        liked-tile: PlaylistData.liked-songs;
+        wash-dark: PlaylistData.liked-songs ? Theme.brand-accent.transparentize(0.7) : PlaylistData.wash-dark;
+        wash-light: PlaylistData.liked-songs ? Theme.brand-accent.transparentize(0.85) : PlaylistData.wash-light;
+        kind: PlaylistData.kind;
+        byline: PlaylistData.byline;
+        title: PlaylistData.title;
+        meta: PlaylistData.meta;
+        enabled: PlaylistData.tracks.length > 0;
+        // An empty playlist (a new one) hides Play and Shuffle rather than greying them.
+        plays: PlaylistData.loading || PlaylistData.tracks.length > 0;
+        // Signed out, Liked songs has nothing to play: no Play or Shuffle, rather than greyed ones.
+        actions: !(PlaylistData.liked-songs && SidebarData.signed-out);
+        // The ⋯: the playlist's menu, as its tiles have it (`ItemMenu`: Play next, Add to queue,
+        // Pin), or for the account's own the sidebar's (`PlaylistMenu`), with Rename and Delete.
+        // Liked songs has its own tile first in Shortcuts and the sidebar.
+        more: !PlaylistData.liked-songs;
+        more-clicked(x, y, top) => {
+            if PlaylistData.is-own(PlaylistData.id) {
+                PlaylistMenu.show(root.item, x, y, top);
+            } else {
+                ItemMenu.show(root.item, false, x, y, top);
+            }
         }
+        primary-clicked => { PlaylistData.play(0); }
+        secondary-clicked => { PlaylistData.shuffle(); }
+        save: PlaylistData.can-save;
+        saved: PlaylistData.saved;
+        save-clicked => { PlaylistData.save(); }
     }
-    primary-clicked => { PlaylistData.play(0); }
-    secondary-clicked => { PlaylistData.shuffle(); }
 }
 
 export component PlaylistPage inherits Rectangle {
@@ -276,11 +294,21 @@ export component PlaylistPage inherits Rectangle {
                 PlaylistData.dragging = false;
             }
         }
-        Timer {
-            interval: 16ms;
-            running: drags.active && (drags.pull < 0 ? list.content-y < 0px : (drags.pull > 0 && list.content-y > drags.lowest));
-            triggered => {
-                list.content-y = clamp(list.content-y - drags.pull * 20 * Theme.row-h * (16ms / 1s), drags.lowest, 0px);
+        // The bands' scroll steps once a frame, by the time since the last one: on a 16 ms
+        // timer it moved on one refresh in four at 240 Hz (a third of a row at a time), and
+        // unevenly at 144. The frame clock is read only while it scrolls, so it stops with it.
+        Rectangle {
+            width: 0;
+            height: 0;
+            property <bool> on: drags.active && (drags.pull < 0 ? list.content-y < 0px : (drags.pull > 0 && list.content-y > drags.lowest));
+            property <duration> now: self.on ? animation-tick() : 0ms;
+            property <duration> last: 0ms;
+            changed now => {
+                // A scroll's first frame starts its clock; a stalled frame moves 50 ms at most.
+                if self.now > 0ms && self.last > 0ms {
+                    list.content-y = clamp(list.content-y - drags.pull * 20 * Theme.row-h * (min(self.now - self.last, 50ms) / 1s), drags.lowest, 0px);
+                }
+                self.last = self.now;
             }
         }
         Rectangle {

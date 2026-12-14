@@ -14,6 +14,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use featherplay_controller::catalog::Source;
@@ -32,9 +34,57 @@ use crate::pages::settings;
 use crate::ui::{AppWindow, ChooseState, LyricsChoose, LyricsData, LyricsMatch, LyricsState};
 use crate::ui_bridge::format_duration;
 
+/// Shared handle to `LyricsChoices` with coalesced, serialised disk writes on
+/// `task::write_in_order`, avoiding cloning up to 1,000 entries on the UI thread on every nudge
+/// or pick (mirroring `SilenceStore`).
+#[derive(Clone)]
+struct Store {
+    choices: Arc<Mutex<LyricsChoices>>,
+    pending: Arc<AtomicBool>,
+}
+
+impl Store {
+    fn new(choices: LyricsChoices) -> Self {
+        Self {
+            choices: Arc::new(Mutex::new(choices)),
+            pending: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut LyricsChoices) -> T) -> T {
+        let mut guard = self.choices.lock().unwrap_or_else(|p| p.into_inner());
+        f(&mut guard)
+    }
+
+    fn schedule_save(&self) {
+        if let Some(ctx) = Ctx::get() {
+            settings::show_lyrics_resettable(&ctx);
+        }
+        if SNAPSHOT.with(Cell::get) {
+            return;
+        }
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            let choices = self.choices.clone();
+            let pending = self.pending.clone();
+            featherplay_controller::task::write_in_order(move || {
+                pending.store(false, Ordering::Release);
+                // Snapshot on the background writer thread so the UI thread neither clones the
+                // full choices vec nor blocks on JSON serialization / disk I/O.
+                let snapshot = choices.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if let Err(e) = snapshot.save() {
+                    log!("lyrics choices: {e}");
+                }
+            });
+        }
+    }
+}
+
 thread_local! {
-    /// The songs' choices, read from disk the first time they're needed.
-    static CHOICES: RefCell<Option<LyricsChoices>> = const { RefCell::new(None) };
+    /// The songs' choices, preloaded off the UI thread at startup (or read synchronously if
+    /// needed before preload completes).
+    static CHOICES: RefCell<Option<Store>> = const { RefCell::new(None) };
+    /// Bumped on each `init`, so a preload from an earlier window/test never overwrites a newer one.
+    static PRELOAD_GEN: Cell<u64> = const { Cell::new(0) };
     /// What the dialog's rows are: an LRCLIB record, or (`None`) the lyrics that came with
     /// the song.
     static ROWS: RefCell<Vec<Option<Record>>> = const { RefCell::new(Vec::new()) };
@@ -42,8 +92,9 @@ thread_local! {
     static SEARCHES: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Once at startup: connect the dialog.
+/// Once at startup: connect the dialog and preload saved lyrics choices off the UI thread.
 pub(super) fn init(ctx: &Rc<Ctx>, ui: &AppWindow) {
+    preload(ctx);
     let c = ctx.clone();
     ui.global::<LyricsData>().on_choose(move || open(&c));
     // The view's "Use the automatic match", for a song the user chose no lyrics for.
@@ -61,11 +112,56 @@ pub(super) fn init(ctx: &Rc<Ctx>, ui: &AppWindow) {
     choose.on_automatic(move || set_pick(&c, None));
 }
 
-fn with_choices<T>(f: impl FnOnce(&mut LyricsChoices) -> T) -> T {
+/// Reads `lyrics.json` on the blocking pool at startup so the first Lyrics open doesn't stall
+/// the UI thread; falls back cleanly if `with_choices` runs first.
+fn preload(ctx: &Rc<Ctx>) {
+    CHOICES.with(|c| *c.borrow_mut() = None);
+    let generation = PRELOAD_GEN.with(|g| {
+        let next = g.get().wrapping_add(1);
+        g.set(next);
+        next
+    });
+    let task = featherplay_controller::task::blocking_on(ctx.catalog.runtime(), || {
+        LyricsChoices::load(&Paths::resolve())
+    });
+    let weak = Rc::downgrade(ctx);
+    let spawned = crate::app::spawn_local(async move {
+        let Ok(loaded) = task.await else { return };
+        if PRELOAD_GEN.with(Cell::get) != generation {
+            return;
+        }
+        let non_empty = !loaded.is_empty();
+        let stored = CHOICES.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.is_none() {
+                *c = Some(Store::new(loaded));
+                true
+            } else {
+                false
+            }
+        });
+        if stored
+            && non_empty
+            && let Some(ctx) = weak.upgrade()
+        {
+            settings::show_lyrics_resettable(&ctx);
+        }
+    });
+    if let Err(e) = spawned {
+        log!("lyrics choices preload: {e}");
+    }
+}
+
+fn store() -> Store {
     CHOICES.with(|c| {
-        let mut c = c.borrow_mut();
-        f(c.get_or_insert_with(|| LyricsChoices::load(&Paths::resolve())))
+        c.borrow_mut()
+            .get_or_insert_with(|| Store::new(LyricsChoices::load(&Paths::resolve())))
+            .clone()
     })
+}
+
+fn with_choices<T>(f: impl FnOnce(&mut LyricsChoices) -> T) -> T {
+    store().with(f)
 }
 
 /// How much later `id`'s lines show, in milliseconds (negative: sooner).
@@ -80,46 +176,29 @@ pub(super) fn set_nudge(id: &TrackId, nudge_ms: i32) {
 /// Whether any song has choices kept: those in memory once read, else whether the file is
 /// there (it goes once it holds none).
 pub(super) fn any() -> bool {
-    CHOICES.with(|c| match &*c.borrow() {
-        Some(choices) => !choices.is_empty(),
+    let loaded = CHOICES.with(|c| c.borrow().clone());
+    match loaded {
+        Some(store) => store.with(|c| !c.is_empty()),
         None => LyricsChoices::saved(&Paths::resolve()),
-    })
+    }
 }
 
 /// Forgets every song's choices, on disk too.
 pub(super) fn forget() {
-    let copy = with_choices(|c| {
-        c.clear();
-        c.clone()
-    });
-    save(copy);
+    let s = store();
+    s.with(LyricsChoices::clear);
+    s.schedule_save();
 }
 
 /// Changes `id`'s choices and saves them.
 fn update(id: &TrackId, change: impl FnOnce(&mut LyricsChoice)) {
-    let copy = with_choices(|c| {
+    let s = store();
+    s.with(|c| {
         let mut choice = c.get(&id.0);
         change(&mut choice);
         c.set(&id.0, choice);
-        c.clone()
     });
-    save(copy);
-}
-
-/// Saves `copy` off the UI thread, after the saves before it, so quick changes (Timing +
-/// twice) land newest last (not for a snapshot); Settings' reset link follows.
-fn save(copy: LyricsChoices) {
-    if let Some(ctx) = Ctx::get() {
-        settings::show_lyrics_resettable(&ctx);
-    }
-    if SNAPSHOT.with(Cell::get) {
-        return;
-    }
-    featherplay_controller::task::write_in_order(move || {
-        if let Err(e) = copy.save() {
-            log!("lyrics choices: {e}");
-        }
-    });
+    s.schedule_save();
 }
 
 /// What was picked for `id`, as the lyrics to show; `None` for the automatic match. A
@@ -183,6 +262,18 @@ fn open(ctx: &Rc<Ctx>) {
     choose.set_picked(shown_found(&track.id).is_some_and(|f| f.picked));
     choose.set_open(true);
     search(ctx, &query);
+}
+
+/// The window has shown nothing for a while (`lyrics::release_memory`): a closed dialog's
+/// list goes, the records behind it with their lyrics (some 5 KB each, 20 or so a search).
+/// It searches again when it opens, so nothing shows otherwise.
+pub(super) fn let_go(ui: &AppWindow) {
+    let choose = ui.global::<LyricsChoose>();
+    if choose.get_open() {
+        return;
+    }
+    ROWS.with(|r| *r.borrow_mut() = Vec::new());
+    choose.set_matches(ModelRc::default());
 }
 
 /// Asks LRCLIB for `text` (Enter in the dialog's field), and lists what it answers.

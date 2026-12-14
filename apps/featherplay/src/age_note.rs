@@ -11,7 +11,7 @@ use slint::ComponentHandle;
 
 use crate::app::Ctx;
 use crate::toast;
-use crate::ui::{AccountPicker, AgeNote, CloseChoice, Frame};
+use crate::ui::{AccountPicker, AgeNote, CloseChoice, Frame, LastfmNote};
 
 /// Google's age verification, where its help on age-restricted content sends a viewer
 /// (support.google.com/accounts?p=verify_age redirects here).
@@ -46,7 +46,9 @@ pub fn skipped(ctx: &Ctx, signed_in: bool) {
     let w = ui.window();
     let on_screen = w.is_visible() && !w.is_minimized() && !ui.global::<Frame>().get_hidden();
     // Another dialog holds the window: a toast, and the dialog waits for a later skip.
-    let other = ui.global::<CloseChoice>().get_open() || ui.global::<AccountPicker>().get_open();
+    let other = ui.global::<CloseChoice>().get_open()
+        || ui.global::<AccountPicker>().get_open()
+        || ui.global::<LastfmNote>().get_open();
     if ASKED.get() || !on_screen || other {
         toast::show(ctx, age_restricted(signed_in));
         return;

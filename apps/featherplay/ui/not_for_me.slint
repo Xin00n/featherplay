@@ -13,15 +13,37 @@ import { Player } from "player.slint";
 import { BarTip } from "bar_tip.slint";
 
 // The current song's heart: filled in `text1` while it's liked, `text2` otherwise. A like
-// added here pops the glyph (it snaps smaller and eases back).
-export component LikeButton inherits IconButton {
+// added here pops the glyph (it snaps smaller and eases back). It holds its `IconButton`
+// rather than inheriting it, which would compile a whole copy of the button.
+export component LikeButton inherits Rectangle {
+    // The target's side: the bar's 36 px, or Now playing's 40.
+    in property <length> size: 36px;
+    in property <color> tint: Player.liked ? Theme.text1 : Theme.text2;
+    // Shows the button from 0 (gone) to 1, as `IconButton.fade`.
+    in property <float> fade: 1.0;
     property <bool> pop: false;
-    icon: Icons.heart;
-    label: Player.liked ? @tr("Remove like") : @tr("Like");
-    filled: Player.liked;
-    tint: Player.liked ? Theme.text1 : Theme.text2;
-    enabled: Player.has-track;
-    glyph-scale: root.pop && Theme.moving ? 0.8 : 1.0;
+    width: btn.width;
+    height: btn.height;
+    btn := IconButton {
+        x: 0;
+        y: 0;
+        width: root.size;
+        height: root.size;
+        icon: Icons.heart;
+        label: Player.liked ? @tr("Remove like") : @tr("Like");
+        filled: Player.liked;
+        tint: root.tint;
+        fade: root.fade;
+        enabled: Player.has-track;
+        glyph-scale: root.pop && Theme.moving ? 0.8 : 1.0;
+        clicked => {
+            if !Player.liked {
+                root.pop = true;
+                pop-end.running = true;
+            }
+            Player.toggle-like();
+        }
+    }
     pop-end := Timer {
         interval: 1ms;
         running: false;
@@ -29,13 +51,6 @@ export component LikeButton inherits IconButton {
             self.running = false;
             root.pop = false;
         }
-    }
-    clicked => {
-        if !Player.liked {
-            root.pop = true;
-            pop-end.running = true;
-        }
-        Player.toggle-like();
     }
 }
 

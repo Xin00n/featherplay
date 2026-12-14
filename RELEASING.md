@@ -73,10 +73,10 @@ git push origin vX.Y.Z
 
 `release.yml` runs the tests on x64 and on ARM64 (a `windows-11-arm` runner), checks that
 the tag matches the crate version, builds `featherplay.exe` for each with the build keys
-from the repository secrets, fails if either exe is over 38 MB, builds both installers with
+from the repository secrets, fails if either exe is over 40 MB, builds both installers with
 Inno Setup, runs the Linux tests on Ubuntu 24.04 and builds the Linux files on Ubuntu 22.04,
 each for x86_64 and for aarch64 on GitHub's ARM64 runners (`packaging/linux/build-linux.sh`,
-which fails if the binary is over 34 MB or needs a glibc newer than 2.35), and creates a
+which fails if the binary is over 37 MB or needs a glibc newer than 2.35), and creates a
 **draft** release with:
 
 - `featherplay.exe` and `featherplay.exe.sha256` (x64)
@@ -171,12 +171,12 @@ If the draft's files change after signing (a re-run of the workflow), sign again
 Make one commit with these changes, and push it after publishing (step 5):
 
 - `README.md`: the version in the installer link
-  (`releases/download/vX.Y.Z/featherplay-setup-X.Y.Z.exe`), in the `Get-FileHash` line below
-  it, and in the "How light?" table's header; the table's Download row gets both files'
-  sizes in MB of 1,048,576 bytes, to two decimals, and the note under the table says which
-  release the Download row is. If you measured again, update the table's figures, the note's
-  dates, the figures in the README's first paragraph and `site/src/data/numbers.ts` together;
-  they must match (the header picture shows the same three).
+  (`releases/download/vX.Y.Z/featherplay-setup-X.Y.Z.exe`) and in the `Get-FileHash` line
+  below it; the "How light?" table's Download row gets both files' sizes in MB of 1,048,576
+  bytes, to two decimals, and the note under the table says which release the Download row
+  is. The table's header names the version that was measured. If you measured again, update
+  that version, the table's figures, the note's dates, the header picture with its alt text
+  (they show three of the figures) and `site/src/data/numbers.ts` together; they must match.
 - `site/src/data/release.ts`: `version`, and each file's size in bytes, from the draft.
 - The site tests that pin the version and sizes: `site/tests/unit/data.test.ts`,
   `site/tests/seo.spec.ts`, `site/tests/numbers.spec.ts` (the portable exe's size) and

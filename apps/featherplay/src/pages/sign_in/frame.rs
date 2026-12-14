@@ -6,7 +6,7 @@
 //! resizes and moves). Once the page thread has ended, the frame goes. The page is Windows
 //! only (`Feature::WebViewSignIn`): elsewhere the window says it didn't open.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -32,9 +32,15 @@ pub const SIZE: (f32, f32) = (540.0, 780.0);
 /// processes and the page thread have ended.
 const SETTLED: Duration = Duration::from_secs(60);
 
+struct SignInFrame {
+    ui: SignInWindow,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    handle: Cell<Option<Handle>>,
+}
+
 thread_local! {
     /// The frame while a sign-in runs.
-    static FRAME: RefCell<Option<SignInWindow>> = const { RefCell::new(None) };
+    static FRAME: RefCell<Option<SignInFrame>> = const { RefCell::new(None) };
 }
 
 /// Builds the frame in the main window's theme, without showing it: `open` shows it, the
@@ -82,7 +88,12 @@ pub fn open(
     }
     ui.show().map_err(|e| format!("show: {e}"))?;
     // Kept here while the window is made: `when_handle` holds it weakly.
-    FRAME.with_borrow_mut(|f| *f = Some(ui.clone_strong()));
+    FRAME.with_borrow_mut(|f| {
+        *f = Some(SignInFrame {
+            ui: ui.clone_strong(),
+            handle: Cell::new(None),
+        });
+    });
     // Closed before the page went in (`embed` replaces this): nothing to wait for, and
     // dropping the frame stops the wait.
     ui.window().on_close_requested(|| {
@@ -92,6 +103,11 @@ pub fn open(
     shell::when_handle(
         &ui,
         move |ui, handle| {
+            FRAME.with_borrow(|f| {
+                if let Some(frame) = f {
+                    frame.handle.set(Some(handle));
+                }
+            });
             if let Err(e) = embed(ui, handle, profile, start, done) {
                 closed();
                 super::didnt_open(&e);
@@ -231,8 +247,8 @@ pub fn is_open() -> bool {
 
 /// On the UI thread, once the page thread has ended: the frame goes.
 pub fn closed() {
-    if let Some(ui) = FRAME.with_borrow_mut(Option::take) {
-        let _ = ui.hide();
+    if let Some(frame) = FRAME.with_borrow_mut(Option::take) {
+        let _ = frame.ui.hide();
         // For a hand test: what the app holds once the window has had time to let go (not
         // if it has opened again meanwhile).
         Timer::single_shot(SETTLED, || {
@@ -250,16 +266,107 @@ fn private_mb() -> f64 {
     crate::memory::private_bytes() as f64 / 1024.0 / 1024.0
 }
 
-/// The title bar in the frame's colours, an opaque client area, the app's icon.
+/// The main window's theme flipped: update the open sign-in window's theme tokens, DWM dark
+/// mode, system backdrop and title bar colours live.
+pub fn theme_changed(ctx: &Ctx) {
+    FRAME.with_borrow(|f| {
+        let Some(frame) = f else { return };
+        if let Some(main) = ctx.window() {
+            popup::sync_theme(
+                &main.global::<Theme>(),
+                &frame.ui.global::<Theme>(),
+                main.global::<SettingsData>().get_appearance(),
+            );
+        }
+        #[cfg(windows)]
+        if let Some(handle) = frame.handle.get() {
+            let theme = frame.ui.global::<Theme>();
+            let was = theme.get_backdrop();
+            crate::backdrop::apply_sign_in(
+                &theme,
+                handle,
+                ctx.native().as_deref(),
+                crate::pages::settings::backdrop(),
+            );
+            let colours =
+                (theme.get_backdrop() == 0).then(|| (theme.get_panel(), theme.get_text1()));
+            if let Err(e) = chrome::title_bar(handle, theme.get_dark(), colours) {
+                log!("sign-in window: title bar: {e}");
+            }
+            if theme.get_backdrop() != was {
+                crate::repaint::all(frame.ui.window());
+            }
+        }
+    });
+}
+
+/// The background setting or Transparency effects changed: update the open sign-in window's
+/// system backdrop and title bar colours live.
+pub fn backdrop_changed() {
+    #[cfg(windows)]
+    FRAME.with_borrow(|f| {
+        let Some(frame) = f else { return };
+        let Some(handle) = frame.handle.get() else {
+            return;
+        };
+        let native = Ctx::get().and_then(|c| c.native());
+        let theme = frame.ui.global::<Theme>();
+        let was = theme.get_backdrop();
+        crate::backdrop::apply_sign_in(
+            &theme,
+            handle,
+            native.as_deref(),
+            crate::pages::settings::backdrop(),
+        );
+        let colours = (theme.get_backdrop() == 0).then(|| (theme.get_panel(), theme.get_text1()));
+        if let Err(e) = chrome::title_bar(handle, theme.get_dark(), colours) {
+            log!("sign-in window: title bar: {e}");
+        }
+        if theme.get_backdrop() != was {
+            crate::repaint::all(frame.ui.window());
+        }
+    });
+}
+
+/// The title bar in the frame's colours, an opaque client area, any system backdrop, and the
+/// app's icon.
 #[cfg(windows)]
 fn dress(ui: &SignInWindow, handle: Handle) {
     let theme = ui.global::<Theme>();
     if let Err(e) = window::opaque(handle) {
         log!("sign-in window: opaque: {e}");
     }
-    let colours = Some((theme.get_panel(), theme.get_text1()));
+    let native = Ctx::get().and_then(|c| c.native());
+    let was = theme.get_backdrop();
+    crate::backdrop::apply_sign_in(
+        &theme,
+        handle,
+        native.as_deref(),
+        crate::pages::settings::backdrop(),
+    );
+    let colours = (theme.get_backdrop() == 0).then(|| (theme.get_panel(), theme.get_text1()));
     if let Err(e) = chrome::title_bar(handle, theme.get_dark(), colours) {
         log!("sign-in window: title bar: {e}");
+    }
+    if theme.get_backdrop() != was {
+        crate::repaint::all(ui.window());
+    }
+    // Winit resets DWMWA_USE_IMMERSIVE_DARK_MODE to Windows' app mode on every WM_SETTINGCHANGE;
+    // put the app's own theme and caption colours back right afterwards.
+    let weak = ui.as_weak();
+    if let Err(e) = window::when_colours_change(
+        handle,
+        || {},
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                let theme = ui.global::<Theme>();
+                let colours =
+                    (theme.get_backdrop() == 0).then(|| (theme.get_panel(), theme.get_text1()));
+                let _ = chrome::title_bar(handle, theme.get_dark(), colours);
+            }
+        },
+    ) {
+        log!("sign-in window: colours hook: {e}");
     }
     let _ = chrome::set_icon(handle, ui.window().scale_factor());
 }
@@ -269,7 +376,8 @@ fn dress(ui: &SignInWindow, handle: Handle) {
 fn tell(event: Event) {
     let _ = slint::invoke_from_event_loop(move || {
         FRAME.with_borrow(|f| {
-            let Some(ui) = f else { return };
+            let Some(frame) = f else { return };
+            let ui = &frame.ui;
             match event {
                 Event::Address(a) => show_address(ui, &a),
                 Event::CanGoBack(b) => ui.set_can_back(b),

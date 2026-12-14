@@ -1,41 +1,247 @@
-// Library page: chips Liked, Playlists, Albums, Artists, like Search's. Liked is a list of song
-// rows; the others are card grids (round for artists). Data comes from
+// Library page: chips Liked, Songs, Playlists, Albums, Artists, like Search's. Liked and Songs
+// (the songs saved to the library) are lists of song rows; the others are card grids (round for
+// artists, the ones the account subscribes to). Data comes from
 // `src/pages/library.rs`; the tab is part of the route (`Nav.open-library(tab)`). Signed out,
 // the library is the account's: the page asks to sign in instead. The Playlists tab has New
-// playlist at the chips' end.
-import { ListView } from "../list_view.slint";
-import { Theme, Icons } from "../theme.slint";
-import { TrackRow, CardItem, PageTitle, RowsShown, ShownRows, SongList, Pill } from "../parts.slint";
+// playlist at the chips' end. Under the chips: the tab's filter (titles holding what's typed),
+// the sort (`SortPill`: the service's order, A to Z, Z to A) and, on the card tabs, their view
+// (`CardView`: a list, or the grid at a card size).
+import { Theme, Icons, Curves } from "../theme.slint";
+import { TrackRow, CardItem, Icon, PageTitle, SongList, Pill, Body } from "../parts.slint";
+import { BarTip } from "../bar_tip.slint";
 import { PlaylistMenu } from "../playlist_menu.slint";
 import { Nav, PageKind } from "../nav.slint";
-import { SongMenu } from "../song_menu.slint";
 import { SidebarData } from "../sidebar.slint";
-import { SongListRow, CardGrid, Chips, SkeletonList, SkeletonGrid, ErrorState, EmptyState, AccountGate, FadeIn, Open } from "content.slint";
+import { SongRows, CardGrid, CardList, Chips, SkeletonList, SkeletonGrid, ErrorState, EmptyState, AccountGate, FadeIn, Open } from "content.slint";
+import { SettingsData } from "settings/data.slint";
+import { SortPill } from "../choice_menu.slint";
+
+// The view of Library's card tabs (Playlists, Albums, Artists): a list, or the card grid at
+// Compact, Standard or Large (the Card size setting, also in Settings > Window). Settings'
+// recessed `Segmented` capsule at the chips' 36 px height: a glyph per view, a tip under each.
+component CardView inherits Rectangle {
+    // 0 the list, then the card sizes from 1.
+    in property <int> active;
+    callback selected(int);
+    property <float> at: root.active;
+    animate at { duration: Theme.t-morph; easing: Curves.glide; }
+    width: 4 * 34px + 4px;
+    height: 36px;
+    Rectangle {
+        border-radius: self.height / 2;
+        background: Theme.see-through ? Theme.pick(#0000002B, #0000000B) : Theme.pick(#00000038, #0000000C);
+        border-width: 1px;
+        border-color: Theme.over(0.051, 0.059);
+        Rectangle {
+            x: 3px + root.at * 34px;
+            y: 3px;
+            width: 32px;
+            height: 30px;
+            border-radius: self.height / 2;
+            background: Theme.pick(#FFFFFF24, #FFFFFF);
+            border-width: 1px;
+            border-color: Theme.over(0.11, 0.078);
+        }
+        for i in 4: Rectangle {
+            property <bool> on: i == root.active;
+            property <string> name: i == 0 ? @tr("library view" => "List") : (i == 1 ? @tr("card size" => "Compact") : (i == 2 ? @tr("card size" => "Standard") : @tr("card size" => "Large")));
+            property <string> glyph: i == 0 ? Icons.list-rows : (i == 1 ? Icons.grid-compact : (i == 2 ? Icons.grid-standard : Icons.grid-large));
+            x: 3px + i * 34px;
+            y: 3px;
+            width: 32px;
+            height: 30px;
+            border-radius: self.height / 2;
+            background: self.on
+                ? (ta.pressed ? Theme.pick(#00000018, #0000000C) : transparent)
+                : (ta.pressed ? Theme.over(0.086, 0.078) : ta.has-hover ? Theme.over(0.043, 0.031) : transparent);
+            transform-scale: ta.pressed ? Theme.press-scale : 1.0;
+            accessible-role: tab;
+            accessible-label: self.name;
+            accessible-item-selected: self.on;
+            accessible-action-default => { root.selected(i); }
+            animate background { duration: Theme.t-hover; }
+            animate transform-scale {
+                duration: ta.pressed ? Theme.t-press : Theme.t-release;
+                easing: ta.pressed ? Curves.ease-out : Curves.release;
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    tip.dismiss();
+                    root.selected(i);
+                }
+            }
+            Icon {
+                width: 16px;
+                height: 16px;
+                commands: parent.glyph;
+                stroke: parent.on ? Theme.text1 : (ta.has-hover ? Theme.text1.mix(Theme.text2, 0.4) : Theme.text2);
+                stroke-width: 1.5px;
+                animate stroke { duration: Theme.t-hover; }
+            }
+            tip := BarTip {
+                over: ta.has-hover;
+                name: parent.name;
+                under: true;
+            }
+        }
+    }
+}
+
+// The tab's filter, in the top bar's search field's look: the search glyph, the tab's
+// placeholder, × to clear. As there, Escape clears it, then leaves it (the window's key
+// handler). What's typed goes to `LibraryData.filter` as it's typed.
+component FilterField inherits Rectangle {
+    in property <string> placeholder;
+    function set(text: string) {
+        LibraryData.filter = text;
+        LibraryData.filter-changed();
+    }
+    property <bool> has-text: LibraryData.filter != "";
+    property <bool> hovered: ta.has-hover && !input.has-focus;
+    height: 36px;
+    border-radius: self.height / 2;
+    background: Theme.frosted
+        ? (input.has-focus ? Theme.glass-search-focus : (root.hovered ? Theme.glass-search-hover : Theme.glass-search))
+        : Theme.search-field;
+    border-width: input.has-focus ? 1.5px : 1px;
+    border-color: input.has-focus ? Theme.accent : (root.hovered ? Theme.field-edge-hover : (Theme.frosted ? Theme.glass-edge : Theme.field-edge));
+    animate background, border-color { duration: Theme.t-hover; easing: Curves.ease-hover; }
+    Rectangle {
+        visible: input.has-focus;
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-radius: self.height / 2;
+        border-width: 2px;
+        border-color: Theme.accent.transparentize(0.68);
+    }
+    ta := TouchArea {
+        mouse-cursor: text;
+        clicked => { input.focus(); }
+        Icon {
+            x: Theme.s3;
+            width: 16px;
+            height: 16px;
+            commands: Icons.search;
+            stroke: input.has-focus ? Theme.text1 : (root.hovered ? Theme.text2 : Theme.text3);
+            animate stroke { duration: Theme.t-hover; }
+        }
+        Body {
+            visible: !root.has-text;
+            // Starts just past the text cursor, so the cursor never draws over its first letter.
+            x: input.x + input.text-cursor-width + 2px;
+            width: max(0px, parent.width - self.x - Theme.s3);
+            height: parent.height;
+            text: root.placeholder;
+            color: Theme.text3;
+            vertical-alignment: center;
+        }
+        input := TextInput {
+            x: Theme.s3 + 16px + Theme.s2;
+            width: max(0px, parent.width - self.x - 36px);
+            height: parent.height;
+            text <=> LibraryData.filter;
+            single-line: true;
+            vertical-alignment: center;
+            text-cursor-width: 1.5px;
+            font-family: Theme.body-font;
+            font-size: Theme.t-body;
+            color: Theme.text1;
+            selection-background-color: Theme.solid;
+            selection-foreground-color: Theme.on-solid;
+            accessible-role: text-input;
+            accessible-label: root.placeholder;
+            key-pressed(e) => {
+                if e.text == Key.Escape && root.has-text {
+                    root.set("");
+                    return accept;
+                }
+                reject
+            }
+            edited => { LibraryData.filter-changed(); }
+        }
+        // Clears the field and keeps the cursor in it. Hidden rather than an `if`, as the top
+        // bar's is: each `if` is code of its own.
+        Rectangle {
+            visible: root.has-text;
+            x: parent.width - self.width - 4px;
+            y: (parent.height - self.height) / 2;
+            width: 28px;
+            height: 28px;
+            border-radius: self.width / 2;
+            background: Theme.state(cta.pressed, cta.has-hover);
+            animate background { duration: Theme.t-hover; }
+            accessible-role: button;
+            accessible-label: @tr("Clear filter");
+            accessible-action-default => {
+                root.set("");
+                input.focus();
+            }
+            cta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.set("");
+                    input.focus();
+                }
+            }
+            Icon {
+                width: 14px;
+                height: 14px;
+                commands: Icons.close;
+                stroke: cta.has-hover ? Theme.text1 : Theme.text2;
+            }
+        }
+    }
+}
 
 export global LibraryData {
     in property <bool> loading;
     in property <string> error;
-    // 0 Liked, 1 Playlists, 2 Albums, 3 Artists.
+    // 0 Liked, 1 Songs, 2 Playlists, 3 Albums, 4 Artists.
     in property <int> tab;
+    // The song rows of the tab shown, Liked or Songs.
     in property <[TrackRow]> liked;
     // The current grid tab's cards.
     in property <[CardItem]> cards;
-    // Plays the liked songs from `i`.
+    // The card tabs show 0 the card grid or 1 a list (`CardView`), kept between runs
+    // (`Settings::library_list_view`, saved through `view-picked`).
+    in-out property <int> view;
+    callback view-picked(bool);
+    // The tab's filter, as typed: the tab shows the items whose title holds it, in any case
+    // (`src/pages/library.rs`), told by `filter-changed`. Another tab starts without it.
+    in-out property <string> filter;
+    callback filter-changed();
+    // The sort, for every tab: 0 the service's order, 1 title A to Z, 2 Z to A. Picked in its
+    // menu (`ChoiceMenu.library-sort-picked`).
+    in property <int> order;
+    // Plays the tab's songs from `i`.
     callback play(int);
     callback like(int);
-    // Liked row `i` is on screen and has no cover yet.
+    // Song row `i` is on screen and has no cover yet.
     callback cover-needed(int);
     // Loads the tab again after an error.
     callback retry();
     // A card's play button: plays the album, playlist or artist without opening it.
     callback play-card(CardItem);
+    // The grid's cards from `first` to `last` are within a screen of what shows
+    // (`CardGrid.near`): their covers come, and those farther off go.
+    callback cards-near(int, int);
 }
 
 export component LibraryPage inherits Rectangle {
     property <length> pad: Theme.pad-for(root.width);
-    property <length> list-y: Theme.page-top + 48px + Theme.s4 + 36px + Theme.s2;
     property <bool> account: !SidebarData.signed-out;
-    property <bool> empty: root.account && !LibraryData.loading && LibraryData.error == "" && (LibraryData.tab == 0 ? LibraryData.liked.length == 0 : LibraryData.cards.length == 0);
+    // A tab of song rows (Liked, Songs) rather than cards.
+    property <bool> songs: LibraryData.tab <= 1;
+    // The row under the chips: the filter, the sort and, on the card tabs, the view.
+    property <length> tools-y: Theme.page-top + 48px + Theme.s4 + 36px + Theme.s2;
+    property <length> list-y: root.tools-y + 36px + Theme.s2;
+    property <length> view-w: root.songs ? 0px : view.width + Theme.s2;
+    // The sort shows its glyph alone where the filter would be left narrower than 220 px.
+    property <bool> sort-compact: root.width - 2 * root.pad - root.view-w - sort.whole-width - Theme.s2 < 220px;
+    property <bool> empty: root.account && !LibraryData.loading && LibraryData.error == "" && (root.songs ? LibraryData.liked.length == 0 : LibraryData.cards.length == 0);
 
     PageTitle {
         x: root.pad;
@@ -43,14 +249,47 @@ export component LibraryPage inherits Rectangle {
         width: parent.width - 2 * root.pad;
         text: @tr("Library");
     }
-    property <bool> new-pill: root.account && LibraryData.tab == 1;
-    if root.account: Chips {
+    property <bool> new-pill: root.account && LibraryData.tab == 2;
+    // New playlist with its label: the pill's padding, icon and gap around the label's width.
+    property <length> new-full: 16px + 18px + 8px + new-label.preferred-width + 20px;
+    // Too narrow for the whole chips beside the labelled pill (480 px, five tabs): New playlist
+    // becomes a round + with a tip, and the chips keep their labels.
+    property <bool> new-round: root.new-pill && chips.whole-width + Theme.s2 + root.new-full > root.width - 2 * root.pad;
+    // Only measured.
+    new-label := Body {
+        visible: false;
+        text: @tr("New playlist");
+        font-size: Theme.t-body;
+        font-weight: 600;
+    }
+    // Kept while signed out, hidden, so its width can be asked for above.
+    chips := Chips {
+        visible: root.account;
         x: root.pad;
         y: Theme.page-top + 48px + Theme.s4;
         width: parent.width - 2 * root.pad - (root.new-pill ? new-playlist.width + Theme.s2 : 0px);
-        labels: [@tr("Liked"), @tr("Playlists"), @tr("Albums"), @tr("Artists")];
+        labels: [@tr("Liked"), @tr("Songs"), @tr("Playlists"), @tr("Albums"), @tr("Artists")];
         active: LibraryData.tab;
         selected(i) => { Nav.open-library(i); }
+    }
+    FilterField {
+        visible: root.account;
+        x: root.pad;
+        y: root.tools-y;
+        width: sort.x - Theme.s2 - self.x;
+        placeholder: LibraryData.tab <= 1 ? @tr("Filter songs by title")
+            : (LibraryData.tab == 2 ? @tr("Filter playlists by title")
+            : (LibraryData.tab == 3 ? @tr("Filter albums by title")
+            : @tr("Filter artists by name")));
+    }
+    sort := SortPill {
+        visible: root.account;
+        x: parent.width - root.pad - root.view-w - self.width;
+        y: root.tools-y;
+        library: true;
+        compact: root.sort-compact;
+        sorts: [@tr("Default"), @tr("A to Z"), @tr("Z to A")];
+        sort: LibraryData.order;
     }
     // A tonal pill, the chips' height, at the row's end: New playlist's dialog, then the new
     // playlist opens.
@@ -62,7 +301,20 @@ export component LibraryPage inherits Rectangle {
         label: @tr("New playlist");
         icon: Icons.plus;
         icon-filled: false;
-        clicked => { PlaylistMenu.ask-new("", ""); }
+        round: root.new-round;
+        clicked => {
+            new-tip.dismiss();
+            PlaylistMenu.ask-new("", "");
+        }
+    }
+    new-tip := BarTip {
+        x: new-playlist.x;
+        y: new-playlist.y;
+        width: new-playlist.width;
+        height: new-playlist.height;
+        over: root.new-round && new-playlist.hovered;
+        name: @tr("New playlist");
+        under: true;
     }
     // Signed out there are no chips, so the gate keeps History's height, not the list's.
     if !root.account: FadeIn {
@@ -82,12 +334,12 @@ export component LibraryPage inherits Rectangle {
         height: parent.height - self.y;
         clip: true;
         // Only with nothing to show: a list from the cache stays while it refreshes.
-        if root.account && LibraryData.loading && LibraryData.tab == 0 && LibraryData.liked.length == 0: SkeletonList {
+        if root.account && LibraryData.loading && root.songs && LibraryData.liked.length == 0: SkeletonList {
             top: Theme.s4;
         }
-        if root.account && LibraryData.loading && LibraryData.tab != 0 && LibraryData.cards.length == 0: SkeletonGrid {
+        if root.account && LibraryData.loading && !root.songs && LibraryData.cards.length == 0: SkeletonGrid {
             top: Theme.s5;
-            round: LibraryData.tab == 3;
+            round: LibraryData.tab == 4;
         }
         if root.account && !LibraryData.loading && LibraryData.error != "": ErrorState {
             x: root.pad;
@@ -101,43 +353,60 @@ export component LibraryPage inherits Rectangle {
                 x: root.pad;
                 y: Theme.s5;
                 width: min(480px, parent.width - 2 * root.pad);
-                glyph: LibraryData.tab == 0 ? Icons.heart : (LibraryData.tab == 3 ? Icons.person : Icons.library);
-                title: LibraryData.tab == 0 ? @tr("Songs you like show up here") : (LibraryData.tab == 1 ? @tr("No playlists yet") : (LibraryData.tab == 2 ? @tr("Albums you save show up here") : @tr("Artists you follow show up here")));
-                line: LibraryData.tab == 0 ? @tr("Like a song with its heart to keep it here.") : (LibraryData.tab == 1 ? @tr("Playlists you make or save show up here.") : @tr("Find music on Home or with Search."));
-                action: @tr("Go to Home");
-                action-clicked => { Nav.go(PageKind.home); }
-            }
-        }
-        if root.account && LibraryData.tab == 0 && LibraryData.liked.length > 0: FadeIn {
-            RowsShown {
-                list: SongList.liked;
-                first: ShownRows.first(-liked.content-y, Theme.s4, Theme.row-h);
-                last: ShownRows.last(-liked.content-y, Theme.s4, Theme.row-h, liked.visible-height - Theme.bar-clear, LibraryData.liked.length);
-            }
-            liked := ListView {
-                for t[i] in LibraryData.liked: Rectangle {
-                    height: Theme.row-h + (i == 0 ? Theme.s4 : 0px) + (i == LibraryData.liked.length - 1 ? Theme.page-end : 0px);
-                    init => { LibraryData.cover-needed(i); }
-                    SongListRow {
-                        x: root.pad - 8px;
-                        y: i == 0 ? Theme.s4 : 0px;
-                        width: parent.width - 2 * root.pad + 16px;
-                        track: t;
-                        show-liked: false;
-                        activated => { LibraryData.play(i); }
-                        like-clicked => { LibraryData.like(i); }
-                        menu-requested(x, y, top) => { SongMenu.show(t, x, y, top); }
+                glyph: LibraryData.filter != "" ? Icons.search : LibraryData.tab == 0 ? Icons.heart : (LibraryData.tab == 1 ? Icons.bookmark : (LibraryData.tab == 4 ? Icons.person : Icons.library));
+                title: LibraryData.filter != "" ? @tr("No matches") : (LibraryData.tab == 0 ? @tr("Songs you like show up here") : (LibraryData.tab == 1 ? @tr("Songs you save show up here") : (LibraryData.tab == 2 ? @tr("No playlists yet") : (LibraryData.tab == 3 ? @tr("Albums you save show up here") : @tr("Artists you follow show up here")))));
+                line: LibraryData.filter != "" ? @tr("Nothing here has that in its title.") : (LibraryData.tab == 0 ? @tr("Like a song with its heart to keep it here.") : (LibraryData.tab == 1 ? @tr("Save a song from its menu to keep it here.") : (LibraryData.tab == 2 ? @tr("Playlists you make or save show up here.") : @tr("Find music on Home or with Search."))));
+                action: LibraryData.filter != "" ? @tr("Clear filter") : @tr("Go to Home");
+                action-clicked => {
+                    if LibraryData.filter != "" {
+                        LibraryData.filter = "";
+                        LibraryData.filter-changed();
+                    } else {
+                        Nav.go(PageKind.home);
                     }
                 }
             }
         }
-        if root.account && LibraryData.tab != 0 && LibraryData.cards.length > 0: FadeIn {
-            CardGrid {
+        if root.account && root.songs && LibraryData.liked.length > 0: FadeIn {
+            SongRows {
+                rows: LibraryData.liked;
+                list: SongList.liked;
+                top: Theme.s4;
+                show-liked: false;
+                made(i) => { LibraryData.cover-needed(i); }
+                play(i) => { LibraryData.play(i); }
+                like(i) => { LibraryData.like(i); }
+            }
+        }
+        if root.account && !root.songs && LibraryData.cards.length > 0: FadeIn {
+            if LibraryData.view == 1: CardList {
+                items: LibraryData.cards;
+                top: Theme.s4;
+                open(it) => { Open.item(it); }
+                play(it) => { LibraryData.play-card(it); }
+                near(first, last) => { LibraryData.cards-near(first, last); }
+            }
+            if LibraryData.view != 1: CardGrid {
                 items: LibraryData.cards;
                 top: Theme.s5;
                 playable: true;
                 open(it) => { Open.item(it); }
                 play(it) => { LibraryData.play-card(it); }
+                near(first, last) => { LibraryData.cards-near(first, last); }
+            }
+        }
+    }
+    // Drawn last so its tips float over the list.
+    view := CardView {
+        visible: root.account && !root.songs;
+        x: parent.width - root.pad - self.width;
+        y: root.tools-y;
+        active: LibraryData.view == 1 ? 0 : Theme.card-size + 1;
+        selected(i) => {
+            LibraryData.view = i == 0 ? 1 : 0;
+            LibraryData.view-picked(i == 0);
+            if i > 0 {
+                SettingsData.pick-card-size(i - 1);
             }
         }
     }

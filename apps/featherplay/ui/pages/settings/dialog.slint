@@ -1,10 +1,9 @@
 // A dialog over the window and its labelled field: Settings' dialogs, and the playlist
 // and album menus'.
 import { Theme, Curves } from "../../theme.slint";
-import { Body, Display } from "../../parts.slint";
-import { Field, RowButton } from "rows.slint";
+import { Body, Display, Pill } from "../../parts.slint";
 
-// A labelled field in a dialog (Settings', and the playlist menu's Rename).
+// A labelled field in a dialog (Settings', and the playlist menu's Rename / New playlist).
 export component DialogField inherits VerticalLayout {
     in property <string> label;
     in property <string> placeholder;
@@ -12,10 +11,10 @@ export component DialogField inherits VerticalLayout {
     in-out property <string> text;
     callback accepted();
     public function grab-focus() {
-        field.grab-focus();
+        input.focus();
     }
     public function select-all() {
-        field.select-all();
+        input.select-all();
     }
     spacing: Theme.s1;
     Body {
@@ -23,12 +22,57 @@ export component DialogField inherits VerticalLayout {
         font-size: Theme.t-meta;
         color: Theme.text2;
     }
-    field := Field {
-        text <=> root.text;
-        label: root.label;
-        placeholder: root.placeholder;
-        input-type: root.input-type;
-        accepted => { root.accepted(); }
+    Rectangle {
+        height: 36px;
+        border-radius: Theme.r-m;
+        background: Theme.frosted
+            ? (input.has-focus ? Theme.glass-search-focus : (ta.has-hover ? Theme.glass-search-hover : Theme.glass-search))
+            : Theme.field;
+        border-width: input.has-focus ? (Theme.frosted ? 2px : 1px) : (Theme.frosted ? 1px : (Theme.dark ? 0px : 1px));
+        border-color: input.has-focus
+            ? Theme.accent
+            : (Theme.frosted ? (ta.has-hover ? Theme.field-edge-hover : Theme.glass-edge) : Theme.hairline);
+        animate background, border-color { duration: Theme.t-hover; easing: Curves.ease-hover; }
+        Rectangle {
+            visible: Theme.frosted && !input.has-focus;
+            x: 1px;
+            y: 1px;
+            width: max(0px, parent.width - 2px);
+            height: max(0px, parent.height - 2px);
+            border-radius: max(0px, parent.border-radius - 1px);
+            border-width: 1px;
+            border-color: Theme.glass-rim;
+        }
+        ta := TouchArea {
+            mouse-cursor: MouseCursor.text;
+            clicked => { input.focus(); }
+        }
+        Body {
+            visible: input.text == "";
+            // Starts just past the text cursor, so the cursor never draws over its first letter.
+            x: 12px + input.text-cursor-width + 2px;
+            width: parent.width - self.x - 12px;
+            height: parent.height;
+            text: root.placeholder;
+            color: Theme.text3;
+            vertical-alignment: center;
+        }
+        input := TextInput {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            text <=> root.text;
+            input-type: root.input-type;
+            single-line: true;
+            vertical-alignment: center;
+            font-family: Theme.body-font;
+            font-size: Theme.t-body;
+            color: Theme.text1;
+            selection-background-color: Theme.solid;
+            selection-foreground-color: Theme.on-solid;
+            accessible-label: root.label;
+            accepted => { root.accepted(); }
+        }
     }
 }
 
@@ -38,6 +82,7 @@ export component DialogField inherits VerticalLayout {
 component DialogHead inherits VerticalLayout {
     in property <string> title;
     in property <string> detail;
+    in property <string> note;
     spacing: Theme.s4;
     Display {
         text: root.title;
@@ -47,6 +92,11 @@ component DialogHead inherits VerticalLayout {
     }
     if root.detail != "": Body {
         text: root.detail;
+        color: Theme.text2;
+        wrap: word-wrap;
+    }
+    if root.note != "": Body {
+        text: root.note;
         color: Theme.text2;
         wrap: word-wrap;
     }
@@ -71,18 +121,21 @@ component DialogFoot inherits VerticalLayout {
     HorizontalLayout {
         padding-top: Theme.s2;
         spacing: Theme.s2;
-        if root.extra != "": RowButton {
+        if root.extra != "": Pill {
+            height: 32px;
             label: root.extra;
             clicked => { root.extra-clicked(); }
         }
         Rectangle {
             horizontal-stretch: 1;
         }
-        RowButton {
+        Pill {
+            height: 32px;
             label: root.cancel-label;
             clicked => { root.cancel(); }
         }
-        RowButton {
+        Pill {
+            height: 32px;
             label: root.ok-label;
             solid: true;
             enabled: root.ok-enabled;
@@ -97,6 +150,9 @@ component DialogFoot inherits VerticalLayout {
 export component Dialog inherits Rectangle {
     in property <string> title;
     in property <string> detail;
+    // A second paragraph under the detail, as quiet: a property rather than a child, so the
+    // dialog stays one shared component (Last.fm's note).
+    in property <string> note;
     in property <string> error;
     // A quiet button on the left ("Remove …"), shown when not empty.
     in property <string> extra;
@@ -105,6 +161,18 @@ export component Dialog inherits Rectangle {
     in property <string> cancel-label: @tr("Cancel");
     // Off, the confirming button is dimmed and does nothing (a field still empty).
     in property <bool> ok-enabled: true;
+    // Up to two fields of its own, each shown while it has a label: the first takes the keys
+    // as the dialog opens, and Enter in either is OK. Fields given as children work too, but
+    // a dialog with children is copied whole into each place it's used.
+    in property <string> field-label;
+    in property <string> field-placeholder;
+    in property <InputType> field-type: InputType.text;
+    in property <bool> field-select-all: false;
+    in-out property <string> field-text;
+    in property <string> second-label;
+    in property <string> second-placeholder;
+    in property <InputType> second-type: InputType.text;
+    in-out property <string> second-text;
     callback ok();
     callback cancel();
     callback extra-clicked();
@@ -113,58 +181,95 @@ export component Dialog inherits Rectangle {
         keys.focus();
     }
     property <bool> shown: false;
-    background: Theme.scrim;
-    opacity: root.shown ? 1 : 0;
-    animate opacity { duration: Theme.t-menu; easing: Curves.ease-out; }
     init => { root.shown = true; }
-    keys := FocusScope {
-        key-pressed(e) => {
-            if e.text == Key.Escape {
-                root.cancel();
-                return accept;
-            }
-            reject
-        }
-        TouchArea {
-            clicked => { root.cancel(); }
-            // The page under the scrim doesn't scroll.
-            scroll-event(e) => { accept }
-        }
-        card := Rectangle {
-            width: min(460px, root.width - 2 * Theme.s5);
-            height: lay.preferred-height;
-            x: (root.width - self.width) / 2;
-            y: max(Theme.s5, (root.height - self.height) / 2 - Theme.s6);
-            border-radius: Theme.r-l;
-            background: Theme.panel;
-            border-width: 1px;
-            border-color: Theme.card-edge;
-            transform-scale: root.shown ? 1 : (Theme.moving ? 0.98 : 1);
-            animate transform-scale { duration: Theme.t-menu; easing: Curves.ease-out; }
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: Theme.cover-shadow;
-            accessible-role: groupbox;
-            accessible-label: root.title;
-            // Clicks on the card don't reach the scrim.
-            TouchArea { }
-            lay := VerticalLayout {
-                padding: Theme.s5;
-                spacing: Theme.s4;
-                DialogHead {
-                    title: root.title;
-                    detail: root.detail;
+    // The scrim and the card, fading in together. In a rectangle of their own rather than on
+    // the root: Slint copies a component whose root has an opacity into each place it's used,
+    // and the dialogs without fields of their own can share one.
+    Rectangle {
+        background: Theme.scrim;
+        opacity: root.shown ? 1 : 0;
+        animate opacity { duration: Theme.t-menu; easing: Curves.ease-out; }
+        keys := FocusScope {
+            key-pressed(e) => {
+                if e.text == Key.Escape {
+                    root.cancel();
+                    return accept;
                 }
-                @children
-                DialogFoot {
-                    error: root.error;
-                    extra: root.extra;
-                    ok-label: root.ok-label;
-                    cancel-label: root.cancel-label;
-                    ok-enabled: root.ok-enabled;
-                    ok => { root.ok(); }
-                    cancel => { root.cancel(); }
-                    extra-clicked => { root.extra-clicked(); }
+                reject
+            }
+            TouchArea {
+                clicked => { root.cancel(); }
+                // The page under the scrim doesn't scroll.
+                scroll-event(e) => { accept }
+            }
+            card := Rectangle {
+                width: min(460px, root.width - 2 * Theme.s5);
+                height: lay.preferred-height;
+                x: (root.width - self.width) / 2;
+                y: max(Theme.s5, (root.height - self.height) / 2 - Theme.s6);
+                border-radius: Theme.r-l;
+                backdrop-blur: Theme.glass-blur;
+                background: Theme.frosted ? Theme.glass-dialog : Theme.panel;
+                border-width: 1px;
+                border-color: Theme.frosted ? Theme.glass-edge : Theme.card-edge;
+                transform-scale: root.shown ? 1 : (Theme.moving ? 0.98 : 1);
+                animate transform-scale { duration: Theme.t-menu; easing: Curves.ease-out; }
+                drop-shadow-blur: 24px;
+                drop-shadow-offset-y: 8px;
+                drop-shadow-color: Theme.cover-shadow;
+                accessible-role: groupbox;
+                accessible-label: root.title;
+                Rectangle {
+                    visible: Theme.frosted;
+                    x: 1px;
+                    y: 1px;
+                    width: max(0px, parent.width - 2px);
+                    height: max(0px, parent.height - 2px);
+                    border-radius: max(0px, parent.border-radius - 1px);
+                    border-width: 1px;
+                    border-color: Theme.glass-rim;
+                }
+                // Clicks on the card don't reach the scrim.
+                TouchArea { }
+                lay := VerticalLayout {
+                    padding: Theme.s5;
+                    spacing: Theme.s4;
+                    DialogHead {
+                        title: root.title;
+                        detail: root.detail;
+                        note: root.note;
+                    }
+                    if root.field-label != "": DialogField {
+                        init => {
+                            self.grab-focus();
+                            if root.field-select-all {
+                                self.select-all();
+                            }
+                        }
+                        label: root.field-label;
+                        placeholder: root.field-placeholder;
+                        input-type: root.field-type;
+                        text <=> root.field-text;
+                        accepted => { root.ok(); }
+                    }
+                    if root.second-label != "": DialogField {
+                        label: root.second-label;
+                        placeholder: root.second-placeholder;
+                        input-type: root.second-type;
+                        text <=> root.second-text;
+                        accepted => { root.ok(); }
+                    }
+                    @children
+                    DialogFoot {
+                        error: root.error;
+                        extra: root.extra;
+                        ok-label: root.ok-label;
+                        cancel-label: root.cancel-label;
+                        ok-enabled: root.ok-enabled;
+                        ok => { root.ok(); }
+                        cancel => { root.cancel(); }
+                        extra-clicked => { root.extra-clicked(); }
+                    }
                 }
             }
         }

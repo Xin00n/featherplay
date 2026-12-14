@@ -123,3 +123,71 @@ fn a_card_shades_its_art_when_hovered_and_more_when_pressed() {
         "the veil spills past the art"
     );
 }
+
+/// The mean luma of `n` pixels along the row `y` from `x`.
+fn line_luma(shot: &SharedPixelBuffer<Rgba8Pixel>, x: f32, y: f32, n: u32) -> f64 {
+    (0..n)
+        .map(|i| {
+            let p = shot.as_slice()[(y as u32 * shot.width() + x as u32 + i) as usize];
+            0.2126 * f64::from(p.r) + 0.7152 * f64::from(p.g) + 0.0722 * f64::from(p.b)
+        })
+        .sum::<f64>()
+        / f64::from(n)
+}
+
+#[test]
+fn a_cards_title_underline_fades_in_and_out_with_its_veil() {
+    let scene = home_at(1920, 1360, 1.0);
+    crate::support::no_shortcuts(&scene);
+    scene.theme(false);
+    scene.ui.global::<Theme>().set_motion(true);
+    let w = scene.ui.window();
+    let (art, _) = card_points(&scene);
+    // The underline: 18 px under the title's top, from its start (`Card`).
+    let shelves = scene.ui.global::<HomeData>().get_shelves();
+    let shelf = shelves
+        .iter()
+        .find(|s| s.title == "Listen together")
+        .expect("shelf");
+    let title = shelf.items.row_data(0).expect("a card").title;
+    let found = label::shown_where(&scene, |item, l| {
+        l == title.as_str() && item.accessible_role() == AccessibleRole::Text
+    });
+    let r = label::rect(found.first().expect("the title"));
+    let (x, y) = (r.min_x() + 2.0, r.min_y() + 18.0);
+    let away = LogicalPosition::new(1000.0, 60.0);
+    w.dispatch_event(WindowEvent::PointerMoved { position: away });
+    let _ = frames(w, 60, |_| {});
+    let shot = || offscreen::shown(w).expect("shown");
+    let rest = line_luma(&shot(), x, y, 6);
+
+    w.dispatch_event(WindowEvent::PointerMoved { position: art });
+    let _ = frames(w, 3, |_| {});
+    let coming = line_luma(&shot(), x, y, 6);
+    let _ = frames(w, 60, |_| {});
+    let lit = line_luma(&shot(), x, y, 6);
+    w.dispatch_event(WindowEvent::PointerMoved { position: away });
+    let _ = frames(w, 3, |_| {});
+    let going = line_luma(&shot(), x, y, 6);
+    let _ = frames(w, 60, |_| {});
+    let gone = line_luma(&shot(), x, y, 6);
+    println!(
+        "underline luma: rest {rest:.1}, coming {coming:.1}, lit {lit:.1}, going {going:.1}, gone {gone:.1}"
+    );
+    assert!(
+        lit < rest - 40.0,
+        "no underline on hover ({rest:.1} → {lit:.1})"
+    );
+    assert!(
+        coming > lit + 5.0 && coming < rest - 5.0,
+        "the underline didn't fade in ({rest:.1}, {coming:.1}, {lit:.1})"
+    );
+    assert!(
+        going > lit + 5.0 && going < rest - 5.0,
+        "the underline didn't fade out ({lit:.1}, {going:.1}, {rest:.1})"
+    );
+    assert!(
+        (gone - rest).abs() < 1.0,
+        "the underline stayed ({rest:.1} → {gone:.1})"
+    );
+}

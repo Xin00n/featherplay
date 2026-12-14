@@ -286,6 +286,23 @@ fn a_crossfaded_song_is_scrobbled_from_when_it_is_heard() {
     assert_eq!(scrobbled_at, Some(101));
 }
 
+/// What the lyrics and the bar follow: a song a crossfade brings in is at its own start when
+/// the fade begins (its sound fades in from its first sample), then at what the engine says,
+/// never the old song's time or the fade's length on.
+#[test]
+fn a_crossfaded_song_starts_at_its_beginning_and_follows_the_engine() {
+    let mut p = playing(2);
+    let fx = run(&mut p, tick(secs(198)));
+    assert!(fx.contains(&crossfade("b", secs(2))), "{fx:?}");
+    assert_eq!(current(&p).as_deref(), Some("b"));
+    assert_eq!(p.position(), Duration::ZERO);
+    run(&mut p, tick(ms(250)));
+    assert_eq!(p.position(), ms(250));
+    run(&mut p, Input::AudioStarted);
+    run(&mut p, tick(ms(46_916)));
+    assert_eq!(p.position(), ms(46_916));
+}
+
 #[test]
 fn the_old_songs_end_after_a_crossfade_does_not_move_on_again() {
     let mut p = playing(5);
@@ -624,4 +641,25 @@ fn songs_of_other_albums_end_and_load_as_before() {
     run(&mut p, Input::SetRepeat(RepeatMode::One));
     let fx = run(&mut p, Input::AudioJoined);
     assert_eq!(fx, [load("a"), Effect::Play]);
+}
+
+#[test]
+fn mismatched_audio_joined_pauses_when_fallback_does_not_load() {
+    // Queue reordered right as the engine joined on "b": MoveUpcoming started resolving
+    // "c", so the mismatched AudioJoined waits in Loading for "c" and pauses the unwanted
+    // joined track.
+    let (mut p, _) = album_queue([Some("x"), Some("x"), Some("x")]);
+    let move_fx = run(&mut p, Input::MoveUpcoming { from: 1, to: 0 });
+    assert!(move_fx.contains(&Effect::Resolve(id("c"))), "{move_fx:?}");
+    let fx = run(&mut p, Input::AudioJoined);
+    assert_eq!(fx, [Effect::Pause]);
+    assert_eq!(current(&p).as_deref(), Some("c"));
+    assert_eq!(p.status(), &Status::Loading);
+
+    // Upcoming cleared right as the engine joined on "b": fallback goes Idle and pauses.
+    let (mut p, _) = album_queue([Some("x"), Some("x"), Some("x")]);
+    run(&mut p, Input::ClearUpcoming);
+    let fx = run(&mut p, Input::AudioJoined);
+    assert_eq!(fx, [Effect::Pause]);
+    assert_eq!(p.status(), &Status::Idle);
 }

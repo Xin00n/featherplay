@@ -42,9 +42,12 @@ tray-icon = { workspace = true }
 webview2-com = { workspace = true }
 # `credentials`: the Credential Manager store.
 windows-native-keyring-store = { workspace = true }
+# `shader_cache`: the keys and sums of the shaders it keeps.
+sha2 = { workspace = true }
 windows = { workspace = true, features = [
     "Media",
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
@@ -95,6 +98,26 @@ ksni = { workspace = true }
 # `window`, on X11: the pointer, the monitors, the work area and the scale the mini player is
 # placed with.
 x11rb = { workspace = true, features = ["randr", "resource_manager"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# `media_controls`: Now Playing and the media keys (MPNowPlayingInfoCenter).
+souvlaki = { workspace = true }
+# `tray`: the menu bar icon and its menu.
+tray-icon = { workspace = true }
+# `window`: the screens and the menu bar (NSScreen), and bringing a window forward.
+objc2 = { workspace = true, features = ["std"] }
+objc2-app-kit = { workspace = true, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSGeometry"] }
+# `credentials`: the login keychain store.
+apple-native-keyring-store = { workspace = true, features = ["keychain"] }
+# `thread`, `system`, `memory`, `instance`, `process` and `session_end`: QoS, sysctl, Mach
+# task info, flock, signals.
+libc = { workspace = true }
+# `clipboard`: the general pasteboard, as Slint's winit backend reaches it.
+arboard = { workspace = true }
+# `browsers::cookies`: Firefox's cookie database, and whether a Chromium profile has the
+# session yet (names only: its values are read through the browser).
+rusqlite = { workspace = true }
 
 [dev-dependencies]
 # `system`: the property tests of the locale names; `browsers::cookies`: of the decryption.

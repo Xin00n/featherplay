@@ -2,8 +2,8 @@
 //! `cargo nextest run --release -p featherplay --run-ignored only -E 'test(what_the_turn)'`).
 //! In alternation, rounds of: frames that each put one song's bank of rows or the other's on
 //! screen whole (what a song landing on the page costs today, every frame); the turn as
-//! `turn` runs it, the field blended (`follow::backdrop::blend_into`, on `IN_FRAME`
-//! threads, into one of two banks) and put on screen every third frame, the accent moving
+//! `turn` runs it, the field blended (`follow::backdrop::blend_into`, into one of two
+//! banks) and put on screen every third frame, the accent moving
 //! every frame; and the lyrics toggle, a motion with a ceiling. The lyrics view's field
 //! steps also cut the strips the lines fade into. Each frame in this thread's CPU time on
 //! the frozen clock, as `lyrics_frames`.
@@ -66,10 +66,9 @@ fn strips(scene: &Scene, bank: &Bank) {
 }
 
 fn cpu(f: &[crate::support::Frame1]) -> Vec<f64> {
-    f.iter().map(|f| f.cpu).collect()
+    f.iter().map(crate::support::Frame1::cpu).collect()
 }
 
-#[allow(clippy::print_stdout)]
 fn report(name: &str, v: &[f64]) {
     println!(
         "{name}: median {:.2} ms, p95 {:.2}, worst {:.2} ({} frames)",
@@ -82,7 +81,6 @@ fn report(name: &str, v: &[f64]) {
 
 #[test]
 #[ignore = "a measurement"]
-#[allow(clippy::print_stdout)]
 fn what_the_turn_costs_4k() {
     let scene = scene();
     let a = bank(&scene);
@@ -135,14 +133,8 @@ fn what_the_turn_costs_4k() {
                 ));
                 if i % 3 == 0 || i == TURN - 1 {
                     let mixed = &mut spare[(i / 3) as usize % 2];
-                    backdrop::blend_into(
-                        a.as_bytes(),
-                        b.as_bytes(),
-                        t,
-                        mixed.make_mut_bytes(),
-                        backdrop::IN_FRAME,
-                    )
-                    .expect("same size");
+                    backdrop::blend_into(a.as_bytes(), b.as_bytes(), t, mixed.make_mut_bytes())
+                        .expect("same size");
                     put(&scene, mixed);
                     if lyrics {
                         strips(&scene, mixed);
@@ -154,7 +146,7 @@ fn what_the_turn_costs_4k() {
                 made.iter()
                     .enumerate()
                     .filter(|(i, _)| i % 3 == 0)
-                    .map(|(_, f)| f.cpu),
+                    .map(|(_, f)| f.cpu()),
             );
             theme.set_follow_accent(from);
             put(&scene, &b);
@@ -174,7 +166,12 @@ fn what_the_turn_costs_4k() {
                         break;
                     }
                 }
-                toggle.extend(made.iter().skip(1).filter(|f| f.damaged > 0).map(|f| f.cpu));
+                toggle.extend(
+                    made.iter()
+                        .skip(1)
+                        .filter(|f| f.damaged > 0)
+                        .map(|f| f.cpu()),
+                );
                 for _ in 0..30 {
                     step(&scene);
                 }

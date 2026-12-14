@@ -27,6 +27,7 @@ fn playing(duration: Option<Duration>) -> PlayerState {
             thumbnail: None,
             like: LikeStatus::Indifferent,
             counterpart: None,
+            library: None,
         }),
         upcoming: Vec::new().into(),
         playing: true,

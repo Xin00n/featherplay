@@ -1,8 +1,10 @@
 // Settings' Account section, one card: the music account, updates, and About.
+import { Theme } from "../../theme.slint";
 import { Nav, PageKind } from "../../nav.slint";
 import { SettingId, SettingKey, SettingsData } from "data.slint";
-import { Group, RowButton, SettingRow, Topic, ToggleRow } from "rows.slint";
+import { Group, SettingRow, Topic, ToggleRow } from "rows.slint";
 import { SessionStore, SignInData } from "../sign_in.slint";
+import { Pill } from "../../parts.slint";
 
 export component AccountSection inherits Group {
     // How many of the sections below the fold the page has made (`SettingsPage.made`).
@@ -11,7 +13,7 @@ export component AccountSection inherits Group {
     title: @tr("Account");
     section: 7;
     if root.made >= 5: Topic {
-        topic: 22;
+        topic: 23;
         SettingRow {
             divider: false;
             label: @tr("Music account");
@@ -20,25 +22,35 @@ export component AccountSection inherits Group {
                 : root.confirm-sign-out ? @tr("Sign out? The saved session is deleted; the music keeps playing.")
                 : SignInData.session-store == SessionStore.credential-manager ? @tr("Signed in. The session is kept in Windows Credential Manager.")
                 : SignInData.session-store == SessionStore.keyring ? @tr("Signed in. The session is kept in your keyring.")
+                : SignInData.session-store == SessionStore.keychain ? @tr("Signed in. The session is kept in your login keychain.")
+                : SignInData.macos ? @tr("Signed in for this run only: the login keychain couldn't keep the session.")
                 : @tr("Signed in for this run only: no keyring is running to keep the session.");
-            if !SettingsData.signed-in: RowButton {
+            if !SettingsData.signed-in: Pill {
+                height: 32px;
                 label: @tr("Sign in");
                 clicked => { Nav.go(PageKind.sign-in); }
             }
-            if SettingsData.signed-in && !root.confirm-sign-out: RowButton {
+            if SettingsData.signed-in && !root.confirm-sign-out: Pill {
+                height: 32px;
                 label: @tr("Sign out");
                 clicked => { root.confirm-sign-out = true; }
             }
-            if SettingsData.signed-in && root.confirm-sign-out: RowButton {
-                label: @tr("Cancel");
-                clicked => { root.confirm-sign-out = false; }
-            }
-            if SettingsData.signed-in && root.confirm-sign-out: RowButton {
-                label: @tr("Sign out");
-                solid: true;
-                clicked => {
-                    root.confirm-sign-out = false;
-                    SettingsData.sign-out();
+            // Shown together: one `if` for them, spaced as the row spaces them.
+            if SettingsData.signed-in && root.confirm-sign-out: HorizontalLayout {
+                spacing: Theme.s2;
+                Pill {
+                    height: 32px;
+                    label: @tr("Cancel");
+                    clicked => { root.confirm-sign-out = false; }
+                }
+                Pill {
+                    height: 32px;
+                    label: @tr("Sign out");
+                    solid: true;
+                    clicked => {
+                        root.confirm-sign-out = false;
+                        SettingsData.sign-out();
+                    }
                 }
             }
         }
@@ -69,7 +81,8 @@ export component AccountSection inherits Group {
             label: @tr("About featherplay");
             search: SettingId.about;
             detail: @tr("Version, licences and credits.");
-            RowButton {
+            Pill {
+                height: 32px;
                 label: @tr("About");
                 clicked => { Nav.go(PageKind.about); }
             }

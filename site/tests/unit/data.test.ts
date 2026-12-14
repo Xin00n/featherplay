@@ -122,7 +122,7 @@ describe("figures", () => {
       processes: { min: 1, max: 1 },
       startToSoundS: 0.312,
       clickToSoundS: 0.026,
-      downloadMB: 12.57,
+      downloadMB: 13.33,
     });
     expect(by["Pear Desktop"]).toMatchObject({
       version: "3.12.0",
@@ -157,7 +157,7 @@ describe("figures", () => {
       for (const m of metrics) {
         if (f[m as keyof typeof f] === null) expect(f.sources[m], `${f.app} ${m}`).toBeNull();
         // featherplay's download is the current release's file, not a measurement.
-        else if (f.app === "featherplay" && m === "downloadMB") expect(f.sources[m]).toBe("The v0.8.0 release's files");
+        else if (f.app === "featherplay" && m === "downloadMB") expect(f.sources[m]).toBe("The v0.10.1 release's files");
         else expect(f.sources[m], `${f.app} ${m}`).toMatch(/^measurements\/[^/]*final/);
       }
     }
@@ -180,7 +180,7 @@ describe("figures", () => {
     expect(timesLess("memoryMB", "YouTube Music in Edge")).toBe(18);
     expect(timesLess("cpuPlayingPct", "Pear Desktop")).toBe(3);
     expect(timesLess("cpuPlayingPct", "YouTube Music in Edge")).toBe(3);
-    expect(timesLess("downloadMB", "Pear Desktop")).toBe(22);
+    expect(timesLess("downloadMB", "Pear Desktop")).toBe(21);
   });
 
   it("reads each figure the way the page shows it", () => {
@@ -193,7 +193,7 @@ describe("figures", () => {
     expect(figureText(fp, "clickToSoundS")).toBe("0.026 s");
     expect(figureText(pear, "startToSoundS")).toBe("—");
     expect(figureText(edge, "clickToSoundS")).toBe("—");
-    expect(figureText(fp, "downloadMB")).toBe("12.57 MB");
+    expect(figureText(fp, "downloadMB")).toBe("13.33 MB");
     expect(figureText(pear, "downloadMB")).toBe("274 MB");
     expect(figureText(edge, "downloadMB")).toBe("None");
     expect(figureText(fp, "processes")).toBe("1");
@@ -270,21 +270,21 @@ describe("the download's options", () => {
     expect(o).toHaveLength(1);
     expect(o[0]).toMatchObject({ id: "portable", primary: true, action: "Download the exe" });
   });
-  it("offers the per-user installer and the exe by name, with the v0.8.0 release's sizes and direct links", async () => {
+  it("offers the per-user installer and the exe by name, with the v0.10.1 release's sizes and direct links", async () => {
     const { release, sizeLabel } = await import("../../src/data/release");
     expect(release.installer?.name).toBe(`featherplay-setup-${release.version}.exe`);
-    expect(release.version).toBe("0.8.0");
-    expect(release.installer?.bytes).toBe(13_184_310);
-    expect(release.portable?.bytes).toBe(36_610_560);
+    expect(release.version).toBe("0.10.1");
+    expect(release.installer?.bytes).toBe(13_973_333);
+    expect(release.portable?.bytes).toBe(39_619_072);
     expect(release.installer?.url).toBe(
-      "https://github.com/candygoogy/featherplay/releases/download/v0.8.0/featherplay-setup-0.8.0.exe",
+      "https://github.com/candygoogy/featherplay/releases/download/v0.10.1/featherplay-setup-0.10.1.exe",
     );
-    expect(release.portable?.url).toBe("https://github.com/candygoogy/featherplay/releases/download/v0.8.0/featherplay.exe");
+    expect(release.portable?.url).toBe("https://github.com/candygoogy/featherplay/releases/download/v0.10.1/featherplay.exe");
     // MB as Windows counts them (1,048,576 bytes).
-    expect(release.installer && sizeLabel(release.installer)).toBe("12.57 MB");
-    expect(release.portable && sizeLabel(release.portable)).toBe("34.91 MB");
+    expect(release.installer && sizeLabel(release.installer)).toBe("13.33 MB");
+    expect(release.portable && sizeLabel(release.portable)).toBe("37.78 MB");
     // Search engines get the first size that's known: the installer's.
-    expect(release.sizeMB).toBe(12.57);
+    expect(release.sizeMB).toBe(13.33);
   });
   it("shows a dash for a file not measured yet", async () => {
     const { sizeLabel } = await import("../../src/data/release");
@@ -379,57 +379,102 @@ describe("Now playing's fields (src/styles/fields.css, scripts/fields.mjs)", () 
       }
     }
   });
-  // replica.css --float-dim and --float-lift: the bar's and Now playing's Up next card's
-  // field, dimmed toward black (dark) or lifted toward white (light).
-  const float = [
-    ["fd", "#000000", 0.3],
-    ["fl", "#ffffff", 0.5],
+  // replica.css's frosted glass on Now playing (theme.slint glass-bar-now, glass-sheet-now,
+  // glass-bar-tint): a veil over the field, then the accent's tint over that. The accent is the
+  // song's hue at OKLCH lightness 0.70 (dark) or 0.50 (light), its chroma the song's x 1.1
+  // kept to 0.035-0.13.
+  const glass = [
+    ["fd", "#121216", 0x66 / 255, 0x6b / 255, 0.7, 0.22],
+    ["fl", "#ffffff", 0x7a / 255, 0x80 / 255, 0.5, 0.14],
   ] as const;
-  /** The field at `y` (0 the window's top, 1 its foot), as replica.css paints it: three bands,
-   *  the mid one 55 % down; then dimmed or lifted. */
-  const fieldAt = (f: Record<string, string>, t: string, veil: string, by: number, y: number) => {
-    const ground = y <= 0.55 ? mix(f[`${t}-top`], f[`${t}-mid`], 1 - y / 0.55) : mix(f[`${t}-mid`], f[`${t}-low`], 1 - (y - 0.55) / 0.45);
-    return mix(ground, veil, 1 - by);
+  const lin = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const gam = (v: number) => (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
+  /** The replica's --accent for a song colour, in one theme (clipped to sRGB). */
+  const accent = (hex: string, l: number) => {
+    const [r, g, b] = [1, 3, 5].map((i) => lin(parseInt(hex.slice(i, i + 2), 16) / 255));
+    const [x, y, z] = [
+      Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b),
+      Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b),
+      Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b),
+    ];
+    const a = 1.9779984951 * x - 2.428592205 * y + 0.4505937099 * z;
+    const bb = 0.0259040371 * x + 0.7827717662 * y - 0.808675766 * z;
+    const c = Math.min(0.13, Math.max(0.035, Math.hypot(a, bb) * 1.1));
+    const h = Math.atan2(bb, a);
+    const [A, B] = [c * Math.cos(h), c * Math.sin(h)];
+    const [p, q, w] = [(l + 0.3963377774 * A + 0.2158037573 * B) ** 3, (l - 0.1055613458 * A - 0.0638541728 * B) ** 3, (l - 0.0894841775 * A - 1.291485548 * B) ** 3];
+    const rgb = [
+      4.0767416621 * p - 3.3077115913 * q + 0.2309699292 * w,
+      -1.2684380046 * p + 2.6097574011 * q - 0.3413193965 * w,
+      -0.0041960863 * p - 0.7034186147 * q + 1.707614701 * w,
+    ];
+    return "#" + rgb.map((v) => Math.round(Math.min(1, Math.max(0, gam(v))) * 255).toString(16).padStart(2, "0")).join("");
   };
-  it("keeps the player bar on the field readable: text 4.5 hovered or not, icons 3 pressed, rails 3", () => {
-    // replica.css .bar: the field's foot under a bar 10 px from the foot of a window 600 to
-    // 852 px tall (from 0.8 down). The title white (dark) or ink1, the artist, times and icons
-    // ink2, the rails ink3; hovered and pressed are the theme's overlays (tokens.css) over it.
+  /** The field at `y` (0 the window's top, 1 its foot), as replica.css paints it: three bands,
+   *  the mid one 55 % down. */
+  /** --g-ink2: the field's second ink, on dark halfway to the first. */
+  const ink2 = (f: Record<string, string>, t: string) => (t === "fd" ? mix(f["fd-ink2"], f["fd-ink1"], 0.5) : f["fl-ink2"]);
+  const fieldAt = (f: Record<string, string>, t: string, y: number) =>
+    y <= 0.55 ? mix(f[`${t}-top`], f[`${t}-mid`], 1 - y / 0.55) : mix(f[`${t}-mid`], f[`${t}-low`], 1 - (y - 0.55) / 0.45);
+  it("keeps the frosted player bar on Now playing's field readable: text 4.5 hovered or not, icons 3 pressed", () => {
+    // replica.css .bar on Now playing: the field's foot under a bar 10 px from the foot of a
+    // window 600 to 852 px tall (from 0.8 down). The title in the theme's first ink, the
+    // artist, times and icons the field's second; hovered and pressed are the theme's overlays.
     const overlays = { fd: ["#ffffff", 0x17 / 255, 0x33 / 255], fl: ["#000000", 0x12 / 255, 0x2b / 255] } as const;
     for (const s of songs) {
       const f = rule(s.id);
-      for (const [t, veil, by] of float) {
+      for (const [t, veil, bar, , l, tint] of glass) {
         const [over, hover, press] = overlays[t];
-        const title = t === "fd" ? "#ffffff" : f["fl-ink1"];
+        const title = t === "fd" ? "#ffffff" : "#0f0f0f";
+        const tone = accent(s.colour, l);
         for (let y = 0.8; y <= 1.0001; y += 0.02) {
-          const ground = fieldAt(f, t, veil, by, y);
+          const ground = mix(tone, mix(veil, fieldAt(f, t, y), bar), tint);
           const at = `${s.id} ${t} on ${ground}`;
           for (const [ink, what] of [
             [title, "title"],
-            [f[`${t}-ink2`], "artist and times"],
+            [ink2(f, t), "artist and times"],
           ]) {
             expect(contrast(ink, ground), `${at}: ${what}`).toBeGreaterThanOrEqual(4.5);
             expect(contrast(ink, mix(over, ground, hover)), `${at}: ${what}, hovered`).toBeGreaterThanOrEqual(4.5);
             expect(contrast(ink, mix(over, ground, press)), `${at}: ${what} as an icon, pressed`).toBeGreaterThanOrEqual(3);
           }
-          expect(contrast(f[`${t}-ink3`], ground), `${at}: rails`).toBeGreaterThanOrEqual(3);
         }
       }
     }
   });
-  it("keeps Now playing's Up next card on the field readable: its two inks 4.5 on a row, hovered and playing", () => {
+  it("keeps the frosted player bar off Now playing readable on the window's grounds: text 4.5", () => {
+    // replica.css .bar off Now playing: glass-bar over the page's ground, the sidebar or the Up
+    // next panel (what lies behind it there; blurred, those are what it averages to), then the
+    // tint. The theme's inks; the rails the third.
+    const bars = [
+      ["fd", "#141418", 0x9e / 255, ["#0f0f0f", "#030303", "#181818"], 0.7, 0.22, ["#ffffff", "#aaaaaa"], "#909090"],
+      ["fl", "#f9f9fb", 0xad / 255, ["#ffffff", "#f7f7f7"], 0.5, 0.14, ["#0f0f0f", "#606060"], "#6b6b6b"],
+    ] as const;
+    for (const s of songs) {
+      for (const [t, base, alpha, grounds, l, tint, inks, rail] of bars) {
+        for (const under of grounds) {
+          const ground = mix(accent(s.colour, l), mix(base, under, alpha), tint);
+          for (const ink of inks) expect(contrast(ink, ground), `${s.id} ${t} ${ink} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+          expect(contrast(rail, ground), `${s.id} ${t} rails on ${ground}`).toBeGreaterThanOrEqual(3);
+        }
+      }
+    }
+  });
+  it("keeps Now playing's frosted Up next card readable: its two inks 4.5 on a row, hovered and playing", () => {
     // replica.css .queue on Now playing: the field from under the title bar's row to above the
-    // bar. A hovered row is --f-hover over it, the playing row --playing-row under that.
+    // bar, under the card's veil and tint. A hovered row is --f-hover over it, the playing row
+    // --playing-row under that.
     const overlays = { fd: ["#ffffff", 0x1f / 255, 0x0f / 255], fl: ["#000000", 0x12 / 255, 0x0a / 255] } as const;
     for (const s of songs) {
       const f = rule(s.id);
-      for (const [t, veil, by] of float) {
+      for (const [t, veil, , sheet, l, tint] of glass) {
         const [over, hover, playing] = overlays[t];
-        const title = t === "fd" ? "#ffffff" : f["fl-ink1"];
+        const title = t === "fd" ? "#ffffff" : "#0f0f0f";
+        const tone = accent(s.colour, l);
         for (let y = 0.05; y <= 0.9; y += 0.05) {
-          const ground = fieldAt(f, t, veil, by, y);
+          const ground = mix(tone, mix(veil, fieldAt(f, t, y), sheet), tint);
           const at = `${s.id} ${t} on ${ground}`;
-          for (const ink of [title, f[`${t}-ink2`]]) {
+          for (const ink of [title, ink2(f, t)]) {
             expect(contrast(ink, ground), at).toBeGreaterThanOrEqual(4.5);
             expect(contrast(ink, mix(over, ground, hover)), `${at}, hovered`).toBeGreaterThanOrEqual(4.5);
             expect(contrast(ink, mix(over, mix(over, ground, playing), hover)), `${at}, playing and hovered`).toBeGreaterThanOrEqual(4.5);

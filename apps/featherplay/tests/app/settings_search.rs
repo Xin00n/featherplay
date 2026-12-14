@@ -51,16 +51,6 @@ fn type_text(scene: &Scene, text: &str) {
     scene.settle();
 }
 
-/// A few drawn frames, the clock moving on between them: the page makes its sections below
-/// the fold one per tick after its first frame.
-fn frames(scene: &Scene) {
-    for _ in 0..5 {
-        scene.ui.window().take_snapshot().expect("snapshot");
-        std::thread::sleep(Duration::from_millis(2));
-        scene.settle_once();
-    }
-}
-
 /// The window at this size, at 100 %.
 fn resize(scene: &Scene, width: u32, height: u32) {
     let w = scene.ui.window();
@@ -74,7 +64,7 @@ fn settings() -> Scene {
     scene.play(false).expect("player");
     scene.open("settings").expect("settings");
     scene.settle();
-    frames(&scene);
+    support::settle_settings(&scene);
     scene
         .ui
         .window()
@@ -155,7 +145,8 @@ fn typing_filters_the_rows_and_the_index_counts_them() {
     assert!(find(&scene, "Crossfade").is_some());
     // The keys stay in the field until the next Escape, which leaves it.
     type_text(&scene, "dark");
-    assert_eq!(counts(&scene), [0, 0, 0, 0, 0, 0, 1, 0]);
+    // Window's Theme and Appearance.
+    assert_eq!(counts(&scene), [0, 0, 0, 0, 0, 0, 2, 0]);
     tap(scene.ui.window(), Key::Escape.into());
     tap(scene.ui.window(), Key::Escape.into());
     scene.settle();
@@ -208,7 +199,7 @@ fn the_search_opens_an_expander_with_a_row_found_inside() {
         .global::<SettingsData>()
         .invoke_toggled(SettingKey::SleepTimer, true);
     scene.settle();
-    frames(&scene);
+    support::settle_settings(&scene);
     // Turned on, the Sleep timer opens on its Fade out, a step in from the head's title;
     // closed, the row goes.
     assert_eq!(expanded(&scene, "Sleep timer"), Some(true));
@@ -318,7 +309,8 @@ fn the_top_bar_is_the_settings_search_on_settings() {
     ctrl(&scene, "f");
     type_text(&scene, "dark");
     assert_eq!(search.get_query(), "dark");
-    assert_eq!(counts(&scene), [0, 0, 0, 0, 0, 0, 1, 0]);
+    // Window's Theme and Appearance.
+    assert_eq!(counts(&scene), [0, 0, 0, 0, 0, 0, 2, 0]);
 
     // Leaving Settings and coming back, the search is gone.
     scene.open("home").expect("home");
@@ -429,12 +421,9 @@ fn a_suggestion_opens_settings_at_its_row() {
     let search = scene.ui.global::<SettingsSearch>();
     assert_eq!(search.get_lit(), SettingId::MatchVolumes);
     assert!(search.get_lit_on());
-    // The clock is frozen: each step moves it on for the page's ticks (its sections made,
-    // then the row asked where it is, then the scroll).
-    for _ in 0..8 {
-        offscreen::advance(Duration::from_millis(16));
-        frames(&scene);
-    }
+    // The clock is frozen: advance the page's ticks (its sections made, then the row asked
+    // where it is, then the scroll).
+    support::settle_settings(&scene);
     let y = find(&scene, "Match song volumes").expect("the row");
     // On the reading line, a third of the way down the page above the bar.
     let reading = 64.0 + (980.0 - 64.0 - 98.0) / 3.0;
@@ -487,4 +476,89 @@ fn the_switch_keeps_settings_out_of_the_suggestions() {
             .row_count()
             > 0
     );
+}
+
+#[test]
+fn search_finds_discord_custom_app_id_even_while_discord_is_off() {
+    let scene = settings();
+    scene.ui.global::<SettingsData>().set_discord(false);
+    scene.settle();
+    ctrl(&scene, "f");
+    type_text(&scene, "app id");
+    let search = scene.ui.global::<SettingsSearch>();
+    assert!(search.get_active());
+    assert_eq!(counts(&scene), [0, 0, 0, 0, 1, 0, 0, 0]);
+    assert!(
+        find(&scene, "Custom app ID").is_some(),
+        "searching 'app id' should find Custom app ID"
+    );
+}
+
+#[test]
+fn search_finds_proxy_and_proxy_setting_updates_youtube_proxied() {
+    let scene = settings();
+    ctrl(&scene, "f");
+    type_text(&scene, "socks5");
+    let search = scene.ui.global::<SettingsSearch>();
+    assert!(search.get_active());
+    assert!(
+        find(&scene, "Proxy").is_some(),
+        "searching 'socks5' should find Proxy"
+    );
+
+    let data = scene.ui.global::<SettingsData>();
+    data.invoke_proxy_entered("not-a-proxy".into());
+    assert!(!data.get_proxy_error().is_empty());
+    assert_eq!(data.get_proxy(), "");
+
+    data.invoke_proxy_entered(" socks5://127.0.0.1:1080 ".into());
+    assert_eq!(data.get_proxy_error(), "");
+    assert_eq!(data.get_proxy(), "socks5://127.0.0.1:1080");
+    assert_eq!(data.get_proxy_input(), "socks5://127.0.0.1:1080");
+    assert!(!data.get_proxy_has_auth());
+    assert!(data.get_youtube_proxied());
+
+    // Saving credentials via the masked credentials row never leaves the password in UI state.
+    data.invoke_proxy_auth_entered("ada".into(), "s3cret@1".into());
+    assert_eq!(data.get_proxy_auth_error(), "");
+    assert!(data.get_proxy_has_auth());
+    assert_eq!(data.get_proxy_username(), "ada");
+    assert_eq!(data.get_proxy_username_input(), "ada");
+    assert_eq!(data.get_proxy_password_input(), "");
+    assert_eq!(data.get_proxy(), "socks5://127.0.0.1:1080");
+    assert!(!data.get_proxy_input().contains("s3cret"));
+    assert!(featherplay_proxy::custom().unwrap().has_auth());
+
+    // Pasting user:pass@ into the Proxy field splits credentials out of the address field.
+    data.invoke_proxy_entered("http://bob:hunter2@proxy.example:8080".into());
+    assert_eq!(data.get_proxy_error(), "");
+    assert_eq!(data.get_proxy(), "http://proxy.example:8080");
+    assert_eq!(data.get_proxy_input(), "http://proxy.example:8080");
+    assert!(!data.get_proxy_input().contains("hunter2"));
+    assert!(data.get_proxy_has_auth());
+    assert_eq!(data.get_proxy_username(), "bob");
+    assert_eq!(data.get_proxy_password_input(), "");
+    assert!(featherplay_proxy::custom().unwrap().has_auth());
+
+    // Changing port on the same host keeps credentials attached.
+    data.invoke_proxy_entered("https://proxy.example:8443".into());
+    assert_eq!(data.get_proxy(), "https://proxy.example:8443");
+    assert!(data.get_proxy_has_auth());
+    assert_eq!(data.get_proxy_username(), "bob");
+    assert!(featherplay_proxy::custom().unwrap().has_auth());
+
+    // Removing credentials keeps the proxy address.
+    data.invoke_proxy_auth_cleared();
+    assert!(!data.get_proxy_has_auth());
+    assert_eq!(data.get_proxy_username(), "");
+    assert_eq!(data.get_proxy_password_input(), "");
+    assert_eq!(data.get_proxy(), "https://proxy.example:8443");
+    assert!(!featherplay_proxy::custom().unwrap().has_auth());
+
+    data.invoke_proxy_entered("".into());
+    assert_eq!(data.get_proxy_error(), "");
+    assert_eq!(data.get_proxy(), "");
+    assert_eq!(data.get_proxy_input(), "");
+    assert!(!data.get_proxy_has_auth());
+    featherplay_proxy::clear_custom();
 }

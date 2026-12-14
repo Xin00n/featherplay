@@ -39,9 +39,15 @@ const PASSES: usize = 3;
 const EVENTS: u32 = 60;
 
 struct Timed {
-    cpu: f64,
+    cycles: u64,
     damaged: u64,
     more: MoreState,
+}
+
+impl Timed {
+    fn cpu(&self) -> f64 {
+        cpu::ms(self.cycles)
+    }
 }
 
 /// A slow scroll down, answers run as they arrive.
@@ -59,7 +65,7 @@ fn scroll_down(scene: &Scene, at: LogicalPosition) -> Vec<Timed> {
             offscreen::advance(support::FRAME_240);
             let presented = offscreen::present(w).expect("present");
             Timed {
-                cpu: cpu::ms(cpu::cycles() - c),
+                cycles: cpu::cycles().saturating_sub(c),
                 damaged: presented.damaged,
                 more: data.get_more(),
             }
@@ -82,22 +88,22 @@ fn scrolling_down_a_4k_home_has_no_bump() {
     let more: Vec<f64> = first
         .windows(2)
         .filter(|p| p[0].more != p[1].more)
-        .map(|p| p[1].cpu)
+        .map(|p| p[1].cpu())
         .collect();
     let first_painted: Vec<f64> = first
         .iter()
         .filter(|f| f.damaged > 0)
-        .map(|f| f.cpu)
+        .map(Timed::cpu)
         .collect();
     let first_median = quantile(&first_painted, 0.5);
-    let mut cheapest: Vec<f64> = first.iter().map(|f| f.cpu).collect();
+    let mut cheapest: Vec<f64> = first.iter().map(Timed::cpu).collect();
     let painted: Vec<bool> = first.iter().map(|f| f.damaged > 0).collect();
     for _ in 1..PASSES {
         // Back to the top, then down again.
         let _ = support::wheel_run(w, at, 20, 16.0);
         scene.settle();
         for (best, f) in cheapest.iter_mut().zip(scroll_down(&scene, at)) {
-            *best = best.min(f.cpu);
+            *best = best.min(f.cpu());
         }
     }
     let frames: Vec<f64> = cheapest

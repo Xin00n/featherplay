@@ -5,7 +5,7 @@
 // Signed out, the history is the account's: the page asks to sign in instead.
 import { ListView } from "../list_view.slint";
 import { Theme, Icons } from "../theme.slint";
-import { TrackRow, PageTitle, Display } from "../parts.slint";
+import { TrackRow, PageTitle, Display, RowsShown, ShownRows, SongList } from "../parts.slint";
 import { Nav, PageKind } from "../nav.slint";
 import { SongMenu } from "../song_menu.slint";
 import { SidebarData } from "../sidebar.slint";
@@ -76,7 +76,7 @@ export component HistoryPage inherits Rectangle {
             }
         }
         if root.account && HistoryData.tracks.length > 0: FadeIn {
-            ListView {
+            list := ListView {
                 for t[i] in HistoryData.tracks: day-row := Rectangle {
                     property <string> day: i < HistoryData.days.length ? HistoryData.days[i] : "";
                     property <length> head: self.day != "" ? root.day-h : 0px;
@@ -102,6 +102,15 @@ export component HistoryPage inherits Rectangle {
                         menu-requested(x, y, top) => { SongMenu.show(t, x, y, top); }
                     }
                 }
+            }
+            // The rows on screen, for the playing mark's clock (`src/prepare.rs`). A day's
+            // heading makes its first row taller, so the rows can't be counted exactly from
+            // the scroll: at least all those shown, first as if every row had a heading, last
+            // as if none had.
+            RowsShown {
+                list: SongList.history;
+                first: ShownRows.first(-list.content-y, 0px, Theme.row-h + root.day-h);
+                last: ShownRows.last(-list.content-y, 0px, Theme.row-h, list.visible-height - Theme.bar-clear, HistoryData.tracks.length);
             }
         }
     }

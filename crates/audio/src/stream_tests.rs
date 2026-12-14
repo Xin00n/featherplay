@@ -42,7 +42,8 @@ struct Server {
     log: Arc<Log>,
 }
 
-/// Serves `data` with `Range` support at `rate` bytes/s, after `delay` per request.
+/// Serves `data` with `Range` support at `rate` bytes/s on average (`answer`), after `delay`
+/// per request.
 fn serve(data: Vec<u8>, rate: u64, delay: Duration) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/track.m4a", listener.local_addr().unwrap());
@@ -122,14 +123,24 @@ fn answer(conn: TcpStream, data: &[u8], log: &Log, rate: u64, delay: Duration) {
     } else {
         b + 1
     };
-    // 50 sends a second.
-    let piece = (rate / 50).max(1) as usize;
-    for part in data[a as usize..stop as usize].chunks(piece) {
-        if conn.write_all(part).is_err() {
-            return;
+    // A piece at once, then `rate` bytes a second from the body's start, in sends ~20 ms
+    // apart. Each send is what's due by then, so a sleep that runs long (a crowded runner
+    // stretched 20 ms to ~100) makes the next send bigger, not the stream slower.
+    let piece = (rate / 50).max(1);
+    let begun = Instant::now();
+    let (mut at, stop) = (a, stop);
+    while at < stop {
+        let due = (a + piece + (begun.elapsed().as_secs_f64() * rate as f64) as u64).min(stop);
+        if due > at {
+            if conn.write_all(&data[at as usize..due as usize]).is_err() {
+                return;
+            }
+            log.sent.fetch_add(due - at, Ordering::SeqCst);
+            at = due;
         }
-        log.sent.fetch_add(part.len() as u64, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(20));
+        // Until a whole piece more is due.
+        let next = begun + Duration::from_secs_f64((at - a) as f64 / rate as f64);
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
     }
     if stall {
         // The connection stays open and silent for longer than any test runs.
@@ -214,22 +225,46 @@ fn src(url: &str) -> StreamSource {
     }
 }
 
-/// Waits for `want`; panics on an error event or after `timeout`.
+/// Waits for `want`; panics on an error event or after `timeout`. The panic lists the events
+/// that did come, in order and with their time since the call, so a failure shows where
+/// playback stopped (e.g. `Buffering(false)` late: the stream was slow, not stuck).
 fn wait_event(
     rx: &std::sync::mpsc::Receiver<crate::AudioEvent>,
     timeout: Duration,
     want: crate::AudioEvent,
 ) -> Duration {
+    use std::fmt::Write as _;
+
     let t = Instant::now();
+    let mut seen = String::new();
     loop {
         let left = timeout.saturating_sub(t.elapsed());
         match rx.recv_timeout(left) {
-            Ok(crate::AudioEvent::Error(e)) => panic!("engine error: {e}"),
+            Ok(crate::AudioEvent::Error(e)) => {
+                panic!("engine error: {e}; before it:{}", or_none(&seen))
+            }
             Ok(ev) if ev == want => return t.elapsed(),
-            Ok(_) => {}
-            Err(_) => panic!("no {want:?} within {timeout:?}"),
+            Ok(ev) => {
+                let at = t.elapsed().as_secs_f64();
+                let _ = match ev {
+                    // Their payloads would bury the rest.
+                    crate::AudioEvent::Silences { .. } => write!(seen, " Silences@{at:.2}s"),
+                    crate::AudioEvent::PreloadRefused(_) => {
+                        write!(seen, " PreloadRefused@{at:.2}s")
+                    }
+                    ev => write!(seen, " {ev:?}@{at:.2}s"),
+                };
+            }
+            Err(_) => panic!(
+                "no {want:?} within {timeout:?}; received:{}",
+                or_none(&seen)
+            ),
         }
     }
+}
+
+fn or_none(seen: &str) -> &str {
+    if seen.is_empty() { " nothing" } else { seen }
 }
 
 /// A local fixture as a `file://` stream.

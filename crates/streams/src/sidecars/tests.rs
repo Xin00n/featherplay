@@ -1,7 +1,15 @@
 use super::*;
 
-/// Every system's pins: Windows x64 and ARM64, Linux x86_64 and aarch64.
-const ALL: [&Pins; 4] = [&X64, &ARM64, &LINUX_X64, &LINUX_ARM64];
+/// Every system's pins: Windows x64 and ARM64, Linux x86_64 and aarch64, macOS x86_64 and
+/// aarch64.
+const ALL: [&Pins; 6] = [
+    &X64,
+    &ARM64,
+    &LINUX_X64,
+    &LINUX_ARM64,
+    &MACOS_X64,
+    &MACOS_ARM64,
+];
 
 #[test]
 fn downloads_stay_on_their_hosts_over_https() {
@@ -66,7 +74,7 @@ fn the_pins_are_sha256_hex() {
 #[test]
 fn the_pins_are_the_same_releases_of_each_systems_own_builds() {
     let release = |url: &'static str| url.rsplit_once('/').map(|(dir, _)| dir);
-    let cases: [(&str, &Pins, &str, &str, bool); 4] = [
+    let cases: [(&str, &Pins, &str, &str, bool); 6] = [
         (
             "Windows x64",
             &X64,
@@ -95,6 +103,20 @@ fn the_pins_are_the_same_releases_of_each_systems_own_builds() {
             "aarch64-unknown-linux-gnu.zip",
             false,
         ),
+        (
+            "macOS x86_64",
+            &MACOS_X64,
+            "/yt-dlp_macos",
+            "x86_64-apple-darwin.zip",
+            false,
+        ),
+        (
+            "macOS aarch64",
+            &MACOS_ARM64,
+            "/yt-dlp_macos",
+            "aarch64-apple-darwin.zip",
+            false,
+        ),
     ];
     for (label, pins, ytdlp, deno, mirror) in cases {
         assert_eq!(release(pins.ytdlp_url), release(X64.ytdlp_url), "{label}");
@@ -103,14 +125,16 @@ fn the_pins_are_the_same_releases_of_each_systems_own_builds() {
         assert!(pins.deno_zip.ends_with(deno), "{label}");
         assert_eq!(pins.ytdlp_mirror.is_some(), mirror, "{label}");
     }
-    // Each its own build: no two share a hash.
+    // Each its own build: no two share a hash, but macOS's two share yt-dlp's one universal
+    // build.
     let distinct = |hash: fn(&Pins) -> &'static str| {
         ALL.iter()
             .map(|p| hash(p))
             .collect::<std::collections::HashSet<_>>()
             .len()
     };
-    assert_eq!(distinct(|p| p.ytdlp_sha256), ALL.len(), "yt-dlp");
+    assert_eq!(distinct(|p| p.ytdlp_sha256), ALL.len() - 1, "yt-dlp");
+    assert_eq!(MACOS_X64.ytdlp_sha256, MACOS_ARM64.ytdlp_sha256);
     assert_eq!(distinct(|p| p.deno_sha256), ALL.len(), "deno");
     assert_eq!(
         distinct(|p| p.deno_cdn_sha256),
@@ -187,14 +211,32 @@ fn a_linux_build_downloads_the_linux_helpers() {
     assert_eq!(sidecars.deno(), Path::new("s/deno"));
 }
 
+/// A macOS build downloads its own architecture's Deno and the universal yt-dlp: yt-dlp
+/// from GitHub only, Deno from GitHub then dl.deno.land. Their files have no `.exe`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_macos_build_downloads_the_macos_helpers() {
+    let pins = if cfg!(target_arch = "aarch64") {
+        &MACOS_ARM64
+    } else {
+        &MACOS_X64
+    };
+    let urls = |a: &Asset| a.sources.iter().map(|s| s.url.clone()).collect::<Vec<_>>();
+    let d = Downloads::pinned();
+    assert_eq!(urls(&d.ytdlp), [pins.ytdlp_url]);
+    assert_eq!(urls(&d.deno), [pins.deno_url, pins.deno_cdn_url]);
+    assert_eq!(d.deno.sources[1].sha256, pins.deno_cdn_sha256);
+    let sidecars = Sidecars { dir: "s".into() };
+    assert_eq!(sidecars.ytdlp(), Path::new("s/yt-dlp"));
+    assert_eq!(sidecars.deno(), Path::new("s/deno"));
+}
+
 /// An installed helper is executable, whatever mode its download was written with.
 #[cfg(unix)]
 #[tokio::test]
 async fn an_installed_helper_is_executable() {
     use std::os::unix::fs::PermissionsExt;
-    let Some(dir) = crate::test_dir("mode") else {
-        return;
-    };
+    let dir = crate::test_dir("mode");
     let (part, exe) = (dir.join("yt-dlp.part"), dir.join("yt-dlp"));
     std::fs::write(&part, b"#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -239,9 +281,7 @@ async fn live_the_pinned_releases_install() {
 /// `yt-dlp -U` (~10 s, beside the first resolves).
 #[tokio::test]
 async fn an_old_update_stamp_is_made_recent() {
-    let Some(dir) = crate::test_dir("stamp") else {
-        return;
-    };
+    let dir = crate::test_dir("stamp");
     std::fs::create_dir_all(&dir).unwrap();
     let stamp = dir.join(UPDATE_STAMP);
     std::fs::write(&stamp, b"").unwrap();
@@ -325,9 +365,7 @@ async fn a_download_cut_off_mid_file_is_tried_again() {
             let _ = s.write_all(answer);
         }
     });
-    let Some(dir) = crate::test_dir("cut") else {
-        return;
-    };
+    let dir = crate::test_dir("cut");
     std::fs::create_dir_all(&dir).unwrap();
     let dest = dir.join("yt-dlp.exe.part");
     let from = Downloads::local(&[&base], "", "");
@@ -406,9 +444,7 @@ fn the_waits_are_few_and_short() {
 
 #[tokio::test]
 async fn sha256_mismatch_rejected() {
-    let Some(dir) = crate::test_dir("sha") else {
-        return;
-    };
+    let dir = crate::test_dir("sha");
     std::fs::create_dir_all(&dir).unwrap();
     let part = dir.join("yt-dlp.exe.part");
     std::fs::write(&part, b"corrupted download").unwrap();

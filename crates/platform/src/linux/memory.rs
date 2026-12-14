@@ -38,10 +38,21 @@ const OWN_MAPPING_FROM: libc::c_int = 128 * 1024;
 /// once they're freed: at 4K, 480 MB private with 125 MB in use (the memory test, measured
 /// 2026-11-12). Setting the size keeps it where it starts, so those blocks go back to the
 /// system as they're freed, as Windows' heap does with its big blocks: 120 MB.
+///
+/// glibc also gives threads that allocate at once arenas of their own, up to 8 per core
+/// (tokio's workers, the decoders, the renderer), each keeping its free pages: `ARENAS` caps
+/// them.
 pub fn tune_allocator() {
-    // SAFETY: glibc's own call with one of its parameters; safe at any time.
-    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, OWN_MAPPING_FROM) };
+    // SAFETY: glibc's own calls with their parameters; safe at any time.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, OWN_MAPPING_FROM);
+        libc::mallopt(libc::M_ARENA_MAX, ARENAS);
+    }
 }
+
+/// The most arenas glibc makes, for every thread together: few enough to keep little free,
+/// enough that the UI thread rarely waits on a lock another thread holds.
+const ARENAS: libc::c_int = 4;
 
 /// Gives the allocator's free pages back to the system (`malloc_trim`), as the app does
 /// when its window is hidden.

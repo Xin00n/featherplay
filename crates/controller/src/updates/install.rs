@@ -187,6 +187,13 @@ pub fn installed() -> bool {
     featherplay_platform::installer::appimage().is_some()
 }
 
+/// Whether this process updates in place: never on macOS yet, so a newer release is shown
+/// with its page, as for a portable copy.
+#[cfg(target_os = "macos")]
+pub fn installed() -> bool {
+    false
+}
+
 /// Whether `exe` is the copy Scoop installed (`packaging/scoop/featherplay.json`): Scoop
 /// keeps its apps in `…\scoop\apps\<name>\`, and updates them itself.
 pub fn is_scoop(exe: &Path) -> bool {
@@ -495,7 +502,8 @@ pub async fn fetch(
         .path(cache)
         .ok_or_else(|| Refused(format!("not a setup's name: {}", plan.setup.name)))?;
     let part = dest.with_file_name(format!("{}.part", ready.file));
-    tokio::fs::create_dir_all(dir(cache))
+    let folder = dir(cache);
+    on_disk(move || std::fs::create_dir_all(folder))
         .await
         .map_err(|e| Failed(format!("creating the updates folder: {}", e.kind())))?;
     let result = async {
@@ -508,16 +516,27 @@ pub async fn fetch(
                 ready.file, ready.sha256
             )));
         }
-        let _ = tokio::fs::remove_file(&dest).await;
-        tokio::fs::rename(&part, &dest)
-            .await
-            .map_err(|e| Failed(format!("moving the setup into place: {}", e.kind())))
+        let (from, to) = (part.clone(), dest.clone());
+        on_disk(move || {
+            let _ = std::fs::remove_file(&to);
+            std::fs::rename(from, to)
+        })
+        .await
+        .map_err(|e| Failed(format!("moving the setup into place: {}", e.kind())))
     }
     .await;
     if result.is_err() {
-        let _ = tokio::fs::remove_file(&part).await;
+        let _ = on_disk(move || std::fs::remove_file(part)).await;
     }
     result.map(|()| ready)
+}
+
+/// A file operation on the blocking pool, as `tokio::fs` runs it, through the controller's
+/// one compiled blocking task (`task::blocking`).
+async fn on_disk(op: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
+    crate::task::blocking(op)
+        .await
+        .unwrap_or_else(|_| Err(io::Error::other("background task failed")))
 }
 
 async fn get(
@@ -653,6 +672,7 @@ pub fn install_log_tail(cache: &Path, n: usize) -> Vec<String> {
 }
 
 /// The downloaded file's path, once it's checked again.
+#[cfg(any(windows, target_os = "linux"))]
 fn checked(cache: &Path, ready: &Ready) -> Result<PathBuf, String> {
     let path = ready
         .path(cache)
@@ -694,6 +714,12 @@ pub fn launch(cache: &Path, ready: &Ready) -> Result<(), String> {
     replace_appimage(cache, ready, &image)?;
     installer::start_setup(|| installer::appimage_command(&image))
         .map_err(|e| format!("starting {}: {}", image.display(), e.kind()))
+}
+
+/// Never reached on macOS, which doesn't update in place (`installed` is false).
+#[cfg(target_os = "macos")]
+pub fn launch(_cache: &Path, _ready: &Ready) -> Result<(), String> {
+    Err("featherplay doesn't update itself on macOS yet".into())
 }
 
 /// Puts the downloaded AppImage (checked again first) in place of `image`, all at once
@@ -811,9 +837,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn a_setup_that_matches_its_checksum_is_kept() {
-        let Some(cache) = crate::test_home("updates-match") else {
-            return;
-        };
+        let cache = crate::test_home("updates-match");
         let base = release_files(BY_MAIN, SETUP);
 
         let ready = fetch(&cache, &plan(&base), &Origin::local(), &test_keys())
@@ -877,9 +901,7 @@ pub(super) mod tests {
                 Refusal::Says("no sha256"),
             ),
         ];
-        let Some(cache) = crate::test_home("updates-refused") else {
-            return;
-        };
+        let cache = crate::test_home("updates-refused");
         for (label, sig, change, want) in cases {
             let base = release_files(sig, SETUP);
             let mut p = plan(&base);
@@ -906,9 +928,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn a_setup_that_does_not_match_is_deleted() {
-        let Some(cache) = crate::test_home("updates-mismatch") else {
-            return;
-        };
+        let cache = crate::test_home("updates-mismatch");
         let base = release_files(BY_MAIN, b"something else");
 
         let err = fetch(&cache, &plan(&base), &Origin::local(), &test_keys())
@@ -930,9 +950,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn a_url_off_the_projects_releases_is_refused() {
-        let Some(cache) = crate::test_home("updates-elsewhere") else {
-            return;
-        };
+        let cache = crate::test_home("updates-elsewhere");
         let mut p = plan("https://example.com/candygoogy/featherplay/releases/download/v9.0.0");
         p.sums.url = "https://example.com/SHA256SUMS.txt".into();
 
@@ -974,9 +992,7 @@ pub(super) mod tests {
 
     #[test]
     fn old_setups_are_cleaned_and_the_ready_one_kept() {
-        let Some(cache) = crate::test_home("updates-clean") else {
-            return;
-        };
+        let cache = crate::test_home("updates-clean");
         let dir = cache.join("updates");
         std::fs::create_dir_all(&dir).unwrap();
         for f in [

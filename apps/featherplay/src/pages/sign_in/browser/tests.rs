@@ -189,9 +189,9 @@ impl Process for FakeProcess {
 
 fn quick() -> Limits {
     Limits {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         first_reply: Duration::from_millis(1000),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         resend: Duration::from_millis(100),
         timeout: Duration::from_secs(5),
         early_exit: Duration::from_millis(100),
@@ -681,4 +681,52 @@ fn quits_when_asked(browser: &Browser, exe: &Path) {
     report(&format!("{name}: exited within 10 s of quit: {exited}"));
     drop(window);
     assert!(exited, "{name} kept running after it was asked to quit");
+}
+
+#[test]
+fn chromium_window_args_include_custom_proxy_flag() {
+    let browser = &ALL[0];
+    let profile = Path::new("C:\\temp\\profile");
+    let args = window_args_with_proxy(
+        browser,
+        profile,
+        "https://accounts.google.com/",
+        Some("socks5://127.0.0.1:1080"),
+    );
+    assert!(
+        args.iter()
+            .any(|a| a == "--proxy-server=socks5://127.0.0.1:1080"),
+        "{args:?}"
+    );
+    let plain = window_args_with_proxy(browser, profile, "https://accounts.google.com/", None);
+    assert!(
+        !plain
+            .iter()
+            .any(|a| a.to_string_lossy().starts_with("--proxy-server=")),
+        "{plain:?}"
+    );
+}
+
+#[test]
+fn firefox_proxy_prefs_formats_http_and_socks_and_skips_auth() {
+    let http = featherplay_proxy::validate_custom("http://127.0.0.1:8080")
+        .unwrap()
+        .unwrap();
+    let prefs = firefox_proxy_prefs(&http).expect("http prefs");
+    assert!(prefs.contains("network.proxy.type\", 1"));
+    assert!(prefs.contains("network.proxy.http\", \"127.0.0.1\""));
+    assert!(prefs.contains("network.proxy.ssl_port\", 8080"));
+
+    let socks5h = featherplay_proxy::validate_custom("socks5h://[::1]:1080")
+        .unwrap()
+        .unwrap();
+    let prefs = firefox_proxy_prefs(&socks5h).expect("socks5h prefs");
+    assert!(prefs.contains("network.proxy.socks\", \"::1\""));
+    assert!(prefs.contains("network.proxy.socks_version\", 5"));
+    assert!(prefs.contains("network.proxy.socks_remote_dns\", true"));
+
+    let auth = featherplay_proxy::validate_custom("socks5://user:secret@127.0.0.1:1080")
+        .unwrap()
+        .unwrap();
+    assert_eq!(firefox_proxy_prefs(&auth), None);
 }

@@ -89,7 +89,7 @@ fn record(scene: &Scene, n: usize, act: &dyn Fn()) -> Vec<RgbaImage> {
         .map(|_| {
             std::thread::sleep(std::time::Duration::from_millis(4));
             step(scene);
-            let shown = support::frame(scene);
+            let shown = support::shown(scene);
             strip(&shown, band(scene))
         })
         .collect()
@@ -104,7 +104,7 @@ fn the_band_sits_on_the_field_while_a_song_plays_and_a_pick_keeps_its_colour() {
         scene.theme(dark);
         support::settle_in_frames(&scene);
         idle(&scene, 30);
-        let shown = support::frame(&scene);
+        let shown = support::shown(&scene);
         let s = strip(&shown, band(&scene));
         let lyrics = scene.ui.global::<LyricsData>();
         let flat = if dark {
@@ -127,7 +127,7 @@ fn the_band_sits_on_the_field_while_a_song_plays_and_a_pick_keeps_its_colour() {
         !home.get_resume() && home.get_has_featured(),
         "no featured pick"
     );
-    let shown = support::frame(&scene);
+    let shown = support::shown(&scene);
     let s = strip(&shown, band(&scene));
     let flat = home.get_featured_ink_light().ground;
     assert!(
@@ -191,13 +191,13 @@ fn a_band_scrolled_away_comes_back_on_its_field() {
         offscreen::wheel(w, at, 8.0);
         for _ in 0..60 {
             frames(w, 1, |_| {});
-            let shown = support::frame(&scene);
             let Some(r) = title(&scene) else {
                 continue;
             };
             // The strip along the card's top, once it's in the window.
             if r.origin.y - 18.0 + 3.0 >= 0.0 {
                 seen += 1;
+                let shown = support::shown(&scene);
                 let s = strip(&shown, band(&scene));
                 assert!(
                     from_flat(&s, flat) > 6,
@@ -226,7 +226,7 @@ fn scroll_top(scene: &Scene, at: LogicalPosition) -> Vec<f64> {
                     wheel_run(ui.window(), at, 2, notches)
                         .into_iter()
                         .filter(|f| f.damaged > 0)
-                        .map(|f| f.cpu),
+                        .map(|f| f.cpu()),
                 );
             }
         }
@@ -256,11 +256,10 @@ fn song_change(scene: &Scene, track: usize, flat: bool) -> Vec<f64> {
     })
     .into_iter()
     .filter(|f| f.damaged > 0)
-    .map(|f| f.cpu)
+    .map(|f| f.cpu())
     .collect()
 }
 
-#[allow(clippy::print_stdout)]
 fn measure(w: u32, h: u32, scale: f32) {
     let scene = scene_at(w, h, scale, "home", false);
     support::long_home(&scene.ui, 12, 12);

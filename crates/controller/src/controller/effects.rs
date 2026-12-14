@@ -1,5 +1,6 @@
 //! The player's effects, run: loads, preloads, seeks, the radio's continuation, a song's
-//! start, its scrobble and its report to the account's history, the session saved.
+//! start, its scrobble and its report to the account's history, its play record, the session
+//! saved.
 
 use std::time::{Duration, Instant};
 
@@ -16,8 +17,10 @@ impl Controller {
             Effect::Load { id, start } => {
                 let Some(src) = self.source(&id) else {
                     // Dropped from the cache (a long session of hints, or a refused
-                    // preload): resolve it again.
+                    // preload): resolve it again, and pause whatever is still in the engine.
                     log!("load {}: no stream kept, resolving again", id.0);
+                    self.crossfade = None;
+                    self.audio.pause();
                     return Some(Input::StreamExpired);
                 };
                 log!("load {} at {:.1}s", id.0, start.as_secs_f64());
@@ -29,6 +32,8 @@ impl Controller {
             Effect::Crossfade { id, fade } => {
                 let Some(src) = self.source(&id) else {
                     log!("crossfade to {}: no stream kept, resolving again", id.0);
+                    self.crossfade = None;
+                    self.audio.pause();
                     return Some(Input::StreamExpired);
                 };
                 log!("crossfade to {} over {:.1}s", id.0, fade.as_secs_f64());
@@ -117,11 +122,16 @@ impl Controller {
                 self.fetch_segments(&t);
                 let alt = self.alternates(&t.id);
                 self.scrobblers.now_playing(&t, alt);
+                self.play_started();
                 self.hint_queue();
             }
             Effect::Scrobble(t, started) => {
                 log!("scrobble {}: {}", t.id.0, t.title);
                 self.scrobblers.scrobble(&t, started);
+                // Kept waiting behind a refused key: the Settings card's count.
+                if self.scrobblers.lastfm_waiting().is_some() {
+                    self.refusal_notice();
+                }
             }
             Effect::Played(t) => {
                 // Played from an album, a playlist or an artist (not their radio or
@@ -138,6 +148,7 @@ impl Controller {
                 }
             }
             Effect::Heard(t) => self.heard(&t),
+            Effect::Listened(l) => self.listened(l, false),
             Effect::ShowError(stop) => self.stopped(stop),
             Effect::SongsRefused => {
                 // Looked up directly already, the DNS isn't why.

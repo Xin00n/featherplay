@@ -1,6 +1,7 @@
 //! What the unit tests share.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use featherplay_core::model::{LikeStatus, Track, TrackId, VideoType};
 
@@ -17,19 +18,33 @@ pub fn track(id: &str) -> Track {
         thumbnail: None,
         like: LikeStatus::Indifferent,
         counterpart: None,
+        library: None,
     }
 }
 
-/// A new, empty folder for one test, `test-<name>-<process>` under `FEATHERPLAY_HOME`.
-/// `None` when that isn't set, which this says: the test then skips, as it writes nowhere
-/// else.
-#[allow(clippy::print_stderr, reason = "a test says why it skips")]
+/// A new, empty folder for one test, `test-<name>-<pid>-<seq>` under `FEATHERPLAY_HOME`,
+/// falling back to the workspace's `target/tmp` so tests never skip or touch C:.
 pub fn scratch(name: &str) -> Option<PathBuf> {
-    let Some(home) = std::env::var_os("FEATHERPLAY_HOME").filter(|v| !v.is_empty()) else {
-        eprintln!("skipped: set FEATHERPLAY_HOME to a test home to run this test");
-        return None;
-    };
-    let dir = PathBuf::from(home).join(format!("test-{name}-{}", std::process::id()));
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let base = std::env::var_os("FEATHERPLAY_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| option_env!("CARGO_TARGET_TMPDIR").map(PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("CARGO_TARGET_DIR")
+                .filter(|v| !v.is_empty())
+                .map(|d| PathBuf::from(d).join("tmp"))
+        })
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(|p| p.parent())
+                .expect("workspace root")
+                .join("target")
+                .join("tmp")
+        });
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = base.join(format!("test-{name}-{}-{seq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a scratch folder");
     Some(dir)

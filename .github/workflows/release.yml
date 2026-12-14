@@ -67,18 +67,21 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Each featherplay.exe must stay at 38 MB or less (raised from 32 MB on 2026-11-27 for the
-  # GPU renderer, the `gpu` feature, 5.3 MB; from 31 MB on 2026-11-06 for the Opus decoder,
-  # from 30 MB on 2026-10-31).
+  # Each featherplay.exe must stay at 40 MB or less (raised from 38 MB on 2026-12-02 for
+  # custom proxies, frosted glass, lyrics glow and depth, Card size, Skia 0.157 and headroom
+  # for ARM64 and translations; from 32 MB on 2026-11-27 for the GPU renderer, the `gpu`
+  # feature, 5.3 MB; from 31 MB on 2026-11-06 for the Opus decoder, from 30 MB on 2026-10-31).
   # The helpers (yt-dlp, Deno) are downloaded at run time and don't count.
-  MAX_EXE_BYTES: "38000000"
-  # The Linux binary (stripped; the same one in both Linux files) must stay at 34 MB or
+  MAX_EXE_BYTES: "40000000"
+  # The Linux binary (stripped; the same one in both Linux files) must stay at 37 MB or
   # less: 29.3 MB at the first measurement (2026-11-12), 30.3 MB with the tray and the media
   # controls, 32.1 MB with rustls compiled in instead of the system's OpenSSL (raised from
   # 31 MB on 2026-11-12, so no distro needs a particular OpenSSL), 33.1 MB with 0.4.0's
   # desktop lyrics, quick search, sleep timer and start with the system (raised from 33 MB
   # on 2026-11-13).
-  MAX_LINUX_BIN_BYTES: "34000000"
+  # Raised to 37 MB on 2026-12-03: 0.9.0's features took it to 34.8 MB, and Slint's runtime,
+  # renderer and text crates at opt-level 3 (Linux always draws with the processor) to 35.7 MB.
+  MAX_LINUX_BIN_BYTES: "37000000"
   # The newest glibc the Linux binary may need: that of ubuntu-22.04, where it's built. It
   # then runs on Ubuntu 22.04, Debian 12, Fedora 36 and anything newer.
   LINUX_MAX_GLIBC: "2.35"

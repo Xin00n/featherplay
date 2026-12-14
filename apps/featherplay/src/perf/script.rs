@@ -445,6 +445,21 @@ impl Driver {
                 self.record("mini", words, m, None);
                 Ok(())
             }
+            "toast" => {
+                crate::toast::show(&self.ctx, &rest);
+                self.record("toast", words, Map::new(), None);
+                Ok(())
+            }
+            "quick-search" => {
+                // As its key does: the box opens (or closes), unless the main window has the
+                // keys.
+                crate::quick_search::pressed();
+                turn().await;
+                let mut m = Map::new();
+                m.insert("open".into(), json!(crate::quick_search::is_open()));
+                self.record("quick-search", words, m, None);
+                Ok(())
+            }
             "desk-lyrics" => {
                 let on = match arg(1) {
                     "on" => true,

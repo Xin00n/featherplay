@@ -17,6 +17,7 @@ mod discography;
 mod explore;
 mod history;
 mod home;
+mod library;
 mod lyrics;
 mod playlists;
 mod radio;
@@ -33,15 +34,17 @@ pub use home::{home, home_continuation, home_feed, home_more};
 pub use lyrics::{lyrics, lyrics_browse_id, timed_lyrics};
 pub use playlists::{
     PageRows, PlaylistPaging, PlaylistRest, edit_outcome, grid_continuation, library_albums,
-    library_artists, library_playlists, playlist_first, playlist_summary, playlist_tracks,
-    shelf_continuation,
+    library_playlists, library_songs, library_subscriptions, playlist_first, playlist_saved,
+    playlist_summary, playlist_tracks, shelf_continuation,
 };
 pub(crate) use playlists::{
-    first_page, library_albums_page, library_artists_page, library_playlists_page,
+    first_page, library_albums_page, library_playlists_page, library_songs_page,
+    library_subscriptions_page,
 };
 pub use radio::{radio, seed_track};
 pub use search::{
     search_albums, search_artists, search_playlists, search_songs, search_suggestions,
+    search_videos,
 };
 
 use std::collections::HashMap;
@@ -51,11 +54,12 @@ use featherplay_core::model::{AlbumId, AlbumRef, ArtistId, ArtistRef, LikeStatus
 use serde_json::Value;
 use ytmapi_rs::auth::BrowserToken;
 use ytmapi_rs::common::{LikeStatus as YtLike, Thumbnail, YoutubeID};
-use ytmapi_rs::continuations::ParseFromContinuable;
 use ytmapi_rs::error::ErrorKind;
-use ytmapi_rs::parse::{ParsedSongAlbum, ParsedSongArtist, SearchResultAlbum};
-use ytmapi_rs::process_json;
-use ytmapi_rs::query::{GetContinuationsQuery, PostQuery, Query};
+use ytmapi_rs::json::Json;
+use ytmapi_rs::parse::{
+    ParseFrom, ParsedSongAlbum, ParsedSongArtist, ProcessedResult, SearchResultAlbum,
+};
+use ytmapi_rs::query::Query;
 
 use self::radio::browse_target;
 use crate::{AlbumSummary, ApiError};
@@ -85,6 +89,26 @@ pub fn parse_duration(s: &str) -> Option<Duration> {
         parts += 1;
     }
     (parts <= 3).then(|| Duration::from_secs(secs))
+}
+
+/// A length in words, as a podcast episode gives it (`"1 hr 12 min"`, `"45 min"`,
+/// `"30 sec"`): the requests ask in English. `None` for anything else.
+pub fn parse_spoken_duration(s: &str) -> Option<Duration> {
+    let mut words = s.split_whitespace();
+    let mut secs: u64 = 0;
+    let mut any = false;
+    while let Some(n) = words.next() {
+        let n: u64 = n.parse().ok()?;
+        let unit = match words.next()? {
+            "hr" | "hrs" | "hour" | "hours" => 3600,
+            "min" | "mins" | "minute" | "minutes" => 60,
+            "sec" | "secs" | "second" | "seconds" => 1,
+            _ => return None,
+        };
+        secs = secs.checked_add(n.checked_mul(unit)?)?;
+        any = true;
+    }
+    any.then(|| Duration::from_secs(secs))
 }
 
 /// `MUSIC_VIDEO_TYPE_ATV` and friends, with or without the prefix.
@@ -123,9 +147,44 @@ pub fn bare_playlist_id(id: &str) -> &str {
     id.strip_prefix("VL").unwrap_or(id)
 }
 
-/// The browse id of a playlist: `VL` + the bare id.
+/// The browse id of a playlist: `VL` + the bare id. A podcast show (`MPSP…`) is its own
+/// browse id: its `VL` page has no header.
 pub fn browse_playlist_id(id: &str) -> String {
+    if id.starts_with(SHOW) {
+        return id.to_string();
+    }
     format!("VL{}", bare_playlist_id(id))
+}
+
+/// A podcast show's page: `MPSP` + its playlist's id (`PL…`).
+const SHOW: &str = "MPSP";
+
+/// The show page of the playlist `id` (`MPSP` + its bare id), when its first page `raw` is a
+/// podcast's: no header (its `VL` page leaves it out) and episodes for rows. Only read once
+/// the page failed to read as a playlist.
+pub fn podcast_show(raw: &str, id: &str) -> Option<String> {
+    let bare = bare_playlist_id(id);
+    if !bare.starts_with("PL") {
+        return None;
+    }
+    let v = json(raw).ok()?;
+    let columns = v.pointer("/contents/twoColumnBrowseResultsRenderer")?;
+    let no_header = columns
+        .pointer("/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .is_none();
+    let episodes = columns
+        .pointer(
+            "/secondaryContents/sectionListRenderer/contents/0/musicPlaylistShelfRenderer/contents",
+        )
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|r| {
+            r.pointer(&format!(
+                "/musicResponsiveListItemRenderer{PLAY_WATCH_ENDPOINT}{MUSIC_VIDEO_TYPE}"
+            ))
+        })
+        .any(|t| t.as_str() == Some("MUSIC_VIDEO_TYPE_PODCAST_EPISODE"));
+    (no_header && episodes).then(|| format!("{SHOW}{bare}"))
 }
 
 /// The watch playlist of a playlist's radio: `RDAMPL` + the bare id, as ytmusicapi's
@@ -253,40 +312,37 @@ impl<T> Page<T> {
     }
 }
 
-fn process<Q: Query<BrowserToken>>(raw: &str, q: &Q) -> Result<Q::Output, ApiError> {
-    process_json::<Q, BrowserToken>(raw.to_string(), q).map_err(map_error)
+/// Runs ytmapi-rs's typed parser directly on an already-parsed JSON `Value`, avoiding
+/// re-serialising and re-parsing the JSON text.
+fn parse_value<Q: Query<BrowserToken>>(v: Value, q: &Q) -> Result<Q::Output, ytmapi_rs::Error> {
+    let json: Json =
+        serde_json::from_value(v).expect("a serde_json::Value converts to ytmapi_rs::json::Json");
+    let processed = ProcessedResult {
+        query: q,
+        source: String::new(),
+        json,
+    };
+    Q::Output::parse_from(processed)
 }
 
-/// Page `index` of a list ytmapi-rs reads: the first page with `Q`, the others as its
-/// continuations, leaving out the items it can't read (`process_lenient`). `what` names the
-/// list in the log.
-fn parse_page<Q>(raw: &str, index: usize, q: &Q, what: &str) -> Result<Q::Output, ApiError>
-where
-    Q: Query<BrowserToken> + PostQuery,
-    Q::Output: ParseFromContinuable<Q>,
-{
-    let (items, skipped) = if index == 0 {
-        process_lenient(raw, q)?
-    } else {
-        process_lenient(raw, &GetContinuationsQuery::new_mock_unchecked(q))?
-    };
-    log_left_out(&format!("{what}, page {}", index + 1), &skipped);
-    Ok(items)
+fn process_value<Q: Query<BrowserToken>>(v: Value, q: &Q) -> Result<Q::Output, ApiError> {
+    check_error(&v)?;
+    parse_value(v, q).map_err(map_error)
 }
 
 /// The renderers of the list items ytmapi-rs parses one by one. One it fails inside is taken
-/// out of its list (`process_lenient`).
+/// out of its list (`process_lenient_value`).
 const LIST_ITEMS: [&str; 3] = [
     "musicResponsiveListItemRenderer",
     "musicTwoRowItemRenderer",
     "musicMultiRowListItemRenderer",
 ];
 
-/// The most items `process_lenient` takes out of one page. A page with more it can't read
-/// is in a shape it doesn't know at all.
+/// The most items `process_lenient_value` takes out of one page. A page with more it can't
+/// read is in a shape it doesn't know at all.
 const MAX_SKIPPED: usize = 100;
 
-/// A list item ytmapi-rs couldn't read, taken out of its page by `process_lenient`.
+/// A list item ytmapi-rs couldn't read, taken out of its page by `process_lenient_value`.
 struct Skipped {
     /// Its place in its list, as the page has it.
     index: usize,
@@ -298,28 +354,50 @@ struct Skipped {
     at: String,
 }
 
-/// `process`, but one item of a list ytmapi-rs fails inside (a row of a shape ytmapi-rs
+/// `process_value`, but one item of a list ytmapi-rs fails inside (a row of a shape ytmapi-rs
 /// 0.3.3 doesn't expect, `…/contents/20/musicResponsiveListItemRenderer/…`) is taken out of
-/// the page and the page parsed again, at most `MAX_SKIPPED` times. Returns what ytmapi-rs
-/// read and the items taken out, in the order they were taken. A failure outside every list
-/// item (the page itself) is the error it was.
-fn process_lenient<Q: Query<BrowserToken>>(
+/// the page and the page parsed again, at most `MAX_SKIPPED` times. The first attempt
+/// consumes `v` with no clone or second JSON parse; only on a failing item does it build a
+/// mutable copy from `raw` and retry directly from `Value` without re-serialising JSON.
+/// Returns what ytmapi-rs read and the items taken out, in the order they were taken. A
+/// failure outside every list item (the page itself) is the error it was.
+fn process_lenient_value<Q: Query<BrowserToken>>(
     raw: &str,
+    v: Value,
     q: &Q,
 ) -> Result<(Q::Output, Vec<Skipped>), ApiError> {
+    let mut out = None;
+    let skipped = without_unreadable_items(raw, v, &mut |attempt| match parse_value(attempt, q) {
+        Ok(read) => {
+            out = Some(read);
+            None
+        }
+        Err(e) => Some(e.into_kind()),
+    })?;
+    Ok((out.expect("read when no error is left"), skipped))
+}
+
+/// `process_lenient_value`'s loop, compiled once for every query: `parse` reads an attempt
+/// (keeping what it read) or gives ytmapi-rs's error. Returns the items taken out.
+fn without_unreadable_items(
+    raw: &str,
+    v: Value,
+    parse: &mut dyn FnMut(Value) -> Option<ErrorKind>,
+) -> Result<Vec<Skipped>, ApiError> {
+    check_error(&v)?;
     let mut skipped = Vec::new();
-    // The page as it's parsed: the raw text first, the edited JSON once an item is out.
+    let mut first = Some(v);
+    // Built lazily from `raw` only when an item fails and must be removed.
     let mut page: Option<Value> = None;
     // Per list (a pointer), the original indices taken out, ascending.
     let mut taken: HashMap<String, Vec<usize>> = HashMap::new();
     loop {
-        let text = match &page {
-            None => raw.to_string(),
-            Some(v) => v.to_string(),
+        let attempt = match first.take() {
+            Some(v) => v,
+            None => page.as_ref().expect("set after first failure").clone(),
         };
-        let kind = match process_json::<Q, BrowserToken>(text, q) {
-            Ok(out) => return Ok((out, skipped)),
-            Err(e) => e.into_kind(),
+        let Some(kind) = parse(attempt) else {
+            return Ok(skipped);
         };
         let at = match &kind {
             ErrorKind::JsonParsing(j) => j.get_json_and_key().1.clone(),
@@ -408,11 +486,12 @@ fn log_left_out(what: &str, skipped: &[Skipped]) {
 /// `kept` (what ytmapi-rs read, one per item it didn't skip, in order) with each skipped
 /// item read by `read` back in its place, or left out when `read` can't either. Every
 /// skipped item must be from the list `kept` came from. Logs one line per skipped item.
+/// `read` is a plain function, so the rows' readers share one copy of this per item type.
 fn merge_skipped<T>(
     what: &str,
     kept: Vec<T>,
     mut skipped: Vec<Skipped>,
-    read: impl Fn(&Value) -> Option<T>,
+    read: fn(&Value) -> Option<T>,
 ) -> Vec<T> {
     skipped.sort_by_key(|s| s.index);
     let mut out = Vec::with_capacity(kept.len() + skipped.len());
@@ -524,6 +603,8 @@ struct Row {
     /// Linked artists in the second column.
     artists: Vec<ArtistRef>,
     thumbnail: Option<String>,
+    /// A song row's "Save to library" item (`library::row_library`).
+    library: Option<std::sync::Arc<featherplay_core::model::LibraryToggle>>,
 }
 
 impl Extra {
@@ -572,10 +653,12 @@ impl Extra {
                     let thumbnail = best_raw(
                         val.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
                     );
-                    extra
-                        .rows
-                        .entry(key.to_string())
-                        .or_insert(Row { artists, thumbnail });
+                    let library = library::row_library(val);
+                    extra.rows.entry(key.to_string()).or_insert(Row {
+                        artists,
+                        thumbnail,
+                        library,
+                    });
                 }
             }
             _ => {}

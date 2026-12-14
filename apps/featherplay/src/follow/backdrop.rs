@@ -26,6 +26,7 @@
 //! Pure.
 
 use std::ops::{Deref, Range};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
 use image::imageops::FilterType;
 use image::{ImageBuffer, Rgba};
@@ -48,11 +49,13 @@ const KEEP: f32 = 0.8;
 const HEADROOM: f32 = 1.04;
 
 /// One theme's field of a cover, and what the page takes from it (all 8 bits a channel but
-/// `small`).
+/// `small` and `grid`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     /// The cover, `SMALL` × `SMALL`, blurred and toned: the picture's source.
     pub small: Vec<Rgb>,
+    /// `small` taken up to `GRID` × `GRID` (bilinear, then smoothed), made once off the UI thread.
+    pub grid: Arc<[Rgb]>,
     /// The bands' colours at the page's top, 55 % down and bottom.
     pub stops: [Rgb; 3],
     /// The lyrics' levels; `ground` is the field's mean colour (the side tab's panel, and
@@ -116,18 +119,23 @@ fn field(blurred: &[Rgb], dark: bool) -> Field {
         let t = k as f32 / 16.0;
         [mix(stops[0], stops[1], t), mix(stops[1], stops[2], t)]
     });
-    let grid = grid(&small);
+    let grid: Arc<[Rgb]> = cache_grid(&small, Arc::from(grid(&small)));
     // Lighter text on dark: the lightest pixel is the worst; darker on light, the darkest.
     let sign = if dark { 1.0 } else { -1.0 };
-    let worst = shown(&grid).chain(bands).fold(ground, |w, p| {
-        if sign * colour::luminance(p) > sign * colour::luminance(w) {
-            p
-        } else {
-            w
-        }
-    });
+    let (worst, _) =
+        shown(&grid)
+            .chain(bands)
+            .fold((ground, sign * colour::luminance(ground)), |(w, wl), p| {
+                let pl = sign * colour::luminance(p);
+                if pl > wl { (p, pl) } else { (w, wl) }
+            });
     let ink = inks(worst, ground, m, dark);
-    Field { small, stops, ink }
+    Field {
+        small,
+        grid,
+        stops,
+        ink,
+    }
 }
 
 /// The lyrics' levels on a field whose worst pixel is `worst` (its lightest on dark, its
@@ -272,6 +280,76 @@ fn grid(small: &[Rgb]) -> Vec<Rgb> {
     out
 }
 
+struct GridCacheEntry {
+    hash: u64,
+    small: Vec<Rgb>,
+    grid: Weak<[Rgb]>,
+}
+
+static GRID_CACHE: Mutex<Vec<GridCacheEntry>> = Mutex::new(Vec::new());
+
+fn small_hash(small: &[Rgb]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for p in small {
+        for &c in p {
+            h ^= u64::from(c.to_bits());
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
+}
+
+fn same_small(a: &[Rgb], b: &[Rgb]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.map(f32::to_bits) == y.map(f32::to_bits))
+}
+
+fn cache_grid(small: &[Rgb], g: Arc<[Rgb]>) -> Arc<[Rgb]> {
+    let hash = small_hash(small);
+    let mut cache = GRID_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    cache.retain(|e| e.grid.strong_count() > 0);
+    if let Some(entry) = cache
+        .iter_mut()
+        .find(|e| e.hash == hash && same_small(&e.small, small))
+    {
+        if let Some(existing) = entry.grid.upgrade() {
+            return existing;
+        }
+        entry.grid = Arc::downgrade(&g);
+        return g;
+    }
+    cache.push(GridCacheEntry {
+        hash,
+        small: small.to_vec(),
+        grid: Arc::downgrade(&g),
+    });
+    g
+}
+
+/// Returns the cached `GRID` × `GRID` grid for `small` if a live `Field` or holder already
+/// built it, otherwise builds it once and keeps a weak reference to share across callers.
+pub fn grid_for(small: &[Rgb]) -> Option<Arc<[Rgb]>> {
+    if small.len() != SMALL * SMALL {
+        return None;
+    }
+    let hash = small_hash(small);
+    {
+        let mut cache = GRID_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        cache.retain(|e| e.grid.strong_count() > 0);
+        if let Some(found) = cache.iter().find_map(|e| {
+            (e.hash == hash && same_small(&e.small, small))
+                .then(|| e.grid.upgrade())
+                .flatten()
+        }) {
+            return Some(found);
+        }
+    }
+    let g: Arc<[Rgb]> = Arc::from(grid(small));
+    Some(cache_grid(small, g))
+}
+
 /// The grid's pixels any page shows (its middle `KEEP` square, and the next one out, which the
 /// scaling mixes in): a page shows less than that square down or across, never more.
 fn shown(grid: &[Rgb]) -> impl Iterator<Item = Rgb> + '_ {
@@ -395,47 +473,122 @@ pub fn bake_into(r: &Request, out: &mut [u8]) -> Option<()> {
     {
         return None;
     }
-    rows(&grid(r.small), fit(l.width, l.height), &l, out, r.threads);
+    let g = grid_for(r.small)?;
+    bake_into_from_grid(&g, l, r.threads, out)
+}
+
+/// As `bake_into`, using an already-built `GRID` × `GRID` grid (`Field::grid` / `grid_for`).
+pub fn bake_into_from_grid(
+    grid: &[Rgb],
+    layout: Layout,
+    threads: usize,
+    out: &mut [u8],
+) -> Option<()> {
+    if layout.width == 0
+        || layout.height == 0
+        || grid.len() != GRID * GRID
+        || out.len() != layout.row_width() as usize * layout.rows() as usize * 4
+    {
+        return None;
+    }
+    rows(
+        grid,
+        fit(layout.width, layout.height),
+        &layout,
+        out,
+        threads,
+    );
     Some(())
 }
 
 /// Two banks of one layout, `t` of the way from `from` to `to` (0 to 1), into `out`: each
 /// byte mixed as the renderer mixes one picture laid over another, 8 bits a channel, sRGB as
-/// stored. On `threads` threads, each a run of the bytes. `None` if the three differ in size.
-pub fn blend_into(from: &[u8], to: &[u8], t: f32, out: &mut [u8], threads: usize) -> Option<()> {
+/// stored. Single-threaded (SSE2 on x86-64, scalar fallback elsewhere). `None` if the three
+/// differ in size.
+pub fn blend_into(from: &[u8], to: &[u8], t: f32, out: &mut [u8]) -> Option<()> {
     if from.len() != to.len() || out.len() != from.len() {
         return None;
     }
     // In 256ths, so a byte's mix is two multiplies and a shift: 255 × 256 + 128 fits a u16.
     let w = (t.clamp(0.0, 1.0) * 256.0).round() as u16;
-    let part = |out: &mut [u8], from: &[u8], to: &[u8]| {
-        for ((o, &a), &b) in out.iter_mut().zip(from).zip(to) {
-            *o = ((u16::from(a) * (256 - w) + u16::from(b) * w + 128) >> 8) as u8;
-        }
-    };
-    let run = out.len().div_ceil(threads.max(1)).max(1);
-    let mut runs = out
-        .chunks_mut(run)
-        .zip(from.chunks(run))
-        .zip(to.chunks(run));
-    let Some(((own, a), b)) = runs.next() else {
+    if w == 0 {
+        out.copy_from_slice(from);
         return Some(());
-    };
-    std::thread::scope(|s| {
-        for ((out, a), b) in runs {
-            let part = &part;
-            s.spawn(move || part(out, a, b));
-        }
-        part(own, a, b);
-    });
+    }
+    if w == 256 {
+        out.copy_from_slice(to);
+        return Some(());
+    }
+    blend_bytes(from, to, w, out);
     Some(())
 }
 
+fn blend_scalar(from: &[u8], to: &[u8], w: u16, out: &mut [u8]) {
+    let inv = 256 - w;
+    for ((o, &a), &b) in out.iter_mut().zip(from).zip(to) {
+        *o = ((u16::from(a) * inv + u16::from(b) * w + 128) >> 8) as u8;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn blend_bytes(from: &[u8], to: &[u8], w: u16, out: &mut [u8]) {
+    use std::arch::x86_64::{
+        _mm_add_epi16, _mm_loadu_si128, _mm_mullo_epi16, _mm_packus_epi16, _mm_set1_epi16,
+        _mm_setzero_si128, _mm_srli_epi16, _mm_storeu_si128, _mm_unpackhi_epi8, _mm_unpacklo_epi8,
+    };
+
+    let inv = 256 - w;
+    let (from_chunks, from_rem) = from.as_chunks::<16>();
+    let (to_chunks, to_rem) = to.as_chunks::<16>();
+    let (out_chunks, out_rem) = out.as_chunks_mut::<16>();
+
+    // SAFETY: SSE2 is guaranteed on baseline x86_64 targets; each `[u8; 16]` chunk is
+    // 16 bytes long, so unaligned 128-bit loads and stores stay within bounds.
+    unsafe {
+        let zero = _mm_setzero_si128();
+        let vw = _mm_set1_epi16(w as i16);
+        let vinv = _mm_set1_epi16(inv as i16);
+        let round = _mm_set1_epi16(128);
+
+        for ((o, a), b) in out_chunks.iter_mut().zip(from_chunks).zip(to_chunks) {
+            let va = _mm_loadu_si128(a.as_ptr().cast());
+            let vb = _mm_loadu_si128(b.as_ptr().cast());
+
+            let a_lo = _mm_unpacklo_epi8(va, zero);
+            let b_lo = _mm_unpacklo_epi8(vb, zero);
+            let lo = _mm_srli_epi16::<8>(_mm_add_epi16(
+                _mm_add_epi16(_mm_mullo_epi16(a_lo, vinv), _mm_mullo_epi16(b_lo, vw)),
+                round,
+            ));
+
+            let a_hi = _mm_unpackhi_epi8(va, zero);
+            let b_hi = _mm_unpackhi_epi8(vb, zero);
+            let hi = _mm_srli_epi16::<8>(_mm_add_epi16(
+                _mm_add_epi16(_mm_mullo_epi16(a_hi, vinv), _mm_mullo_epi16(b_hi, vw)),
+                round,
+            ));
+
+            let packed = _mm_packus_epi16(lo, hi);
+            _mm_storeu_si128(o.as_mut_ptr().cast(), packed);
+        }
+    }
+
+    blend_scalar(from_rem, to_rem, w, out_rem);
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn blend_bytes(from: &[u8], to: &[u8], w: u16, out: &mut [u8]) {
+    blend_scalar(from, to, w, out);
+}
+
 /// A noise from 0 to 1 that changes from pixel to pixel without a pattern the eye picks up
-/// (Jimenez's interleaved gradient noise): the dither.
+/// (Jimenez's interleaved gradient noise): the dither. Uses inline non-negative truncation
+/// instead of `floor`/`fract` to avoid `floorf`/`truncf` libm calls on baseline x86-64.
 fn noise(x: u32, y: u32) -> f32 {
     let f = 0.067_110_56 * x as f32 + 0.005_837_15 * y as f32;
-    (52.982_918 * (f - f.floor())).fract()
+    let frac = f - (f as u32) as f32;
+    let t = 52.982_918 * frac;
+    t - (t as u32) as f32
 }
 
 /// `v` as a level, as `v.round().clamp(0.0, 255.0) as u8` gives it (halves up): the float
@@ -465,7 +618,15 @@ pub fn bands(small: &[Rgb], width: u32, height: u32) -> Option<[Rgb; 3]> {
     if width == 0 || height == 0 || small.len() != SMALL * SMALL {
         return None;
     }
-    let grid = grid(small);
+    let g = grid_for(small)?;
+    bands_from_grid(&g, width, height)
+}
+
+/// As `bands`, using an already-built `GRID` × `GRID` grid (`Field::grid` / `grid_for`).
+pub fn bands_from_grid(grid: &[Rgb], width: u32, height: u32) -> Option<[Rgb; 3]> {
+    if width == 0 || height == 0 || grid.len() != GRID * GRID {
+        return None;
+    }
     let [u0, v0, u1, v1] = fit(width, height);
     let columns: Vec<(usize, usize, f32)> = (0..64)
         .map(|i| place((i as f32 + 0.5) * width as f32 / 64.0 - 0.5, width, u0, u1))
@@ -484,6 +645,287 @@ pub fn bands(small: &[Rgb], width: u32, height: u32) -> Option<[Rgb; 3]> {
     }))
 }
 
+fn write_row_scalar(
+    row: &[[f32; 4]; GRID],
+    columns: &[(usize, usize, f32)],
+    x_start: u32,
+    k: u32,
+    px: &mut [[u8; 4]],
+) {
+    for ((offset, &(x0, x1, fx)), p) in columns.iter().enumerate().zip(px) {
+        let (a, b) = (row[x0], row[x1]);
+        let d = noise(x_start + offset as u32, k) - 0.5;
+        for c in 0..3 {
+            p[c] = level(a[c] + (b[c] - a[c]) * fx + d);
+        }
+        p[3] = 255;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn write_row_sse2(
+    row: &[[f32; 4]; GRID],
+    columns: &[(usize, usize, f32)],
+    k: u32,
+    px: &mut [[u8; 4]],
+) {
+    use std::arch::x86_64::{
+        _mm_add_ps, _mm_cvtepi32_ps, _mm_cvtsi128_si32, _mm_cvttps_epi32, _mm_loadu_ps, _mm_max_ps,
+        _mm_min_ps, _mm_mul_ps, _mm_packs_epi32, _mm_packus_epi16, _mm_set1_ps, _mm_setr_ps,
+        _mm_setzero_ps, _mm_setzero_si128, _mm_shuffle_ps, _mm_sub_ps,
+    };
+
+    let (col_chunks, col_rem) = columns.as_chunks::<4>();
+    let (px_chunks, px_rem) = px.as_chunks_mut::<4>();
+
+    // SAFETY: SSE2 is guaranteed on baseline x86_64 targets; every `row[x0]` / `row[x1]` is a
+    // valid `[f32; 4]` (bounds-checked by Rust indexing) and all other operations are on registers.
+    unsafe {
+        let zero_f = _mm_setzero_ps();
+        let zero_i = _mm_setzero_si128();
+        let v255 = _mm_set1_ps(255.0);
+        let half = _mm_set1_ps(0.5);
+        let half_down = _mm_set1_ps(0.5f32.next_down());
+        let kx = _mm_set1_ps(0.067_110_56);
+        let ky = _mm_set1_ps(0.005_837_15 * k as f32);
+        let scale = _mm_set1_ps(52.982_918);
+        let step_x = _mm_set1_ps(4.0);
+        let mut vx = _mm_setr_ps(0.0, 1.0, 2.0, 3.0);
+
+        for (cols, out) in col_chunks.iter().zip(px_chunks.iter_mut()) {
+            let vf = _mm_add_ps(_mm_mul_ps(kx, vx), ky);
+            let vfrac = _mm_sub_ps(vf, _mm_cvtepi32_ps(_mm_cvttps_epi32(vf)));
+            let vt = _mm_mul_ps(scale, vfrac);
+            let vd = _mm_sub_ps(_mm_sub_ps(vt, _mm_cvtepi32_ps(_mm_cvttps_epi32(vt))), half);
+            vx = _mm_add_ps(vx, step_x);
+
+            let d0 = _mm_shuffle_ps::<0x00>(vd, vd);
+            let d1 = _mm_shuffle_ps::<0x55>(vd, vd);
+            let d2 = _mm_shuffle_ps::<0xAA>(vd, vd);
+            let d3 = _mm_shuffle_ps::<0xFF>(vd, vd);
+
+            for ((&(x0, x1, fx), d_vec), dst) in
+                cols.iter().zip([d0, d1, d2, d3]).zip(out.iter_mut())
+            {
+                let va = _mm_loadu_ps(row[x0].as_ptr());
+                let vb = _mm_loadu_ps(row[x1].as_ptr());
+                let v = _mm_add_ps(
+                    _mm_add_ps(va, _mm_mul_ps(_mm_sub_ps(vb, va), _mm_set1_ps(fx))),
+                    d_vec,
+                );
+                let clamped = _mm_min_ps(_mm_max_ps(v, zero_f), v255);
+                let rounded = _mm_cvttps_epi32(_mm_add_ps(clamped, half_down));
+                let packed = _mm_packus_epi16(_mm_packs_epi32(rounded, rounded), zero_i);
+                let four = (_mm_cvtsi128_si32(packed) as u32) | 0xFF00_0000;
+                *dst = four.to_le_bytes();
+            }
+        }
+    }
+
+    let rem_x = (col_chunks.len() * 4) as u32;
+    write_row_scalar(row, col_rem, rem_x, k, px_rem);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn write_row(row: &[[f32; 4]; GRID], columns: &[(usize, usize, f32)], k: u32, px: &mut [[u8; 4]]) {
+    write_row_sse2(row, columns, k, px);
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn write_row(row: &[[f32; 4]; GRID], columns: &[(usize, usize, f32)], k: u32, px: &mut [[u8; 4]]) {
+    write_row_scalar(row, columns, 0, k, px);
+}
+
+/// Persistent worker pool backing multi-threaded `rows` bakes (`IN_FRAME` concurrency: main
+/// thread runs slice 0, `BAKE_WORKERS` persistent workers run slices 1..`IN_FRAME` in parallel).
+/// Workers stay parked on a condvar with zero idle CPU between calls, eliminating per-track-switch
+/// OS thread spawn/join latency.
+const BAKE_WORKERS: usize = IN_FRAME - 1;
+
+#[derive(Clone, Copy)]
+struct BakeJob {
+    grid_ptr: *const Rgb,
+    grid_len: usize,
+    columns_ptr: *const (usize, usize, f32),
+    columns_len: usize,
+    v0: f32,
+    v1: f32,
+    layout: Layout,
+    line: usize,
+}
+
+#[derive(Clone, Copy)]
+struct BakeSlice {
+    first: usize,
+    out_ptr: *mut u8,
+    out_len: usize,
+}
+
+// SAFETY: `BakeJob` only holds pointers into caller-owned immutable slices (`grid` and `columns`)
+// whose lifetimes strictly outlive every worker execution because `rows` holds `caller_lock` and
+// blocks in `WaitGuard::drop` until `remaining == 0` on both normal return and unwind.
+unsafe impl Send for BakeJob {}
+
+// SAFETY: `BakeSlice` holds a pointer to a disjoint mutable subslice of the caller's `out` buffer
+// that strictly outlives the worker execution via `WaitGuard::drop` under `caller_lock`.
+unsafe impl Send for BakeSlice {}
+
+struct BakeState {
+    generation: u64,
+    remaining: usize,
+    panicked: bool,
+    job: Option<BakeJob>,
+    slices: [Option<BakeSlice>; BAKE_WORKERS],
+}
+
+struct BakeShared {
+    state: Mutex<BakeState>,
+    work_cv: Condvar,
+    done_cv: Condvar,
+}
+
+struct BakePool {
+    caller_lock: Mutex<()>,
+    shared: Arc<BakeShared>,
+    active_workers: usize,
+}
+
+impl BakePool {
+    fn global() -> &'static BakePool {
+        static POOL: OnceLock<BakePool> = OnceLock::new();
+        POOL.get_or_init(BakePool::new)
+    }
+
+    fn new() -> BakePool {
+        let shared = Arc::new(BakeShared {
+            state: Mutex::new(BakeState {
+                generation: 0,
+                remaining: 0,
+                panicked: false,
+                job: None,
+                slices: [None; BAKE_WORKERS],
+            }),
+            work_cv: Condvar::new(),
+            done_cv: Condvar::new(),
+        });
+        let mut active_workers = 0;
+        for i in 0..BAKE_WORKERS {
+            let slot = active_workers;
+            let shared_w = shared.clone();
+            let name = format!("featherplay-bake-{}", i + 1);
+            let spawned = std::thread::Builder::new().name(name).spawn(move || {
+                let mut seen_gen = 0u64;
+                loop {
+                    let work = {
+                        let mut guard = shared_w.state.lock().unwrap_or_else(|p| p.into_inner());
+                        while guard.generation == seen_gen {
+                            guard = shared_w
+                                .work_cv
+                                .wait(guard)
+                                .unwrap_or_else(|p| p.into_inner());
+                        }
+                        seen_gen = guard.generation;
+                        let slice = guard.slices[slot].take();
+                        slice.and_then(|s| guard.job.map(|j| (j, s)))
+                    };
+                    let Some((job, slice)) = work else {
+                        continue;
+                    };
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        // SAFETY: caller holds `caller_lock` and blocks in `WaitGuard::drop`
+                        // until `remaining == 0`; `grid` is an immutable slice valid for this job.
+                        let grid =
+                            unsafe { std::slice::from_raw_parts(job.grid_ptr, job.grid_len) };
+                        // SAFETY: `columns` is an immutable slice on the caller's stack valid
+                        // until `WaitGuard::drop` observes `remaining == 0`.
+                        let columns =
+                            unsafe { std::slice::from_raw_parts(job.columns_ptr, job.columns_len) };
+                        // SAFETY: `out` is a disjoint mutable subslice of the caller's output
+                        // buffer (from `chunks_mut`) valid until `WaitGuard::drop` finishes.
+                        let out =
+                            unsafe { std::slice::from_raw_parts_mut(slice.out_ptr, slice.out_len) };
+                        bake_slice(
+                            grid,
+                            columns,
+                            job.v0,
+                            job.v1,
+                            &job.layout,
+                            job.line,
+                            slice.first,
+                            out,
+                        );
+                    }));
+                    let mut guard = shared_w.state.lock().unwrap_or_else(|p| p.into_inner());
+                    if res.is_err() {
+                        guard.panicked = true;
+                    }
+                    guard.remaining -= 1;
+                    if guard.remaining == 0 {
+                        shared_w.done_cv.notify_one();
+                    }
+                }
+            });
+            if spawned.is_ok() {
+                active_workers += 1;
+            }
+        }
+        BakePool {
+            caller_lock: Mutex::new(()),
+            shared,
+            active_workers,
+        }
+    }
+}
+
+/// Ensures every dispatched worker has finished touching borrowed buffers before `rows` returns
+/// or unwinds.
+struct WaitGuard<'a> {
+    shared: &'a BakeShared,
+    panicked: &'a mut bool,
+}
+
+impl Drop for WaitGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
+        while guard.remaining > 0 {
+            guard = self
+                .shared
+                .done_cv
+                .wait(guard)
+                .unwrap_or_else(|p| p.into_inner());
+        }
+        guard.job = None;
+        guard.slices = [None; BAKE_WORKERS];
+        *self.panicked = guard.panicked;
+        guard.panicked = false;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bake_slice(
+    grid: &[Rgb],
+    columns: &[(usize, usize, f32)],
+    v0: f32,
+    v1: f32,
+    l: &Layout,
+    line: usize,
+    first: usize,
+    out: &mut [u8],
+) {
+    // Pre-scaled by 255.0 in BGRA lane order once per row.
+    let mut row = [[0f32; 4]; GRID];
+    for (k, bytes) in (first as u32..).zip(out.chunks_exact_mut(line)) {
+        let middle = ((k * l.block) as f32 + (l.block - 1) as f32 / 2.0).min((l.height - 1) as f32);
+        let (y0, y1, fy) = place(middle, l.height, v0, v1);
+        for (i, c) in row.iter_mut().enumerate() {
+            let m = mix(grid[y0 * GRID + i], grid[y1 * GRID + i], fy);
+            *c = [m[2] * 255.0, m[1] * 255.0, m[0] * 255.0, 255.0];
+        }
+        let px = bytes.as_chunks_mut::<4>().0;
+        write_row(&row, columns, k, px);
+    }
+}
+
 /// The grid's `region` scaled to the page, bilinear, at each block's middle row, the columns
 /// centred on the page's; dithered and rounded to opaque BGRA in `out`. On `threads` threads,
 /// each a run of rows (the same bytes on any number).
@@ -494,73 +936,123 @@ fn rows(grid: &[Rgb], region: [f32; 4], l: &Layout, out: &mut [u8], threads: usi
         .map(|x| place(x as f32 - half, l.width, u0, u1))
         .collect();
     let line = l.row_width() as usize * 4;
-    let run = (l.rows() as usize).div_ceil(threads.max(1)).max(1);
-    let part = |first: usize, out: &mut [u8]| {
-        let mut row = [[0f32; 3]; GRID];
-        for (k, bytes) in (first as u32..).zip(out.chunks_exact_mut(line)) {
-            let middle =
-                ((k * l.block) as f32 + (l.block - 1) as f32 / 2.0).min((l.height - 1) as f32);
-            let (y0, y1, fy) = place(middle, l.height, v0, v1);
-            for (i, c) in row.iter_mut().enumerate() {
-                *c = mix(grid[y0 * GRID + i], grid[y1 * GRID + i], fy);
-            }
-            let px = bytes.as_chunks_mut::<4>().0;
-            for ((x, &(x0, x1, fx)), p) in columns.iter().enumerate().zip(px) {
-                let (a, b) = (row[x0], row[x1]);
-                let d = noise(x as u32, k) - 0.5;
-                for c in 0..3 {
-                    p[2 - c] = level((a[c] + (b[c] - a[c]) * fx) * 255.0 + d);
-                }
-                p[3] = 255;
-            }
-        }
-    };
+    if threads <= 1 || l.rows() <= 1 {
+        bake_slice(grid, &columns, v0, v1, l, line, 0, out);
+        return;
+    }
+    let pool = BakePool::global();
+    let max_threads = (pool.active_workers + 1).min(threads).min(IN_FRAME);
+    if max_threads <= 1 {
+        bake_slice(grid, &columns, v0, v1, l, line, 0, out);
+        return;
+    }
+    let run = (l.rows() as usize).div_ceil(max_threads).max(1);
     let mut runs = out.chunks_mut(run * line);
     let Some(own) = runs.next() else { return };
-    std::thread::scope(|s| {
-        for (i, rest) in runs.enumerate() {
-            let part = &part;
-            s.spawn(move || part((i + 1) * run, rest));
-        }
-        part(0, own);
-    });
+
+    let mut slices = [None; BAKE_WORKERS];
+    let mut dispatched = 0usize;
+    for (i, rest) in runs.enumerate() {
+        slices[i] = Some(BakeSlice {
+            first: (i + 1) * run,
+            out_ptr: rest.as_mut_ptr(),
+            out_len: rest.len(),
+        });
+        dispatched += 1;
+    }
+    if dispatched == 0 {
+        bake_slice(grid, &columns, v0, v1, l, line, 0, own);
+        return;
+    }
+
+    let _caller = pool.caller_lock.lock().unwrap_or_else(|p| p.into_inner());
+    let mut worker_panicked = false;
+    {
+        let mut guard = pool.shared.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.job = Some(BakeJob {
+            grid_ptr: grid.as_ptr(),
+            grid_len: grid.len(),
+            columns_ptr: columns.as_ptr(),
+            columns_len: columns.len(),
+            v0,
+            v1,
+            layout: *l,
+            line,
+        });
+        guard.slices = slices;
+        guard.remaining = dispatched;
+        guard.panicked = false;
+        guard.generation = guard.generation.wrapping_add(1);
+        drop(guard);
+        let _wait = WaitGuard {
+            shared: &pool.shared,
+            panicked: &mut worker_panicked,
+        };
+        pool.shared.work_cv.notify_all();
+        bake_slice(grid, &columns, v0, v1, l, line, 0, own);
+    }
+    drop(_caller);
+    if worker_panicked {
+        panic!("backdrop bake worker panicked");
+    }
+}
+
+/// Cuts the two strips at the lines' top and bottom edges from the page as the bank draws it,
+/// directly into caller-provided RGBA buffers via `build(width, height, fill)`. Each `fill`
+/// writes `width * height * 4` premultiplied RGBA bytes when both dimensions are non-zero.
+pub fn strips_with<T>(
+    layout: &Layout,
+    bank: &[u8],
+    l: Lines,
+    mut build: impl FnMut(u32, u32, &mut dyn FnMut(&mut [u8])) -> T,
+) -> (T, T) {
+    let (width, height) = (layout.width, layout.height);
+    let x0 = l.x.min(width);
+    let w = l.w.min(width - x0);
+    let e = l.edge.min(l.h / 2);
+    let mut cut = |y0: u32, top: bool| {
+        let y0 = y0.min(height);
+        let h = e.min(height - y0);
+        let strip_w = if h > 0 { w } else { 0 };
+        let mut fill = |out: &mut [u8]| {
+            if strip_w == 0 || h == 0 {
+                return;
+            }
+            let (row_w, n) = (layout.row_width() as usize, strip_w as usize);
+            let rows = bank.as_chunks::<4>().0;
+            for (r, line) in (0..h).zip(out.as_chunks_mut::<4>().0.chunks_exact_mut(n)) {
+                // Opaque at the lyrics' edge, clear `e` pixels in.
+                let t = (r as f32 + 0.5) / e as f32;
+                let alpha = if top { 1.0 - t } else { t };
+                // Each level premultiplied once a row, not for each pixel. `w` stops short of the
+                // page's right edge, so the row's pixels are the bank's from its column on, as
+                // `at` reads them.
+                let times: [u8; 256] = std::array::from_fn(|v| level(v as f32 * alpha));
+                let a = level(alpha * 255.0);
+                let (row, from) = layout.source((y0 + r).min(height.saturating_sub(1)));
+                let start = row as usize * row_w + (x0 + from) as usize;
+                for (p, &[b, g, red, _]) in line.iter_mut().zip(&rows[start..start + n]) {
+                    *p = [times[red as usize], times[g as usize], times[b as usize], a];
+                }
+            }
+        };
+        build(strip_w, h, &mut fill)
+    };
+    (cut(l.y, true), cut((l.y + l.h).saturating_sub(e), false))
 }
 
 /// The two strips at the lines' top and bottom edges, cut from the page as the bank draws it,
 /// in RGBA. Empty ones for lines outside the page.
 pub fn strips(layout: &Layout, bank: &[u8], l: Lines) -> (Strip, Strip) {
-    let (width, height) = (layout.width, layout.height);
-    let x0 = l.x.min(width);
-    let w = l.w.min(width - x0);
-    let e = l.edge.min(l.h / 2);
-    let cut = |y0: u32, top: bool| {
-        let y0 = y0.min(height);
-        let h = e.min(height - y0);
-        let mut out = vec![0; w as usize * h as usize * 4];
-        let (row_w, n) = (layout.row_width() as usize, w as usize);
-        let rows = bank.as_chunks::<4>().0;
-        for (r, line) in (0..h).zip(out.as_chunks_mut::<4>().0.chunks_exact_mut(n)) {
-            // Opaque at the lyrics' edge, clear `e` pixels in.
-            let t = (r as f32 + 0.5) / e as f32;
-            let alpha = if top { 1.0 - t } else { t };
-            // Each level premultiplied once a row, not for each pixel. `w` stops short of the
-            // page's right edge, so the row's pixels are the bank's from its column on, as
-            // `at` reads them.
-            let times: [u8; 256] = std::array::from_fn(|v| level(v as f32 * alpha));
-            let a = level(alpha * 255.0);
-            let (row, from) = layout.source((y0 + r).min(height.saturating_sub(1)));
-            let start = row as usize * row_w + (x0 + from) as usize;
-            for (p, &[b, g, red, _]) in line.iter_mut().zip(&rows[start..start + n]) {
-                *p = [times[red as usize], times[g as usize], times[b as usize], a];
-            }
-        }
+    strips_with(layout, bank, l, |width, height, fill| {
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        fill(&mut pixels);
         Strip {
-            width: if h > 0 { w } else { 0 },
-            height: h,
-            pixels: out,
+            width,
+            height,
+            pixels,
         }
-    };
-    (cut(l.y, true), cut((l.y + l.h).saturating_sub(e), false))
+    })
 }
 
 #[cfg(test)]
@@ -816,7 +1308,10 @@ mod tests {
     /// the picture (a wide page and a tall one), of the bands and of the side tab's panel.
     /// With `--no-capture` it prints each worst contrast (playing, to come, sung).
     #[test]
-    #[allow(clippy::print_stdout)]
+    #[allow(
+        clippy::print_stdout,
+        reason = "prints each cover's worst contrast when run with --no-capture"
+    )]
     fn the_five_kinds_of_cover_keep_the_lyrics_floors() {
         for (name, cover) in kinds() {
             let seen = assert_floors(name, &fields(&cover).expect("fields"));
@@ -888,6 +1383,84 @@ mod tests {
         assert_eq!(level(f32::NAN), 0);
     }
 
+    #[test]
+    fn noise_matches_libm_across_screen_coords() {
+        let old = |x: u32, y: u32| {
+            let f = 0.067_110_56 * x as f32 + 0.005_837_15 * y as f32;
+            (52.982_918 * (f - f.floor())).fract()
+        };
+        for y in (0..=256).chain([540, 1080, 2160, 4319, 4320, 8192]) {
+            for x in (0..=512).chain([1919, 1920, 3839, 3840, 3856, 7680, 8191, 8192]) {
+                assert_eq!(
+                    noise(x, y).to_bits(),
+                    old(x, y).to_bits(),
+                    "noise mismatch at ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn rows_sse2_matches_scalar_bit_for_bit() {
+        let [dark, light] = fields(&kinds()[2].1).expect("fields");
+        for f in [&dark, &light] {
+            for (w, h) in [(1, 1), (3, 2), (7, 5), (13, 9), (1200, 750), (3840, 2160)] {
+                let l = Layout::for_page(w, h);
+                let [u0, v0, u1, v1] = fit(l.width, l.height);
+                let half = (l.pad / 2) as f32;
+                let columns: Vec<(usize, usize, f32)> = (0..l.row_width())
+                    .map(|x| place(x as f32 - half, l.width, u0, u1))
+                    .collect();
+                let mut row = [[0f32; 4]; GRID];
+                let mut sse = vec![[0u8; 4]; columns.len()];
+                let mut scalar = vec![[0u8; 4]; columns.len()];
+                for k in [0, 1, l.rows() / 2, l.rows().saturating_sub(1)] {
+                    let middle = ((k * l.block) as f32 + (l.block - 1) as f32 / 2.0)
+                        .min((l.height - 1) as f32);
+                    let (y0, y1, fy) = place(middle, l.height, v0, v1);
+                    for (i, c) in row.iter_mut().enumerate() {
+                        let m = mix(f.grid[y0 * GRID + i], f.grid[y1 * GRID + i], fy);
+                        *c = [m[2] * 255.0, m[1] * 255.0, m[0] * 255.0, 255.0];
+                    }
+                    write_row_sse2(&row, &columns, k, &mut sse);
+                    write_row_scalar(&row, &columns, 0, k, &mut scalar);
+                    assert_eq!(sse, scalar, "{w}x{h} row {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn field_retains_cached_grid_for_bands_and_bake() {
+        let [dark, light] = fields(&kinds()[2].1).expect("fields");
+        for f in [&dark, &light] {
+            let cached = grid_for(&f.small).expect("cached grid");
+            assert!(
+                Arc::ptr_eq(&cached, &f.grid),
+                "grid_for must reuse Field::grid"
+            );
+            assert_eq!(
+                bands_from_grid(&f.grid, 1600, 1000),
+                super::bands(&f.small, 1600, 1000)
+            );
+            let layout = Layout::for_page(320, 180);
+            let size = layout.row_width() as usize * layout.rows() as usize * 4;
+            let (mut a, mut b) = (vec![0u8; size], vec![0u8; size]);
+            bake_into_from_grid(&f.grid, layout, 1, &mut a).expect("from grid");
+            bake_into(
+                &Request {
+                    small: &f.small,
+                    layout,
+                    threads: 1,
+                },
+                &mut b,
+            )
+            .expect("from request");
+            assert_eq!(a, b);
+        }
+    }
+
     /// The bank is opaque, a row for every block down the page and the pad wider, the same
     /// made on several threads; the cover's colours stay where they were on the page.
     #[test]
@@ -913,6 +1486,44 @@ mod tests {
         assert!(bake(&dark, (0, 10)).is_none());
         assert_eq!(Layout::for_page(3840, 2160).block, 8);
         assert_eq!(Layout::for_page(200, 120).block, 1);
+    }
+
+    #[test]
+    fn persistent_bake_pool_matches_single_thread_across_repeated_and_concurrent_calls() {
+        let [dark, light] = fields(&kinds()[2].1).expect("fields");
+        let l = Layout::for_page(1200, 750);
+        let len = l.row_width() as usize * l.rows() as usize * 4;
+        let mut expected_dark = vec![0u8; len];
+        let mut expected_light = vec![0u8; len];
+        bake_into_from_grid(&dark.grid, l, 1, &mut expected_dark).expect("dark 1t");
+        bake_into_from_grid(&light.grid, l, 1, &mut expected_light).expect("light 1t");
+
+        // Repeated calls with varying thread counts reuse the same persistent worker pool.
+        for threads in [2, 3, IN_FRAME, IN_FRAME + 4, 2, IN_FRAME] {
+            let mut got = vec![0u8; len];
+            bake_into_from_grid(&dark.grid, l, threads, &mut got).expect("dark mt");
+            assert_eq!(got, expected_dark, "threads={threads}");
+        }
+
+        // Concurrent callers serialize cleanly through the pool and match single-threaded output.
+        std::thread::scope(|s| {
+            let h1 = s.spawn(|| {
+                let mut got = vec![0u8; len];
+                for _ in 0..4 {
+                    bake_into_from_grid(&dark.grid, l, IN_FRAME, &mut got).expect("h1");
+                    assert_eq!(got, expected_dark);
+                }
+            });
+            let h2 = s.spawn(|| {
+                let mut got = vec![0u8; len];
+                for _ in 0..4 {
+                    bake_into_from_grid(&light.grid, l, IN_FRAME, &mut got).expect("h2");
+                    assert_eq!(got, expected_light);
+                }
+            });
+            h1.join().expect("h1");
+            h2.join().expect("h2");
+        });
     }
 
     /// Drawn from its rows, the page is the field within a level or two of a picture made
@@ -954,6 +1565,26 @@ mod tests {
     }
 
     #[test]
+    fn blend_into_matches_the_scalar_rounding_for_every_weight() {
+        let from: Vec<u8> = (0..79)
+            .map(|i| [0, 1, 2, 127, 128, 254, 255, (i * 37) as u8][i % 8])
+            .collect();
+        let to: Vec<u8> = (0..79)
+            .map(|i| [255, 254, 128, 127, 2, 1, 0, (i * 83 + 19) as u8][i % 8])
+            .collect();
+        let mut got = vec![0u8; from.len()];
+        let mut want = vec![0u8; from.len()];
+        for w in 0..=256u16 {
+            let t = f32::from(w) / 256.0;
+            blend_into(&from, &to, t, &mut got).expect("same length");
+            blend_scalar(&from, &to, w, &mut want);
+            assert_eq!(got, want, "weight {w}");
+        }
+        assert!(blend_into(&from, &to[..10], 0.5, &mut got).is_none());
+        assert!(blend_into(&[], &[], 0.5, &mut []).is_some());
+    }
+
+    #[test]
     fn the_strips_are_the_picture_where_the_lines_end_fading_inward() {
         let [dark, _] = fields(&kinds()[2].1).expect("fields");
         let lines = Lines {
@@ -989,8 +1620,11 @@ mod tests {
     /// drew), Skia scaling a picture an eighth the size, and the 128 bands. A measurement
     /// (ignored): run it optimised, with `--run-ignored only --no-capture`.
     #[test]
-    #[ignore]
-    #[allow(clippy::print_stdout)]
+    #[ignore = "a measurement; run with --run-ignored only --no-capture"]
+    #[allow(
+        clippy::print_stdout,
+        reason = "measurement test prints timing results"
+    )]
     fn what_the_field_costs() {
         use i_slint_renderer_skia::skia_safe as sk;
         fn best(n: usize, f: &mut dyn FnMut()) -> f64 {
@@ -1144,8 +1778,11 @@ mod tests {
     /// picture's rows (`super::bands`) and for the field's own stops. A measurement (ignored):
     /// `--run-ignored only --no-capture`.
     #[test]
-    #[ignore]
-    #[allow(clippy::print_stdout)]
+    #[ignore = "a measurement; run with --run-ignored only --no-capture"]
+    #[allow(
+        clippy::print_stdout,
+        reason = "measurement test prints band-to-field deltas"
+    )]
     fn how_far_the_bands_are_from_the_field() {
         let (w, h) = (1568, 900);
         for (name, cover) in kinds() {
@@ -1207,80 +1844,79 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(48))]
 
-        /// Whatever the cover, in either theme, each line keeps its floor against every pixel
-        /// of the picture as drawn, of the bands and of the side tab's panel.
+        /// Whatever the cover, in either theme, every surface that sits on its field keeps its
+        /// contrast floors:
+        /// - Lyrics: each line keeps its floor against every pixel of the picture as drawn, of
+        ///   the bands and of the side tab's panel.
+        /// - Home's band (`ui/pages/home/hero.slint`, `BandField`): dimmed 20 % toward black in
+        ///   the dark theme (`#00000033`), keeping 4.5 for primary text, second lines, and a
+        ///   hovered Up next row's second line (`Theme.panel-hover`).
+        /// - The player bar (`ui/bottom_bar.slint`, `BarField`): toned as `Theme.on-field-tone`
+        ///   (30 % toward black on dark, 50 % toward white on light), keeping 4.5 for title/time
+        ///   at rest and hovered and 3.0 for pressed icons, seek rail and cover accent.
+        /// - Now playing's Up next card (`Theme.float-card`): the field's mean toned the same
+        ///   way, keeping 4.5 for text and second lines at rest, hovered, current, playing
+        ///   hovered, and on the selected tab pill.
         #[test]
-        fn every_cover_keeps_the_lyrics_floors(cover in cover()) {
-            let fields = fields(&cover).expect("fields");
-            for f in &fields {
+        fn every_cover_keeps_all_field_contrast_floors(cover in cover()) {
+            let [dark, light] = fields(&cover).expect("fields");
+            let (pd, pl) = colour::palettes_for(colour::dominant(&cover));
+            for (f, accent, is_dark) in [(&dark, pd.accent, true), (&light, pl.accent, false)] {
                 let b = bake(f, (96, 60)).expect("baked");
+
+                // 1. Lyrics floors on picture, bands, and panel ground.
                 for (w, on) in [
                     (worst(&f.ink, pixels(&b)), "picture"),
                     (
-                        worst(&f.ink, bands(f).chain(page_bands(f, (96, 60))).chain([f.ink.ground])),
+                        worst(
+                            &f.ink,
+                            bands(f)
+                                .chain(page_bands(f, (96, 60)))
+                                .chain([f.ink.ground]),
+                        ),
                         "bands",
                     ),
                 ] {
                     for k in 0..3 {
-                        prop_assert!(w[k] >= FLOORS[k], "{} ink {} at {}", on, k, w[k]);
+                        prop_assert!(
+                            w[k] >= FLOORS[k],
+                            "lyrics dark={} {} ink {} at {}",
+                            is_dark,
+                            on,
+                            k,
+                            w[k]
+                        );
                     }
                 }
-            }
-        }
 
-        /// Home's band on the field (`ui/pages/home/hero.slint`, `BandField`): dimmed 20 %
-        /// toward black in the dark theme (its `colorize`, #00000033), as it is in the light
-        /// one. Over every pixel of the picture, more than the band shows: its text (white,
-        /// or the playing ink), its second lines (the ink's `next`), and the second line on a
-        /// hovered Up next row (`Theme.panel-hover`) keep 4.5.
-        #[test]
-        fn home_band_keeps_its_floors_on_the_field(cover in cover()) {
-            let [dark, light] = fields(&cover).expect("fields");
-            for (f, is_dark) in [(&dark, true), (&light, false)] {
-                let b = bake(f, (96, 60)).expect("baked");
-                let (text, over, hover) = if is_dark {
+                // 2. Home's band on the field.
+                let (band_text, band_over, band_hover) = if is_dark {
                     (hex(0xFFFFFF), hex(0xFFFFFF), 0x1F as f32 / 255.0)
                 } else {
                     (f.ink.current, hex(0x000000), 0x12 as f32 / 255.0)
                 };
                 let dim = if is_dark { 0x33 as f32 / 255.0 } else { 0.0 };
                 for p in pixels(&b).map(|p| colour::over(hex(0x000000), dim, p)) {
-                    let hovered = colour::over(over, hover, p);
+                    let hovered = colour::over(band_over, band_hover, p);
                     for (what, ink, under) in [
-                        ("text", text, p),
+                        ("text", band_text, p),
                         ("second line", f.ink.next, p),
                         ("hovered row's second line", f.ink.next, hovered),
                     ] {
                         let c = contrast(ink, under);
-                        prop_assert!(c >= 4.5, "dark={} {}: {}", is_dark, what, c);
+                        prop_assert!(c >= 4.5, "home band dark={} {}: {}", is_dark, what, c);
                     }
                 }
-            }
-        }
 
-        /// The player bar on the field (`ui/bottom_bar.slint`, `BarField`): the slice under it
-        /// on Now playing, toned as `Theme.on-field-tone` has it (30 % toward black in the dark
-        /// theme, 50 % toward white in the light one). Over every pixel of the picture, more than the
-        /// bar shows, at rest and under a button's hover or press (`Theme.hover`,
-        /// `Theme.pressed`): the title (white, or the playing ink) and the times and the artist
-        /// (the ink's `next`) keep 4.5 at rest and hovered, the icons (`next`, the title's ink
-        /// while hovered) 3.0 pressed too, and the seek line's rail (the ink's `past`) 3.0. The
-        /// accent the cover gives (the play button, the seek line's fill, a lit toggle) keeps
-        /// 3.0 against it.
-        #[test]
-        fn the_bar_keeps_its_floors_on_the_field(cover in cover()) {
-            let [dark, light] = fields(&cover).expect("fields");
-            let (pd, pl) = colour::palettes_for(colour::dominant(&cover));
-            for (f, accent, is_dark) in [(&dark, pd.accent, true), (&light, pl.accent, false)] {
-                let b = bake(f, (96, 60)).expect("baked");
-                let (title, over, hover, press) = if is_dark {
+                // 3. The player bar on the field.
+                let (title, bar_over, bar_hover, bar_press) = if is_dark {
                     (hex(0xFFFFFF), hex(0xFFFFFF), 0x17, 0x33)
                 } else {
                     (f.ink.current, hex(0x000000), 0x12, 0x2B)
                 };
                 for p in pixels(&b).map(|p| toned(p, is_dark)) {
-                    let hovered = colour::over(over, hover as f32 / 255.0, p);
-                    let pressed = colour::over(over, press as f32 / 255.0, p);
+                    let hovered = colour::over(bar_over, bar_hover as f32 / 255.0, p);
+                    let pressed = colour::over(bar_over, bar_press as f32 / 255.0, p);
                     for (what, ink, under, floor) in [
                         ("title", title, p, 4.5),
                         ("hovered title", title, hovered, 4.5),
@@ -1292,27 +1928,17 @@ mod tests {
                         ("accent", accent, p, 3.0),
                     ] {
                         let c = contrast(ink, under);
-                        prop_assert!(c >= floor, "dark={} {}: {}", is_dark, what, c);
+                        prop_assert!(c >= floor, "bar dark={} {}: {}", is_dark, what, c);
                     }
                 }
-            }
-        }
 
-        /// Now playing's Up next card (`Theme.float-card`): the field's mean, toned as the bar's
-        /// field is. Its text (`Theme.text1`) and its second and third levels (`Theme.text2` and
-        /// `text3` on Now playing, the ink's `next`) keep 4.5 on a row at rest, hovered
-        /// (`Theme.hover`), the current song's (`Theme.selected`), the playing row
-        /// (`Theme.playing-row`) hovered, and the text on the selected tab (`Theme.tab-pill`).
-        #[test]
-        fn the_up_next_card_keeps_its_floors(cover in cover()) {
-            let [dark, light] = fields(&cover).expect("fields");
-            for (f, is_dark) in [(&dark, true), (&light, false)] {
-                let (text, over, [hover, selected, playing, pill]) = if is_dark {
+                // 4. Now playing's Up next card.
+                let (card_text, card_over, [hover, selected, playing, pill]) = if is_dark {
                     (hex(0xFFFFFF), hex(0xFFFFFF), [0x17, 0x21, 0x0F, 0x1F])
                 } else {
                     (hex(0x0F0F0F), hex(0x000000), [0x12, 0x1A, 0x0A, 0x12])
                 };
-                let veil = |a: u32, p| colour::over(over, a as f32 / 255.0, p);
+                let veil = |a: u32, p| colour::over(card_over, a as f32 / 255.0, p);
                 let card = toned(f.ink.ground, is_dark);
                 for (what, under) in [
                     ("at rest", card),
@@ -1321,9 +1947,16 @@ mod tests {
                     ("playing, hovered", veil(hover, veil(playing, card))),
                     ("on the tab", veil(pill, card)),
                 ] {
-                    for (level, ink) in [("text", text), ("second line", f.ink.next)] {
+                    for (level, ink) in [("text", card_text), ("second line", f.ink.next)] {
                         let c = contrast(ink, under);
-                        prop_assert!(c >= 4.5, "dark={} {} {}: {}", is_dark, level, what, c);
+                        prop_assert!(
+                            c >= 4.5,
+                            "up next card dark={} {} {}: {}",
+                            is_dark,
+                            level,
+                            what,
+                            c
+                        );
                     }
                 }
             }

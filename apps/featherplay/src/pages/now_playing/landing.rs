@@ -1,11 +1,16 @@
-//! A new song lands on Now playing in one frame: its art and its colours (the field, the
-//! glow and shadow round the cover, the card's and the bar's tints, the lyrics' inks) come
-//! from two loads that finish apart, so while the page shows, whichever comes first is held
-//! until the other is in, and both are set in the same frame. Nothing fades: the field can't
-//! (a translucent picture over a 4K page costs 15-19 ms a frame), so nothing round it does
-//! either. Meanwhile the page shows all of the last song. Off the page each is set as it
-//! comes. One that waits longer than `WAIT` (art that failed, colours that never come) lands
-//! alone.
+//! A new song lands on Now playing in one frame when it can: its art and its colours (the
+//! field, the glow and shadow round the cover, the card's and the bar's tints, the lyrics'
+//! inks) come from two loads that finish apart, so while the page shows, whichever comes first
+//! is held until the other is in, and both are set in the same frame. Nothing fades: the field
+//! can't (a translucent picture over a 4K page costs 15-19 ms a frame), so nothing round it
+//! does either. Off the page each is set as it comes.
+//!
+//! The wait is short (`WAIT`), so the last song's cover never stays up for long: a cover in
+//! the memory cache lands with its colours, but one that must be downloaded (a cold cover)
+//! usually misses it. The colours land alone then, with the largest copy of the new cover
+//! already in memory (the bar's, an Up next row's) or the empty cover, and the art swaps in
+//! when it arrives (`art_in`), a frame of its own. Art that waits longer than `WAIT` for
+//! colours that never come lands alone too.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,8 +21,9 @@ use slint::{ComponentHandle, Image, Timer};
 use crate::app::Ctx;
 use crate::ui::NowPlayingData;
 
-/// The longest the first of the two waits for the second.
-const WAIT: Duration = Duration::from_millis(500);
+/// The longest the first of the two waits for the second. Short (it was 500 ms until the
+/// 2026-12-08 round): a cold cover's download no longer keeps the last song's art on screen.
+const WAIT: Duration = Duration::from_millis(120);
 
 /// Sets a song's colours (`follow`).
 pub type Colours = Box<dyn FnOnce(&Rc<Ctx>)>;
@@ -46,6 +52,8 @@ fn page_shown(ctx: &Ctx) -> bool {
 /// The art of the cover at `url` is in.
 pub fn art_in(ctx: &Rc<Ctx>, url: &str, art: Image) {
     if !page_shown(ctx) || STATE.with(|s| s.borrow().colours == url) {
+        // Another cover's art still held would land over this one when its wait ran out.
+        STATE.with(|s| hold_for(&mut s.borrow_mut(), url));
         set_art(ctx, url, art);
         return;
     }
@@ -111,20 +119,30 @@ fn set_colours(ctx: &Rc<Ctx>, url: &str, colours: Colours) {
     STATE.with(|s| s.borrow_mut().colours = url.to_owned());
 }
 
-/// The second may not come: whatever is held lands alone after `WAIT`.
+/// The second may not come in time: whatever is held lands after `WAIT`. When colours land
+/// without the full-size art yet, never leave the previous song's cover on screen: show any
+/// already-cached smaller cover for `url` (such as its Up next / bar thumbnail) or the empty
+/// placeholder until the full-size image arrives and hot-swaps in via `art_in`.
 fn wait(ctx: &Rc<Ctx>) {
     let c = ctx.clone();
     WAITING.with(|t| {
         t.start(slint::TimerMode::SingleShot, WAIT, move || {
-            let (url, art, colours) = STATE.with(|s| {
+            let (url, art, colours, stale_art) = STATE.with(|s| {
                 let mut s = s.borrow_mut();
-                (s.url.clone(), s.held_art.take(), s.held_colours.take())
+                let url = s.url.clone();
+                let art = s.held_art.take();
+                let colours = s.held_colours.take();
+                let stale_art = !url.is_empty() && s.art != url;
+                (url, art, colours, stale_art)
             });
             if let Some(colours) = colours {
                 set_colours(&c, &url, colours);
             }
             if let Some(art) = art {
                 set_art(&c, &url, art);
+            } else if stale_art {
+                let preview = c.covers.cached_largest(&url).unwrap_or_default();
+                set_art(&c, &url, preview);
             }
         })
     });

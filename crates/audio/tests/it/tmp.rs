@@ -1,27 +1,27 @@
 //! Startup cleanup of `{cache}/tmp`: only the engine's own leftovers go.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use featherplay_audio::clear_stale_temp;
 
-/// A fresh folder under `FEATHERPLAY_HOME` (so never on C: or in a real profile), removed
-/// on drop.
+/// A fresh folder under `FEATHERPLAY_HOME`, or `CARGO_TARGET_TMPDIR` when unset (so never on
+/// C: or in a real profile), removed on drop.
 struct TestDir(PathBuf);
 
 impl TestDir {
-    /// `None`, after printing why, when `FEATHERPLAY_HOME` is unset: the test returns early.
-    fn new(name: &str) -> Option<TestDir> {
-        let Some(base) = std::env::var_os("FEATHERPLAY_HOME").filter(|v| !v.is_empty()) else {
-            eprintln!(
-                "skipped: FEATHERPLAY_HOME is not set; point it at a scratch folder to run this test"
-            );
-            return None;
-        };
-        let dir = Path::new(&base).join(format!("test-{name}-{}", std::process::id()));
+    fn new(name: &str) -> TestDir {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::var_os("FEATHERPLAY_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")));
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("test-{name}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        Some(TestDir(dir))
+        TestDir(dir)
     }
 }
 
@@ -37,9 +37,7 @@ impl Drop for TestDir {
     ignore = "Windows only: elsewhere a file another process holds open still counts as unused"
 )]
 fn removes_only_our_unused_temp_files() {
-    let Some(dir) = TestDir::new("tmp-cleanup") else {
-        return;
-    };
+    let dir = TestDir::new("tmp-cleanup");
     let d = &dir.0;
     fs::write(d.join("featherplay-audio-a1B2c3"), b"stale audio").unwrap();
     fs::write(d.join("featherplay-audio-x9"), b"").unwrap();
@@ -73,8 +71,6 @@ fn removes_only_our_unused_temp_files() {
 
 #[test]
 fn a_missing_folder_is_fine() {
-    let Some(dir) = TestDir::new("tmp-missing") else {
-        return;
-    };
+    let dir = TestDir::new("tmp-missing");
     assert_eq!(clear_stale_temp(&dir.0.join("nope")), 0);
 }

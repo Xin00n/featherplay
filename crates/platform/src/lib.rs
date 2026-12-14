@@ -1,8 +1,7 @@
 //! Everything in featherplay that talks to the operating system, behind plain functions and
 //! types. One module per OS, picked at compile time and re-exported here, so callers write
 //! `featherplay_platform::tray::…` on every OS. `windows` holds the Windows code, `linux` the
-//! Linux code (ARCHITECTURE.md, "Target structure"). A `macos` module would go beside them,
-//! picked the same way.
+//! Linux code and `macos` the macOS code (ARCHITECTURE.md, "Target structure").
 //!
 //! A feature an OS lacks says so: [`supports`] returns false for it, and its functions
 //! return [`Unsupported`] rather than doing nothing.
@@ -19,7 +18,7 @@ pub use crate::feature::{Feature, Unsupported, supports};
 /// The app's id on the Linux desktop: its desktop entry's name
 /// (`dev.candygoogy.featherplay.desktop`), the window's Wayland app id and X11 class, and
 /// what MPRIS and notifications name as theirs, so the desktop matches them to the entry's
-/// name and icon.
+/// name and icon. On macOS, the bundle identifier and the launch agent's label.
 pub const APP_ID: &str = "dev.candygoogy.featherplay";
 
 // `crate::` paths, because a bare `windows` here would also name the `windows` crate.
@@ -33,7 +32,12 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use crate::linux::*;
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use crate::macos::*;
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 compile_error!(
-    "featherplay-platform has no module for this OS: add one beside windows/ and linux/"
+    "featherplay-platform has no module for this OS: add one beside windows/, linux/ and macos/"
 );

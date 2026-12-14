@@ -249,3 +249,40 @@ fn a_banner_is_cut_from_the_top_with_the_ground_faded_in() {
     assert_eq!(banner_fade(1.0), 1.0);
     assert!((banner_fade(0.65) - 0.7).abs() < 1e-6);
 }
+
+#[test]
+fn single_holders_are_keyed_by_page_and_slot() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("rt");
+    let covers = Covers::new(rt.handle().clone(), PathBuf::from("."), None);
+    // Keep another page shown so `hold_single` only registers without starting async fetches.
+    covers.0.shown.set(Some(PageKind::Home));
+    covers.single(PageKind::Artist, "artist photo", "https://a/1", 40, |_| {});
+    covers.single(
+        PageKind::Discography,
+        "artist photo",
+        "https://a/2",
+        24,
+        |_| {},
+    );
+    let held = covers.0.held.borrow();
+    assert_eq!(
+        held.len(),
+        2,
+        "same slot name on distinct pages must not clobber each other"
+    );
+    drop(held);
+    // Updating the same `(page, slot)` replaces only that page's entry.
+    covers.single(PageKind::Artist, "artist photo", "https://a/3", 40, |_| {});
+    let held = covers.0.held.borrow();
+    assert_eq!(held.len(), 2);
+    assert!(held.iter().any(|h| {
+        h.page == PageKind::Artist
+            && matches!(&h.what, Holder::Single { url, .. } if url == "https://a/3")
+    }));
+    assert!(held.iter().any(|h| {
+        h.page == PageKind::Discography
+            && matches!(&h.what, Holder::Single { url, .. } if url == "https://a/2")
+    }));
+}

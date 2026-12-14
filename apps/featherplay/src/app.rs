@@ -40,6 +40,53 @@ use crate::{
 /// no from then on, so it waits for this one to end and starts in its place.
 static CLOSING: AtomicBool = AtomicBool::new(false);
 
+/// macOS: the controller's commands, for a quit the system asks for (`QuitOnTerminate`), and
+/// whether the controller has stopped (the session saved).
+#[cfg(target_os = "macos")]
+static TERMINATE_TX: std::sync::OnceLock<mpsc::WeakUnboundedSender<UiCommand>> =
+    std::sync::OnceLock::new();
+#[cfg(target_os = "macos")]
+static STOPPED: (std::sync::Mutex<bool>, std::sync::Condvar) =
+    (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+/// macOS: ⌘Q, the Dock's Quit, the app menu's Quit and logging out all end the process from
+/// `applicationWillTerminate:`, as soon as it returns, without the event loop coming back to
+/// `main`. winit calls `exiting` there first, so this quits as the tray's Quit does and waits
+/// (a few seconds at most) for the controller to save the session. A quit featherplay
+/// started itself is already closing, and passes.
+#[cfg(target_os = "macos")]
+struct QuitOnTerminate;
+
+#[cfg(target_os = "macos")]
+impl slint::winit_030::CustomApplicationHandler for QuitOnTerminate {
+    fn exiting(
+        &mut self,
+        _event_loop: &slint::winit_030::winit::event_loop::ActiveEventLoop,
+    ) -> slint::winit_030::EventResult {
+        if !is_closing() {
+            log!("macOS asked featherplay to quit");
+            match Ctx::get() {
+                Some(ctx) => ctx.quit(),
+                None => {
+                    closing();
+                    if let Some(tx) = TERMINATE_TX.get().and_then(|w| w.upgrade()) {
+                        let _ = tx.send(UiCommand::Quit);
+                    }
+                }
+            }
+            let (lock, stopped) = &STOPPED;
+            let done = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (done, waited) = stopped
+                .wait_timeout_while(done, std::time::Duration::from_secs(3), |d| !*d)
+                .unwrap_or_else(|e| e.into_inner());
+            if waited.timed_out() && !*done {
+                log!("the session wasn't saved in time");
+            }
+        }
+        slint::winit_030::EventResult::Propagate
+    }
+}
+
 fn closing() {
     CLOSING.store(true, Ordering::Release);
 }
@@ -62,6 +109,47 @@ pub trait NativeWindow {
     fn bring_forward(&self);
     /// Windows' "Animation effects" setting.
     fn animations_enabled(&self) -> bool;
+    /// Paints the window's own bitmap `ground`, or clears it to transparent (`None`): it shows
+    /// until a GPU surface's first frame, and under the GPU's frames wherever they're
+    /// see-through (a system backdrop's, `backdrop::clear_under`). A test's stand-in may keep
+    /// it to compose what the screen would show.
+    fn paint(&self, ground: Option<slint::Color>) -> Result<(), String> {
+        let _ = ground;
+        Ok(())
+    }
+    /// Hides it from the screen while Windows still counts it shown (DWM's cloak), or shows
+    /// it again (`window::cloak`): a window back after its GPU surface went stays so until its
+    /// first frame (`memory::restore_starts`).
+    fn cloak(&self, cloaked: bool) -> Result<(), String> {
+        let _ = cloaked;
+        Ok(())
+    }
+    /// Makes DWM ignore the client area's alpha but where a system backdrop shows
+    /// (`window::opaque`).
+    fn opaque(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// The caption's dark or light mode, which also picks a system backdrop's variant, and its
+    /// colours (`None`: Windows' own) (`chrome::title_bar`).
+    fn title_bar(
+        &self,
+        dark: bool,
+        colours: Option<(slint::Color, slint::Color)>,
+    ) -> Result<(), String> {
+        let _ = (dark, colours);
+        Ok(())
+    }
+    /// Whether Windows can draw a system backdrop under it (`Feature::Backdrop`), whether its
+    /// Transparency effects are on, and whether a contrast theme is (`backdrop::apply`). A
+    /// test's stand-in offers none unless it says so.
+    fn backdrop_conditions(&self) -> (bool, bool, bool) {
+        (false, false, false)
+    }
+    /// Puts a system backdrop under it, or takes it away (`window::backdrop`).
+    fn backdrop(&self, material: Option<window::Backdrop>) -> Result<(), String> {
+        let _ = material;
+        Ok(())
+    }
 }
 
 /// The real window, by its handle.
@@ -82,6 +170,40 @@ impl NativeWindow for Win32 {
 
     fn animations_enabled(&self) -> bool {
         window::animations_enabled()
+    }
+
+    fn paint(&self, ground: Option<slint::Color>) -> Result<(), String> {
+        chrome::fill(self.0, ground)
+    }
+
+    fn cloak(&self, cloaked: bool) -> Result<(), String> {
+        window::cloak(self.0, cloaked)
+    }
+
+    fn opaque(&self) -> Result<(), String> {
+        window::opaque(self.0)
+    }
+
+    fn title_bar(
+        &self,
+        dark: bool,
+        colours: Option<(slint::Color, slint::Color)>,
+    ) -> Result<(), String> {
+        chrome::title_bar(self.0, dark, colours)
+    }
+
+    fn backdrop_conditions(&self) -> (bool, bool, bool) {
+        use featherplay_platform::{Feature, supports};
+        let offered = supports(Feature::Backdrop);
+        (
+            offered,
+            offered && window::transparency_effects(),
+            window::contrast().is_some(),
+        )
+    }
+
+    fn backdrop(&self, material: Option<window::Backdrop>) -> Result<(), String> {
+        window::backdrop(self.0, material)
     }
 }
 
@@ -124,6 +246,9 @@ thread_local! {
 /// How long a window back from the tray waits for its taskbar button before it restores
 /// anyway (Explorer not running, or slow).
 pub const BUTTON_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The most worker threads the app's tokio runtime has (`run`).
+const WORKERS: usize = 4;
 
 impl Ctx {
     pub fn new(
@@ -225,6 +350,8 @@ impl Ctx {
     /// the event loop. With no controller left, the event loop ends here.
     pub fn quit(&self) {
         closing();
+        // A mini player fading out goes at once.
+        crate::mini::finish_closing();
         // Where the window was left, before the controller's last save.
         crate::window_place::quitting(self);
         if self.actions.send(Action::Quit).is_err() {
@@ -308,6 +435,22 @@ impl Ctx {
         }
     }
 
+    /// Removes `page` from Back/Forward history (and leaves it if it is currently shown).
+    pub fn drop_page(self: &Rc<Self>, page: &Page) {
+        let (moved, can_back, can_forward) = {
+            let mut h = self.history.borrow_mut();
+            let moved = h.drop_page(page);
+            (moved, h.can_back(), h.can_forward())
+        };
+        if moved {
+            self.show_current();
+        } else if let Some(ui) = self.window() {
+            let nav = ui.global::<Nav>();
+            nav.set_can_back(can_back);
+            nav.set_can_forward(can_forward);
+        }
+    }
+
     /// Whether the page opening is one Back or Forward moved to: it may show what it showed
     /// when it was left (`pages::ahead`).
     pub fn revisiting(&self) -> bool {
@@ -344,6 +487,7 @@ impl Ctx {
         if !memory::is_hidden() {
             self.covers.show(Some(page.kind()));
         }
+        crate::pages::content::release_other_pages(Some(page.kind()));
         // The rows the last page showed are no longer resolved ahead.
         prepare::page_changed(self);
         pages::open(self, &page);
@@ -393,7 +537,7 @@ impl Ctx {
         let busy = Busy::start();
         self.spawn(move |source| work(source, parts), None, |_, _, ()| {});
         let ctx = self.clone();
-        let spawned = slint::spawn_local(async move {
+        let spawned = spawn_local(async move {
             while let Some(part) = arrived.recv().await {
                 let Some(ui) = ctx.window() else { break };
                 if apply(&ctx, &ui, part).is_break() {
@@ -450,7 +594,7 @@ impl Ctx {
         let busy = Busy::start();
         let task = self.catalog.runtime().spawn(work(self.catalog.source()));
         let ctx = self.clone();
-        let spawned = slint::spawn_local(async move {
+        let spawned = spawn_local(async move {
             let result = task.await;
             match result {
                 Ok(value) => {
@@ -477,6 +621,15 @@ type BoxedWork =
     Box<dyn FnOnce(Source) -> Pin<Box<dyn Future<Output = Box<dyn Any + Send>> + Send>>>;
 /// A load's `apply`, on the UI thread with the work's result.
 type BoxedApply = Box<dyn FnOnce(&Rc<Ctx>, &AppWindow, Box<dyn Any + Send>)>;
+
+/// `slint::spawn_local` for the UI thread's own tasks, boxed: Slint's executor code is
+/// compiled once for all of them rather than once for each.
+pub fn spawn_local(
+    task: impl Future<Output = ()> + 'static,
+) -> Result<slint::JoinHandle<()>, slint::EventLoopError> {
+    let task: Pin<Box<dyn Future<Output = ()>>> = Box::pin(task);
+    slint::spawn_local(task)
+}
 
 /// Connects the frame to `ctx`: navigation, the sidebar, the bar, the panel, the pages.
 pub fn wire(ctx: &Rc<Ctx>, ui: &AppWindow) {
@@ -573,9 +726,12 @@ pub fn wire(ctx: &Rc<Ctx>, ui: &AppWindow) {
     account_menu::init(ctx);
     account_picker::init(ctx);
     crate::age_note::init(ctx);
+    crate::lastfm_note::init(ctx);
     toast::init(ctx);
     refused::init(ctx);
     pages::init(ctx);
+    // After the settings: the saved mode.
+    crate::visualizer::init(ctx);
     // After the settings: the strip shows if desktop lyrics were left on.
     crate::desktop_lyrics::init(ctx);
 }
@@ -593,6 +749,7 @@ pub fn show_player(ctx: &Rc<Ctx>, state: PlayerState) {
     #[cfg(feature = "perf-harness")]
     crate::perf::player(&state);
     bar::apply(ctx, &state);
+    crate::visualizer::player_changed(ctx, state.audible);
     queue_panel::update(ctx, &state);
     pages::player_changed(ctx, &state);
     prepare::marks(ctx);
@@ -630,10 +787,13 @@ pub fn on_event(ev: UiEvent) {
             // meanwhile drops it.
             if ctx.sign_in_unsaved.take() && signed_in {
                 // One line of the toast's pill, with room to spare for a wider font. On Linux
-                // the keyring refused it, or there's none running.
+                // the keyring refused it, or there's none running; on macOS the login keychain
+                // refused it.
                 use featherplay_platform::{Feature, supports};
                 let why = if cfg!(windows) {
                     tr!("Signed in, but Windows couldn't save it for next time.")
+                } else if cfg!(target_os = "macos") {
+                    tr!("Signed in, but the login keychain didn't save it for next time.")
                 } else if supports(Feature::SecretStorage) {
                     tr!("Signed in, but the keyring didn't save it for next time.")
                 } else {
@@ -688,6 +848,7 @@ pub fn on_event(ev: UiEvent) {
         UiEvent::Toast(text) => toast::show(&ctx, text),
         UiEvent::AgeRestricted { signed_in } => crate::age_note::skipped(&ctx, signed_in),
         UiEvent::ToastError(text) => toast::show_error(&ctx, text),
+        UiEvent::LastfmKeyRefused => crate::lastfm_note::refused(&ctx),
         UiEvent::RefusedByDns(text) => toast::show_error_with(
             &ctx,
             text,
@@ -697,6 +858,7 @@ pub fn on_event(ev: UiEvent) {
         UiEvent::Silences(marks) => bar::show_silences(&ctx, &marks),
         UiEvent::Sleep(state) => crate::sleep::apply(&ctx, state),
         UiEvent::Refused(ids) => refused::show(&ctx, &ids),
+        UiEvent::PastListens(p) => pages::stats::past_listens(&ctx, &p),
         UiEvent::Played {
             place,
             label,
@@ -717,7 +879,10 @@ pub fn on_event(ev: UiEvent) {
 /// Shown, it sits minimised on the taskbar until Explorer has made that button (or
 /// `BUTTON_WAIT` has passed); restored before, the animation would have nowhere to start
 /// from. With Windows' animations off there's nothing to wait for.
+#[track_caller]
 pub fn show_window(ctx: &Ctx) {
+    // Who asked: a window that comes back by itself names its caller in the log.
+    log!("show window ({})", std::panic::Location::caller());
     mini::close_unpinned();
     // Still on its way to the tray: it stays, and restores out of its taskbar button below.
     close::cancel_hide();
@@ -741,6 +906,7 @@ pub fn show_window(ctx: &Ctx) {
     // An update's toast held while it was away, and a long session's check if one is due.
     if let Some(ctx) = Ctx::get() {
         updates::window_shown(&ctx);
+        crate::lastfm_note::window_shown(&ctx);
     }
     let Some(window) = window else { return };
     if wait {
@@ -762,7 +928,7 @@ fn restore_pending(window: &dyn NativeWindow) {
 /// unless the setting picks the processor; the processor too when the GPU can't make the
 /// window a surface (`gpu_fell_back`). A perf-harness build reads another of Slint's renderer
 /// names from `FEATHERPLAY_RENDERER`, for measuring.
-fn renderer_name(setting: featherplay_store::Renderer, start: Start) -> String {
+fn renderer_name(setting: featherplay_store::Renderer, warm_effects: bool, start: Start) -> String {
     set_renderer(setting);
     i_slint_renderer_skia::on_gpu_fallback(gpu_fell_back);
     i_slint_renderer_skia::on_drawing(drawn_with);
@@ -778,6 +944,16 @@ fn renderer_name(setting: featherplay_store::Renderer, start: Start) -> String {
     // until shown).
     if cfg!(feature = "gpu") && setting == featherplay_store::Renderer::Gpu && start != Start::Tray
     {
+        i_slint_renderer_skia::warm_visual_effects(warm_effects);
+        // This version's first start drew every kind of draw through the disk cache of
+        // compiled shaders (`warmed`): the next ones skip that warm-up, and their first frame
+        // makes the pipelines it needs from the cache, sooner than the window would wait for
+        // all of them.
+        #[cfg(all(windows, feature = "gpu"))]
+        if featherplay_platform::shader_cache::warmed_for(env!("CARGO_PKG_VERSION")) {
+            i_slint_renderer_skia::wgpu_30_surface::set_warm_up(false);
+            log!("GPU warm-up: skipped, this version's shaders are compiled on disk");
+        }
         i_slint_renderer_skia::prepare_gpu();
     }
     if cfg!(feature = "gpu") {
@@ -819,19 +995,67 @@ thread_local! {
 /// Settings › Window › Performance says so.
 pub fn drawn_with(adapter: Option<&str>) {
     DRAWN_WITH.set(adapter.map(adapter_label));
-    if let Some(ui) = Ctx::get().and_then(|ctx| ctx.window()) {
-        show_drawing(&ui.global::<crate::ui::SettingsData>());
+    if adapter.is_some() {
+        crate::memory::gpu_rebuilt();
+        #[cfg(all(windows, feature = "gpu"))]
+        warmed();
     }
+    crate::backdrop::clear_under();
+    // On the GPU, covers decoded from now on are kept once, as textures (the renderer's
+    // change 40); any whose texture was lost before it could be read back are decoded again.
+    i_slint_renderer_skia::keep_covers_once(adapter.is_some());
+    if let Some(ctx) = Ctx::get()
+        && ctx.covers.lost()
+    {
+        crate::bar::cover_again(&ctx);
+        crate::mini::cover_again(&ctx);
+        crate::pages::home::cover_again(&ctx);
+    }
+    if let Some(ctx) = Ctx::get()
+        && let Some(ui) = ctx.window()
+    {
+        show_drawing_for_page(
+            &ui.global::<crate::ui::SettingsData>(),
+            ctx.current_page() == Page::Settings,
+        );
+        crate::backdrop::sync_visual_effects(&ui);
+    }
+}
+
+/// Whether the main window's last surface draws on the GPU (`drawn_with`).
+pub fn draws_on_gpu() -> bool {
+    DRAWN_WITH.with_borrow(Option::is_some)
+}
+
+/// The window has taken a GPU warm-up's context: its shaders are in the disk cache now, so the
+/// next starts of this version skip the warm-up (`renderer_name`). Once a run, off this thread.
+#[cfg(all(windows, feature = "gpu"))]
+fn warmed() {
+    thread_local!(static MARKED: Cell<bool> = const { Cell::new(false) });
+    if i_slint_renderer_skia::gpu_warm_millis().is_none() || MARKED.replace(true) {
+        return;
+    }
+    let Some(ctx) = Ctx::get() else { return };
+    ctx.catalog.runtime().spawn_blocking(|| {
+        if let Err(e) = featherplay_platform::shader_cache::mark_warmed(env!("CARGO_PKG_VERSION")) {
+            log!("shader cache: {e}");
+        }
+    });
 }
 
 /// Settings' status line: what drew the main window last, by its name: the graphics card's,
 /// or the processor's.
 pub(crate) fn show_drawing(data: &crate::ui::SettingsData) {
+    show_drawing_for_page(data, true);
+}
+
+fn show_drawing_for_page(data: &crate::ui::SettingsData, on_settings: bool) {
     DRAWN_WITH.with_borrow(|adapter| {
         data.set_gpu_drawing(adapter.is_some());
         let name = match adapter {
             Some(adapter) => adapter.clone(),
-            None => processor_label(),
+            None if on_settings => processor_label(),
+            None => String::new(),
         };
         data.set_drawing_adapter(name.into());
     });
@@ -905,20 +1129,29 @@ pub fn run(opts: Options, app: AppOptions) -> ExitCode {
     // Before any other thread starts.
     featherplay_platform::memory::tune_allocator();
     let paths = Paths::resolve();
-    // The controller loads them too. The UI thread reads them once, here: the renderer, the
-    // hotkeys, and the language before the controller shows any string; the window's part
-    // follows in `settings::init`, from this copy.
-    let settings = Settings::load(&paths);
+    // Before the GPU's thread compiles its first shader (`renderer_name`).
+    #[cfg(all(windows, feature = "gpu"))]
+    featherplay_platform::shader_cache::set_dir(paths.cache.join("shaders"));
+    // Read once here and cloned into the controller: the renderer, the hotkeys, and the
+    // language before the controller shows any string; the window's part follows in
+    // `settings::init`, from this copy.
+    let mut settings = Settings::load(&paths);
+    Controller::apply_startup_proxy(&mut settings, &paths);
     let start = crate::autostart::Start::new(app.autostart, settings.start_in_tray);
     // Before anything posts to the event loop.
-    if let Err(e) = slint::BackendSelector::new()
+    let selector = slint::BackendSelector::new()
         .backend_name("winit".into())
-        .renderer_name(renderer_name(settings.renderer, start))
+        .renderer_name(renderer_name(
+            settings.renderer,
+            settings.frosted_glass || settings.lyrics_effects,
+            start,
+        ))
         .with_winit_window_attributes_hook(|attrs| {
             crate::autostart::window_attributes(popup::window_attributes(attrs))
-        })
-        .select()
-    {
+        });
+    #[cfg(target_os = "macos")]
+    let selector = selector.with_winit_custom_application_handler(QuitOnTerminate);
+    if let Err(e) = selector.select() {
         log!("featherplay: UI backend: {e}");
         return ExitCode::FAILURE;
     }
@@ -926,7 +1159,13 @@ pub fn run(opts: Options, app: AppOptions) -> ExitCode {
     if let Err(e) = crate::fonts::add() {
         log!("fallback fonts: {e}");
     }
+    // A few workers do: the loads, resolves and cover fetches wait on the network, and what
+    // blocks (disk, decoding, QuickJS) goes to the blocking pool or threads of its own. The
+    // default, one per logical processor, made 16 here, each with its own glibc arena on Linux.
+    let workers = std::thread::available_parallelism().map_or(WORKERS, |n| n.get().min(WORKERS));
     let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .thread_name("featherplay-tokio")
         .enable_all()
         .build()
     {
@@ -970,6 +1209,8 @@ pub fn run(opts: Options, app: AppOptions) -> ExitCode {
     };
 
     let (tx, commands) = mpsc::unbounded_channel::<UiCommand>();
+    #[cfg(target_os = "macos")]
+    let _ = TERMINATE_TX.set(tx.downgrade());
     let (action_tx, actions) = mpsc::unbounded_channel::<Action>();
     let link = UiLink {
         commands,
@@ -983,11 +1224,18 @@ pub fn run(opts: Options, app: AppOptions) -> ExitCode {
     // A browser sign-in's temporary profile a crash or a kill left behind, in the
     // background.
     crate::pages::sign_in::sweep_browser_profiles(&paths.cache);
+    let controller_settings = settings.clone();
     let handle = runtime.handle().clone();
     let controller = match std::thread::Builder::new()
         .name("featherplay-controller".into())
         .spawn(move || {
-            let code = handle.block_on(run_controller(opts, link));
+            let code = handle.block_on(run_controller(opts, link, controller_settings));
+            #[cfg(target_os = "macos")]
+            {
+                let (lock, stopped) = &STOPPED;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                stopped.notify_all();
+            }
             // Startup failed, or Quit / Ctrl+C: the session is saved, close the UI.
             closing();
             shell::quit();
@@ -1138,19 +1386,22 @@ fn run_window(
     let tray_now = start == Start::Tray || !cfg!(windows);
     shell::start(find_handle, tx, hotkeys, tray_now, move |handle| {
         c.handle.set(Some(handle));
+        // Before the backdrop and the first surface, which paint its bitmap through it.
+        let native: Rc<dyn NativeWindow> = Rc::new(Win32(handle));
+        c.set_native(native.clone());
         // Before a window that opens maximised is first shown (`window_place::made`).
         if let Some(ui) = weak.upgrade() {
             crate::title_bar::install(&ui, handle);
-            crate::title_bar::colours(&ui, handle);
+            crate::backdrop::install(&ui, &*native, crate::pages::settings::backdrop());
+            ui.global::<Frame>()
+                .set_contrast(window::contrast().is_some());
+            crate::backdrop::sync_visual_effects(&ui);
             c.set_scale(ui.window().scale_factor());
             if let Err(e) = chrome::set_icon(handle, ui.window().scale_factor()) {
                 log!("window icon: {e}");
             }
-            if !crate::window_place::made(&ui, handle, start)
-                && show_when_made
-                && let Err(e) = ui.show()
-            {
-                log!("show window: {e}");
+            if !crate::window_place::made(&ui, handle, start) && show_when_made {
+                crate::window_place::show_after_queued(&ui);
             }
         }
         // Started in the tray with no tray to go to (`run_window` showed it): minimised.
@@ -1160,7 +1411,6 @@ fn run_window(
         {
             ui.window().set_minimized(true);
         }
-        c.set_native(Rc::new(Win32(handle)));
         #[cfg(feature = "perf-harness")]
         crate::perf::start(&c, handle);
         if timing {
@@ -1174,9 +1424,6 @@ fn run_window(
                 eprintln!("first_frame_ms={}", crate::controller::uptime().as_millis());
             });
         }
-        if let Err(e) = window::opaque(handle) {
-            log!("opaque window: {e}");
-        }
         // Minimised, the window shows nothing: what it drew with goes (`memory`). After the
         // window has handled the WM_SIZE, on the event loop's next turn.
         let parked = Rc::downgrade(&c);
@@ -1184,7 +1431,17 @@ fn run_window(
         let was_minimised = Rc::new(Cell::new(false));
         let watched = window::when_minimised(handle, move |minimised| {
             let parked = parked.clone();
-            let restored = !minimised && was_minimised.replace(minimised);
+            let was = was_minimised.replace(minimised);
+            let restored = !minimised && was;
+            // Back on screen: before its first frame, in this WM_SIZE (`memory::restored`).
+            if restored
+                && let Some(ctx) = parked.upgrade()
+                && !ctx
+                    .window()
+                    .is_some_and(|ui| ui.global::<Frame>().get_hidden())
+            {
+                memory::restored(&ctx);
+            }
             slint::Timer::single_shot(std::time::Duration::ZERO, move || {
                 let Some(ctx) = parked.upgrade() else { return };
                 // In the tray it stays let go until it's shown (`show_window`).
@@ -1202,6 +1459,17 @@ fn run_window(
         });
         if let Err(e) = watched {
             log!("memory on minimise: {e}");
+        }
+        // On its way back, before Windows shows it: cloaked until its first frame if its GPU
+        // surface went (`memory::restore_starts`).
+        let starting = Rc::downgrade(&c);
+        let watched = window::when_restoring(handle, move || {
+            if let Some(ctx) = starting.upgrade() {
+                memory::restore_starts(&ctx);
+            }
+        });
+        if let Err(e) = watched {
+            log!("cloak on restore: {e}");
         }
         // Dragging the window's edge: the renderer keeps its buffer until the drag ends.
         let sizing = weak.clone();
@@ -1221,23 +1489,53 @@ fn run_window(
                     repaint::all(ui.window());
                 }
             },
-            frame_log::around_paint,
+            |whole, paint: &mut dyn FnMut()| {
+                memory::painting(&mut || frame_log::around_paint(whole, paint));
+            },
             frame_log::wheel,
         );
         if let Err(e) = watched {
             log!("repaint on invalidate: {e}");
         }
+        // The ground `memory::restored` paints in the window's bitmap stays there until the
+        // GPU's first frame covers it, but under see-through frames (a system backdrop).
+        let erased = weak.clone();
+        let watched = window::keep_bitmap_when_erased(handle, move || {
+            erased
+                .upgrade()
+                .is_some_and(|ui| !ui.global::<Theme>().get_see_through())
+        });
+        if let Err(e) = watched {
+            log!("bitmap on erase: {e}");
+        }
         // The window icon has a dark and a light drawing, picked by the taskbar's theme. The
         // colours hold until the app mode's flip, if this is one, starts its crossfade
         // (`follow::hold`): this runs before the window hears of it.
+        // After any setting change has reached winit, which puts Windows' app mode back on the
+        // window, the caption and the backdrop's variant follow the app's theme again.
         let recolour = weak.clone();
-        let watched = window::when_colours_change(handle, move || {
-            let Some(ui) = recolour.upgrade() else { return };
-            crate::follow::hold(&ui);
-            if let Err(e) = chrome::set_icon(handle, ui.window().scale_factor()) {
-                log!("window icon: {e}");
-            }
-        });
+        let mode = weak.clone();
+        let native_after = native.clone();
+        let watched = window::when_colours_change(
+            handle,
+            move || {
+                let Some(ui) = recolour.upgrade() else { return };
+                crate::follow::hold(&ui);
+                if let Err(e) = chrome::set_icon(handle, ui.window().scale_factor()) {
+                    log!("window icon: {e}");
+                }
+                // Transparency effects or contrast theme switched in Windows come with it too.
+                ui.global::<Frame>()
+                    .set_contrast(window::contrast().is_some());
+                crate::backdrop::apply(&ui, Some(&*native), crate::pages::settings::backdrop());
+                crate::backdrop::sync_visual_effects(&ui);
+            },
+            move || {
+                if let Some(ui) = mode.upgrade() {
+                    crate::title_bar::colours(&ui, &*native_after);
+                }
+            },
+        );
         if let Err(e) = watched {
             log!("icon on theme change: {e}");
         }
@@ -1284,8 +1582,8 @@ fn run_window(
     res
 }
 
-async fn run_controller(opts: Options, link: UiLink) -> ExitCode {
-    match Controller::start(opts, link).await {
+async fn run_controller(opts: Options, link: UiLink, settings: Settings) -> ExitCode {
+    match Controller::start(opts, link, Some(settings)).await {
         Ok(c) => {
             c.run().await;
             ExitCode::SUCCESS

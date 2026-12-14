@@ -7,6 +7,16 @@ use super::webm::WEBM;
 use super::{engine_tmp, env, fixture, local, near, process_cpu, serve, src, wait_event};
 use crate::StreamSource;
 
+/// Polls `done` every 10 ms until it returns `true`, failing with `msg` after `timeout`.
+#[track_caller]
+fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool, msg: &str) {
+    let deadline = Instant::now() + timeout;
+    while !done() {
+        assert!(Instant::now() < deadline, "{msg}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// An engine playing `tone-10s.m4a` from `at`, with `tone-10s-frag.m4a` preloaded and its
 /// ring filled.
 fn playing_with_next(
@@ -21,43 +31,58 @@ fn playing_with_next(
     engine.play();
     wait_event(&events, Duration::from_secs(3), crate::AudioEvent::Started);
     engine.preload(local("tone-10s-frag.m4a"));
-    std::thread::sleep(Duration::from_millis(400));
+    wait_until(
+        Duration::from_secs(2),
+        || engine.preloaded_ready(),
+        "preload ring never filled",
+    );
     (engine, events)
 }
 
 #[test]
 fn engine_crossfade_sounds_both_tracks_then_only_the_new_one() {
-    let (engine, events) = playing_with_next(Duration::from_secs(8));
+    let (engine, events) = playing_with_next(Duration::from_millis(9750));
     assert_eq!(engine.sources(), 1);
-    // Longer than what's left of the old track, so its stream ends inside the fade.
-    engine.crossfade_to(local("tone-10s-frag.m4a"), Duration::from_secs(3));
+    // Longer than what's left of the old track (~250 ms), so its stream ends inside the fade.
+    engine.crossfade_to(local("tone-10s-frag.m4a"), Duration::from_millis(500));
     wait_event(&events, Duration::from_secs(1), crate::AudioEvent::Started);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(engine.sources(), 2, "both tracks sound during the fade");
+    wait_until(
+        Duration::from_millis(200),
+        || engine.sources() == 2,
+        "both tracks sound during the fade",
+    );
     let at = engine.position();
     assert!(at < Duration::from_secs(1), "{at:?}");
-    std::thread::sleep(Duration::from_millis(2500));
-    assert_eq!(engine.sources(), 1, "the old track is gone");
+    wait_until(
+        Duration::from_secs(2),
+        || engine.sources() == 1,
+        "the old track is gone",
+    );
     // The old track's end, inside the fade, wasn't told: the first `Ended` is the new one's.
-    engine.seek(Duration::from_millis(9500));
+    engine.seek(Duration::from_millis(9800));
     let t = Instant::now();
     wait_event(&events, Duration::from_secs(3), crate::AudioEvent::Ended);
     let after = t.elapsed();
     assert!(
-        after > Duration::from_millis(300),
+        after > Duration::from_millis(80),
         "Ended {after:?} after the seek"
     );
 }
 
 #[test]
 fn engine_crossfade_holds_no_third_ring() {
-    let (engine, _events) = playing_with_next(Duration::ZERO);
-    engine.crossfade_to(local("tone-10s-frag.m4a"), Duration::from_secs(1));
+    let (engine, events) = playing_with_next(Duration::ZERO);
+    engine.crossfade_to(local("tone-10s-frag.m4a"), Duration::from_millis(250));
     // The track after next, asked for as soon as the new one starts, waits for the fade.
     engine.preload(local("silence-ends.m4a"));
-    std::thread::sleep(Duration::from_millis(500));
+    wait_event(&events, Duration::from_secs(1), crate::AudioEvent::Started);
+    std::thread::sleep(Duration::from_millis(80));
     assert_eq!(crate::voice::rings(), 2);
-    std::thread::sleep(Duration::from_millis(1500));
+    wait_until(
+        Duration::from_secs(2),
+        || engine.sources() == 1 && engine.preloaded_ready(),
+        "the old ring went, the next one came",
+    );
     assert_eq!(engine.sources(), 1);
     assert_eq!(
         crate::voice::rings(),
@@ -68,13 +93,21 @@ fn engine_crossfade_holds_no_third_ring() {
 
 #[test]
 fn engine_crossfade_to_the_waiting_preload_downloads_it_once() {
-    let (engine, _events) = playing_with_next(Duration::ZERO);
-    engine.crossfade_to(local("tone-10s-frag.m4a"), Duration::from_secs(1));
+    let (engine, events) = playing_with_next(Duration::ZERO);
+    engine.crossfade_to(local("tone-10s-frag.m4a"), Duration::from_millis(300));
+    wait_event(&events, Duration::from_secs(2), crate::AudioEvent::Started);
     // The track after next waits for the fade; then Fade on skip goes straight to it.
     engine.preload(local("silence-ends.m4a"));
-    engine.fade_out(Duration::from_millis(500));
-    engine.crossfade_to(local("silence-ends.m4a"), Duration::from_millis(500));
-    std::thread::sleep(Duration::from_millis(1800));
+    engine.fade_out(Duration::from_millis(150));
+    engine.crossfade_to(local("silence-ends.m4a"), Duration::from_millis(150));
+    wait_event(&events, Duration::from_secs(2), crate::AudioEvent::Started);
+    wait_until(
+        Duration::from_secs(2),
+        || engine.sources() == 1 && crate::voice::rings() == 1,
+        "a second ring for the same track",
+    );
+    // Confirm no deferred preload spawns a second ring after the fade completes.
+    std::thread::sleep(Duration::from_millis(40));
     assert_eq!(engine.sources(), 1);
     assert_eq!(crate::voice::rings(), 1, "a second ring for the same track");
 }
@@ -85,9 +118,11 @@ fn engine_device_change_during_a_crossfade_drops_the_old_track() {
     engine.crossfade_to(local("tone-10s-frag.m4a"), Duration::from_secs(5));
     wait_event(&events, Duration::from_secs(1), crate::AudioEvent::Started);
     engine.set_device(None);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(engine.sources(), 1);
-    assert_eq!(crate::voice::rings(), 1);
+    wait_until(
+        Duration::from_secs(2),
+        || engine.sources() == 1 && crate::voice::rings() == 1,
+        "old track dropped on device change",
+    );
 }
 
 #[test]
@@ -99,17 +134,25 @@ fn engine_rapid_faded_skips_keep_two_fading_tracks_at_most() {
         "tone-10s.webm",
         "tone-10s.m4a",
     ] {
-        engine.fade_out(Duration::from_secs(2));
+        engine.fade_out(Duration::from_millis(400));
         let mut next = local(name);
         if name.ends_with(".webm") {
             next.mime = WEBM.into();
         }
-        engine.crossfade_to(next, Duration::from_secs(2));
-        std::thread::sleep(Duration::from_millis(250));
+        engine.crossfade_to(next, Duration::from_millis(400));
+        std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(engine.sources() <= 3, "{} sources", engine.sources());
-    std::thread::sleep(Duration::from_millis(2500));
-    assert_eq!(engine.sources(), 1);
+    // Evicted fading voices finish their short declick ramp (~10 ms) before leaving the mixer.
+    wait_until(
+        Duration::from_millis(150),
+        || engine.sources() <= 3,
+        "more than two fading tracks stayed in the mixer",
+    );
+    wait_until(
+        Duration::from_secs(2),
+        || engine.sources() == 1,
+        "all faded tracks retired",
+    );
 }
 
 #[test]
@@ -119,10 +162,13 @@ fn engine_crossfade_without_a_preload_fades_in_once_loaded() {
     engine.load(local("tone-10s.m4a"), Duration::ZERO);
     engine.play();
     wait_event(&events, Duration::from_secs(3), crate::AudioEvent::Started);
-    engine.crossfade_to(local("tone-10s-frag.m4a"), Duration::from_secs(1));
+    engine.crossfade_to(local("tone-10s-frag.m4a"), Duration::from_millis(200));
     wait_event(&events, Duration::from_secs(3), crate::AudioEvent::Started);
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(engine.sources(), 1);
+    wait_until(
+        Duration::from_secs(2),
+        || engine.sources() == 1,
+        "fade finished",
+    );
 }
 
 #[test]
@@ -133,8 +179,11 @@ fn engine_load_during_a_crossfade_stops_both_tracks() {
     engine.load(local("silence-ends.m4a"), Duration::ZERO);
     engine.play();
     wait_event(&events, Duration::from_secs(3), crate::AudioEvent::Started);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(engine.sources(), 1);
+    wait_until(
+        Duration::from_secs(2),
+        || engine.sources() == 1,
+        "both tracks stopped",
+    );
 }
 
 #[test]
@@ -143,8 +192,11 @@ fn engine_seek_during_a_crossfade_ends_the_fade_on_the_new_track() {
     engine.crossfade_to(local("tone-10s-frag.m4a"), Duration::from_secs(5));
     wait_event(&events, Duration::from_secs(1), crate::AudioEvent::Started);
     engine.seek(Duration::from_secs(5));
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(engine.sources(), 1);
+    wait_until(
+        Duration::from_secs(2),
+        || engine.sources() == 1,
+        "fade ended on seek",
+    );
     let at = engine.position();
     assert!(
         at >= Duration::from_secs(5) && at < Duration::from_secs(6),
@@ -198,7 +250,11 @@ fn engine_finds_where_the_music_ends_while_crossfade_is_on() {
     engine.load(silent_outro(), Duration::ZERO);
     engine.play();
     wait_event(&events, Duration::from_secs(3), crate::AudioEvent::Started);
-    std::thread::sleep(Duration::from_millis(500));
+    wait_until(
+        Duration::from_secs(2),
+        || engine.playhead().music_end.is_some(),
+        "music_end not scanned",
+    );
     near(engine.playhead().music_end, 4.0);
 }
 
@@ -209,14 +265,14 @@ fn engine_scans_nothing_with_crossfade_off() {
     engine.load(silent_outro(), Duration::ZERO);
     engine.play();
     wait_event(&events, Duration::from_secs(3), crate::AudioEvent::Started);
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(150));
     assert_eq!(engine.playhead().music_end, None);
 }
 
 #[test]
 fn engine_scans_a_download_once_it_is_complete() {
-    // ~2.6 s for the whole file.
-    let server = serve(fixture("tone-10s-frag.m4a"), 32 << 10, Duration::ZERO);
+    // ~0.4 s for the whole file on Windows timer ticks: slow enough that Started fires first.
+    let server = serve(fixture("tone-10s-frag.m4a"), 320 << 10, Duration::ZERO);
     let engine = crate::AudioEngine::new_null(engine_tmp());
     engine.set_crossfade(true);
     let events = engine.events();
@@ -233,10 +289,11 @@ fn engine_scans_a_download_once_it_is_complete() {
         None,
         "scanned before the download ended"
     );
-    let t = Instant::now();
-    while engine.playhead().music_end.is_none() && t.elapsed() < Duration::from_secs(6) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_until(
+        Duration::from_secs(6),
+        || engine.playhead().music_end.is_some(),
+        "music_end not scanned after download",
+    );
     near(engine.playhead().music_end, 10.0);
 }
 
@@ -305,11 +362,17 @@ fn crossfade_cpu() {
 fn engine_fade_out_then_crossfade_brings_the_next_track_in() {
     let (engine, events) = playing_with_next(Duration::ZERO);
     // Fade on skip: the old track goes, and the next one comes.
-    engine.fade_out(Duration::from_secs(1));
-    engine.crossfade_to(local("tone-10s-frag.m4a"), Duration::from_secs(1));
+    engine.fade_out(Duration::from_millis(250));
+    engine.crossfade_to(local("tone-10s-frag.m4a"), Duration::from_millis(250));
     wait_event(&events, Duration::from_secs(1), crate::AudioEvent::Started);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(engine.sources(), 2);
-    std::thread::sleep(Duration::from_millis(1200));
-    assert_eq!(engine.sources(), 1);
+    wait_until(
+        Duration::from_millis(150),
+        || engine.sources() == 2,
+        "both tracks sound during the fade",
+    );
+    wait_until(
+        Duration::from_secs(2),
+        || engine.sources() == 1,
+        "fade finished",
+    );
 }

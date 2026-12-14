@@ -224,6 +224,34 @@ fn another_match_picked_is_used_at_once_and_kept_for_the_song() {
     assert_eq!(data.get_why(), "You chose no lyrics for this song.");
 }
 
+/// A closed dialog's matches go once the window has been hidden a while; opened again, it
+/// searches and lists them as before.
+#[test]
+fn a_closed_dialogs_matches_go_while_hidden_and_come_back_when_it_opens() {
+    let scene = scene();
+    let data = scene.ui.global::<LyricsData>();
+    let choose = scene.ui.global::<LyricsChoose>();
+    data.invoke_choose();
+    scene.settle();
+    assert_eq!(choose.get_matches().row_count(), 4);
+    choose.set_open(false);
+    scene.settle();
+
+    scene.ui.window().set_minimized(true);
+    featherplay::memory::hidden(&scene.ctx, true);
+    featherplay::offscreen::advance(featherplay::memory::KEEP_FOR_RESTORE + Duration::from_secs(1));
+    scene.run_queued();
+    assert_eq!(choose.get_matches().row_count(), 0, "kept while hidden");
+    scene.ui.window().set_minimized(false);
+    featherplay::memory::hidden(&scene.ctx, false);
+    scene.settle();
+
+    data.invoke_choose();
+    scene.settle();
+    assert_eq!(choose.get_state(), ChooseState::List);
+    assert_eq!(choose.get_matches().row_count(), 4);
+}
+
 #[test]
 fn none_of_these_says_so_with_the_ways_back_in_the_view_its_menu_and_the_side_tab() {
     let scene = scene();
@@ -469,6 +497,13 @@ fn lyrics_asked_by_the_word_but_timed_by_line_say_so_beside_the_tools() {
         .invoke_toggled(featherplay::ui::SettingKey::LyricsWordTimed, true);
     scene.settle();
     assert_eq!(data.get_state(), LyricsState::Synced);
+    // Lyrictified or Unison may still answer with timing by the word: not said yet.
+    data.set_words_pending(true);
+    scene.settle();
+    assert!(!data.get_timed_by_line(), "said while a source may answer");
+    assert_eq!(shown(&scene), 0, "said while a source may answer");
+    data.set_words_pending(false);
+    scene.settle();
     assert!(
         data.get_timed_by_line(),
         "the demo song's lines have no word timing"
@@ -477,5 +512,92 @@ fn lyrics_asked_by_the_word_but_timed_by_line_say_so_beside_the_tools() {
     assert!(
         label::shows(&scene, "Playing from"),
         "\"Playing from\" gave way with room for both"
+    );
+}
+
+#[test]
+fn timed_by_line_coming_late_should_never_move_playing_from() {
+    // "Playing from"'s button, where it is and how much of it shows.
+    let source = |scene: &Scene| {
+        label::shown_where(scene, |item, l| {
+            l.starts_with("Playing from ") && item.accessible_role() == AccessibleRole::Button
+        })
+        .first()
+        .map(label::rect)
+    };
+    let scene = scene();
+    let data = scene.ui.global::<LyricsData>();
+    scene
+        .ui
+        .global::<featherplay::ui::SettingsData>()
+        .invoke_toggled(featherplay::ui::SettingKey::LyricsWordTimed, true);
+    // A source too long for the room beside the tools: its label is cut short.
+    scene
+        .ui
+        .global::<featherplay::ui::QueueData>()
+        .set_playing_from("A playlist with a name far too long for the header's middle".into());
+    let mut said = 0;
+    for width in [1100, 1280, 1400, 1700] {
+        support::resize(scene.ui.window(), width, 800);
+        scene.settle();
+        data.set_words_pending(true);
+        scene.settle();
+        let pending = source(&scene);
+        assert!(pending.is_some(), "no \"Playing from\" at {width} px");
+        data.set_words_pending(false);
+        scene.settle();
+        assert_eq!(
+            source(&scene),
+            pending,
+            "\"Playing from\" moved at {width} px"
+        );
+        said += label::shown_where(&scene, |item, l| {
+            l == "Timed by line" && item.accessible_role() == AccessibleRole::Text
+        })
+        .len();
+    }
+    assert!(said > 0, "\"Timed by line\" never came");
+}
+
+#[test]
+fn timed_by_line_not_synced_and_synced_unavailable_share_the_same_header_row() {
+    let scene = scene_at(1700, 900);
+    let data = scene.ui.global::<LyricsData>();
+    scene
+        .ui
+        .global::<featherplay::ui::SettingsData>()
+        .invoke_toggled(featherplay::ui::SettingKey::LyricsWordTimed, true);
+    data.set_words_pending(false);
+    scene.settle();
+
+    let status_rect = |scene: &Scene, text: &str| {
+        let items = label::shown_where(scene, |item, l| {
+            l == text && item.accessible_role() == AccessibleRole::Text
+        });
+        assert_eq!(items.len(), 1, "expected exactly one {text:?} status label");
+        label::rect(&items[0])
+    };
+
+    let by_line = status_rect(&scene, "Timed by line");
+
+    // Plain (unsynced) lyrics: "Not synced" in the exact same header row.
+    data.set_state(LyricsState::Plain);
+    data.set_synced_unavailable(false);
+    scene.settle();
+    let not_synced = status_rect(&scene, "Not synced");
+    assert!(
+        (by_line.origin.y - not_synced.origin.y).abs() < 1.0
+            && (by_line.size.height - not_synced.size.height).abs() < 1.0,
+        "\"Not synced\" y/h ({not_synced:?}) differs from \"Timed by line\" ({by_line:?})"
+    );
+
+    // LRCLIB outage fallback: "Synced unavailable" in the exact same header row.
+    data.set_synced_unavailable(true);
+    scene.settle();
+    let unavailable = status_rect(&scene, "Synced unavailable");
+    assert!(
+        (by_line.origin.y - unavailable.origin.y).abs() < 1.0
+            && (by_line.size.height - unavailable.size.height).abs() < 1.0,
+        "\"Synced unavailable\" y/h ({unavailable:?}) differs from \"Timed by line\" ({by_line:?})"
     );
 }

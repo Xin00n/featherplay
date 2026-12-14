@@ -9,7 +9,7 @@ use crate::{DesktopLyrics, Paths, WindowPlace, atomic};
 
 /// The settings file layout this build writes. Raise it with each change that needs a
 /// migration, and add that step to `MIGRATIONS`.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 /// User settings, stored in `config/settings.toml`. Missing keys and values of the wrong
 /// type take their defaults (see `load`); unknown keys are ignored, and dropped on save,
@@ -45,6 +45,13 @@ pub struct Settings {
     /// Now playing's side panel (Up next and Related) shows; hidden with the bar's Up next
     /// button there.
     pub nowplaying_side_open: bool,
+    /// The sidebar folded to its icon rail by the user (the sidebar toggle, Ctrl+B), at any
+    /// width; off (the full sidebar where it fits) by default.
+    pub sidebar_collapsed: bool,
+    /// The player bar's visualizer, on the bar's floor: off (the default), bars rising with the
+    /// spectrum, or the waveform as a line (Settings › Window › Player bar visualizer).
+    #[serde(deserialize_with = "lenient")]
+    pub bar_visualizer: BarVisualizer,
     /// Scrobbling as a whole (Pear's Scrobbler "Enabled"); each service has its own switch.
     pub scrobbling: bool,
     pub lastfm_enabled: bool,
@@ -65,8 +72,23 @@ pub struct Settings {
     /// so it comes back when Custom is picked again. Stored as `"#RRGGBB"`.
     #[serde(deserialize_with = "lenient")]
     pub custom_accent: AccentColour,
+    /// Under a colour theme, the accent is the theme's own ("From the theme"), on by default and
+    /// whenever a theme is picked from the Default; `accent` stays the user's choice, shown
+    /// again under the Default or once another accent is picked. A value that isn't a bool
+    /// loads as on.
+    #[serde(deserialize_with = "lenient_true")]
+    pub theme_accent: bool,
     /// Light or dark. Dark by default, also for files written before the setting existed.
+    /// A colour theme (`colour_theme`) other than the default brings its own.
     pub theme: ThemeMode,
+    /// The colour theme: the default greys, or a palette (Catppuccin, Dracula, Nord,
+    /// Gruvbox) that sets every colour, light or dark with it.
+    #[serde(deserialize_with = "lenient")]
+    pub colour_theme: ColourTheme,
+    /// The theme file `ColourTheme::Custom` uses: its name in the themes folder
+    /// (`Paths::themes`), without `.toml`. Kept while another theme is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_theme: Option<String>,
     /// How the Discord activity looks and when it's cleared; used while `discord` is on.
     pub discord_options: DiscordOptions,
     /// The YouTube Music identity the app acts as, picked in the account menu: the key
@@ -92,15 +114,28 @@ pub struct Settings {
     /// The lyrics view looks up lyrics timed by the word on Unison (by the song's video ID)
     /// and Lyrictified (by its title). Off by default; off, neither server is asked.
     pub lyrics_word_timed: bool,
-    /// Show an English translation under each lyric line. Off by default; while on, lyrics
+    /// Show a translation under each lyric line. Off by default; while on, lyrics
     /// shown for a new song are sent to Google Translate.
     pub lyrics_translation: bool,
+    /// The language lyrics are translated into, kept even while translation is off:
+    /// [`TRANSLATION_FOLLOWS_APP`] (the default) for the language the app shows, `"en"`, or a
+    /// bundled app language's code (`"pt-BR"`). Anything else, such as a code no longer
+    /// bundled, loads as it is and follows the app.
+    #[serde(deserialize_with = "lenient")]
+    pub lyrics_translation_target: String,
     /// Show a Latin-script rendering under lyric lines written in another script. Off by
     /// default; while on, those lines are sent to Google Translate for romanization.
     pub lyrics_romanization: bool,
     /// Desktop lyrics: the strip above other apps, and how it was left.
     #[serde(deserialize_with = "lenient")]
     pub desktop_lyrics: DesktopLyrics,
+    /// The mini player opens expanded to its synced-lyrics view (off by default).
+    #[serde(deserialize_with = "lenient")]
+    pub mini_lyrics: bool,
+    /// Library's card tabs (Playlists, Albums, Artists) show a list instead of the card grid
+    /// (off by default).
+    #[serde(deserialize_with = "lenient")]
+    pub library_list_view: bool,
     /// When a list (not a radio) runs out with Repeat off, play on with a radio of its last
     /// track (on by default); off, the list restarts from the top.
     pub autoplay: bool,
@@ -207,10 +242,32 @@ pub struct Settings {
     /// featherplay's (off by default). Anything but a bool loads as off.
     #[serde(deserialize_with = "lenient")]
     pub system_title_bar: bool,
+    /// "Background" (Settings > Window, Windows 11 22H2 and later): Solid (the default), or a
+    /// system backdrop under the window, Mica or Mica Alt. Acrylic, which test builds offered,
+    /// loads as Mica Alt; a value this build doesn't know loads as Solid.
+    #[serde(deserialize_with = "lenient")]
+    pub backdrop: Backdrop,
+    /// "Frosted glass" (Settings > Window, on by default): in-app blurred translucency on
+    /// overlays and sheets while drawing on the GPU, plus Windows' transient Acrylic backdrop on
+    /// floating popups (mini player and quick search) when Background is Solid. A value that
+    /// isn't a bool loads as on.
+    #[serde(deserialize_with = "lenient_true")]
+    pub frosted_glass: bool,
+    /// "Lyrics glow and depth" (Settings > Lyrics, on by default): depth-of-field blur and glow
+    /// on lyrics while drawing on the GPU. A value that isn't a bool loads as on.
+    #[serde(deserialize_with = "lenient_true")]
+    pub lyrics_effects: bool,
     /// "Look up YouTube directly" (Settings > Playback, off by default): YouTube's hosts are
     /// looked up over DNS over HTTPS instead of the system's DNS (`featherplay_proxy::doh`),
     /// for networks whose DNS sends YouTube abroad. Does nothing through a proxy.
     pub dns_over_https: bool,
+    /// Custom proxy address (`http://`, `https://`, `socks4://`, `socks4a://`, `socks5://`,
+    /// `socks5h://`, or `host:port`), without credentials: any username and password live in
+    /// the OS credential store (`SecretKey::ProxyAuth`), and legacy `user:pass@` values are
+    /// migrated there on startup. Empty uses the environment or system proxy. A value that
+    /// isn't text loads as `""`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub proxy: String,
     /// "Show settings in search suggestions" (Settings > Window): the top bar's suggestions
     /// end with the settings that match (on by default).
     pub settings_in_suggestions: bool,
@@ -221,16 +278,27 @@ pub struct Settings {
     /// lately and the library after the pins (on by default); off, Liked songs and the
     /// pins only, and plays aren't recorded.
     pub shortcut_suggestions: bool,
+    /// "Listening stats" (on by default): each song heard 5 s is added to the play
+    /// record on this PC (`stats`). Nothing is sent.
+    pub keep_listening_stats: bool,
     /// The lyrics' text size (Settings > Lyrics and the lyrics menu): Small, Medium (the
     /// default) or Large. A value this build doesn't know loads as Medium.
     #[serde(deserialize_with = "lenient")]
     pub lyrics_size: LyricsSize,
+    /// The size of cards in grids (Settings > Window, and Library's tabs): Compact, Standard
+    /// (the default) or Large. A value this build doesn't know loads as Standard.
+    #[serde(deserialize_with = "lenient")]
+    pub card_size: CardSize,
     /// Where the main window was left (`[main_window]`), saved as it's moved, resized,
     /// maximised and closed. `None` (the first run, a file from before 0.4.1, or a table
     /// this build can't read) opens it at its own size where the desktop puts it.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub main_window: Option<WindowPlace>,
 }
+
+/// [`Settings::lyrics_translation_target`]'s value for "Same as the app": lyrics are
+/// translated into the language the app shows, and follow it when it changes.
+pub const TRANSLATION_FOLLOWS_APP: &str = "follow";
 
 /// The lyrics' text size, on Now playing and in the Lyrics tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +313,21 @@ pub enum LyricsSize {
 impl LyricsSize {
     /// Every size, smallest first, as Settings and the menu show them.
     pub const ALL: [LyricsSize; 3] = [LyricsSize::Small, LyricsSize::Medium, LyricsSize::Large];
+}
+
+/// How large cards are in grids (`Settings::card_size`): Library, Search and Discography.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CardSize {
+    Compact,
+    #[default]
+    Standard,
+    Large,
+}
+
+impl CardSize {
+    /// Every size, smallest first, as Settings and Library show them.
+    pub const ALL: [CardSize; 3] = [CardSize::Compact, CardSize::Standard, CardSize::Large];
 }
 
 /// The Equalizer setting: off, one of three presets, or the user's own bands.
@@ -335,6 +418,19 @@ pub enum Renderer {
     Software,
 }
 
+/// What's behind the window's ground (`Settings::backdrop`): its own solid colour, or one of
+/// Windows' system backdrops.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Backdrop {
+    #[default]
+    Solid,
+    Mica,
+    /// Also what a stored `acrylic` reads as: Acrylic is for menus and flyouts, not a window.
+    #[serde(alias = "acrylic")]
+    MicaAlt,
+}
+
 /// What closing the window does: ask each time until the user picks (the default), quit,
 /// or hide the window to the tray and keep playing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,11 +444,15 @@ pub enum CloseAction {
 
 /// The Accent setting: the colour of the app's marks and fills (progress, the play button,
 /// switches, the selected chip). `Cover` takes it from the current cover and falls back to
-/// `Red` when there's no cover or the art is grey. `Custom` is `Settings::custom_accent`.
+/// `Red` when there's no cover or the art is grey. `Custom` is `Settings::custom_accent`. A
+/// colour theme's own accent is `Settings::theme_accent`, not one of these, so the user's
+/// choice survives a theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Accent {
+    /// Also what a test build's "theme" reads as: the theme's own accent is `theme_accent`.
     #[default]
+    #[serde(alias = "theme")]
     Cover,
     Red,
     Rose,
@@ -363,7 +463,8 @@ pub enum Accent {
 }
 
 impl Accent {
-    /// Every choice, in the order Settings shows them.
+    /// Every choice, in the order of Settings' places for them: "From the cover", the
+    /// colours, then the custom colour.
     pub const ALL: [Accent; 7] = [
         Accent::Cover,
         Accent::Red,
@@ -372,6 +473,68 @@ impl Accent {
         Accent::Teal,
         Accent::Violet,
         Accent::Custom,
+    ];
+
+    /// The fixed colours, the page's swatches.
+    pub const COLOURS: [Accent; 5] = [
+        Accent::Red,
+        Accent::Rose,
+        Accent::Amber,
+        Accent::Teal,
+        Accent::Violet,
+    ];
+}
+
+/// The colour theme (`Settings::colour_theme`): the default greys, or a palette that sets every
+/// colour. The palettes' colours are the app's (`src/palettes.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColourTheme {
+    #[default]
+    Default,
+    /// Also what a file naming Catppuccin's Macchiato or Frappé reads as: test builds had them.
+    #[serde(alias = "catppuccin-macchiato", alias = "catppuccin-frappe")]
+    CatppuccinMocha,
+    CatppuccinLatte,
+    Dracula,
+    Nord,
+    GruvboxDark,
+    GruvboxLight,
+    /// A theme file of the user's (`Settings::custom_theme`).
+    Custom,
+}
+
+impl ColourTheme {
+    /// The built-in themes, in the order Settings shows them (the user's files after them).
+    pub const ALL: [ColourTheme; 7] = [
+        ColourTheme::Default,
+        ColourTheme::CatppuccinMocha,
+        ColourTheme::CatppuccinLatte,
+        ColourTheme::Dracula,
+        ColourTheme::Nord,
+        ColourTheme::GruvboxDark,
+        ColourTheme::GruvboxLight,
+    ];
+}
+
+/// The player bar's visualizer (`Settings::bar_visualizer`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarVisualizer {
+    #[default]
+    Off,
+    /// The spectrum as bars rising from the bar's foot, a cap hanging above each ("Bars").
+    Blocks,
+    /// The waveform as one line across the bar's middle.
+    Line,
+}
+
+impl BarVisualizer {
+    /// In Settings' order: Off, Bars, Line.
+    pub const ALL: [BarVisualizer; 3] = [
+        BarVisualizer::Off,
+        BarVisualizer::Blocks,
+        BarVisualizer::Line,
     ];
 }
 
@@ -450,6 +613,8 @@ impl Default for Settings {
             volume: 0.7,
             queue_open: false,
             nowplaying_side_open: true,
+            sidebar_collapsed: false,
+            bar_visualizer: BarVisualizer::Off,
             scrobbling: true,
             lastfm_enabled: false,
             listenbrainz_enabled: false,
@@ -462,7 +627,10 @@ impl Default for Settings {
             skip_non_music_in_radio: true,
             accent: Accent::Cover,
             custom_accent: AccentColour::default(),
+            theme_accent: true,
             theme: ThemeMode::Dark,
+            colour_theme: ColourTheme::Default,
+            custom_theme: None,
             discord_options: DiscordOptions::default(),
             identity: None,
             sign_in_browser: None,
@@ -470,8 +638,11 @@ impl Default for Settings {
             lyrics_lrclib: true,
             lyrics_word_timed: false,
             lyrics_translation: false,
+            lyrics_translation_target: TRANSLATION_FOLLOWS_APP.into(),
             lyrics_romanization: false,
             desktop_lyrics: DesktopLyrics::default(),
+            mini_lyrics: false,
+            library_list_view: false,
             autoplay: true,
             pins: BTreeMap::new(),
             check_for_updates: true,
@@ -499,20 +670,33 @@ impl Default for Settings {
             sleep_fade: Settings::SLEEP_FADE,
             tooltips: true,
             system_title_bar: false,
+            backdrop: Backdrop::Solid,
+            frosted_glass: true,
+            lyrics_effects: true,
             dns_over_https: false,
+            proxy: String::new(),
             settings_in_suggestions: true,
             shortcuts: true,
             shortcut_suggestions: true,
+            keep_listening_stats: true,
             lyrics_size: LyricsSize::Medium,
+            card_size: CardSize::Standard,
             main_window: None,
         }
     }
 }
 
+/// Whether `s` is empty (use the compiled-in default Discord app ID) or a valid Discord
+/// application snowflake ID (17 to 20 ASCII digits, ignoring surrounding whitespace).
+pub fn is_valid_discord_app_id(s: &str) -> bool {
+    let s = s.trim();
+    s.is_empty() || ((17..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The Discord presence options, modelled on Pear's Discord plugin. Stored as the
 /// `[discord_options]` table; missing keys take their defaults and a value featherplay
 /// doesn't know takes the default for that key only.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiscordOptions {
     /// Retry with backoff while music plays when Discord isn't running or restarts.
@@ -529,6 +713,31 @@ pub struct DiscordOptions {
     pub links: bool,
     /// A "Play song" button that opens the song (Pear's "Play on …").
     pub play_button: bool,
+    /// User-supplied Discord application ID; empty uses featherplay's compiled-in default.
+    #[serde(deserialize_with = "lenient")]
+    pub custom_app_id: String,
+}
+
+impl std::fmt::Debug for DiscordOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscordOptions")
+            .field("auto_reconnect", &self.auto_reconnect)
+            .field("clear_on_pause", &self.clear_on_pause)
+            .field("clear_after_minutes", &self.clear_after_minutes)
+            .field("time", &self.time)
+            .field("status_text", &self.status_text)
+            .field("links", &self.links)
+            .field("play_button", &self.play_button)
+            .field(
+                "custom_app_id",
+                &if self.custom_app_id.trim().is_empty() {
+                    ""
+                } else {
+                    "<custom>"
+                },
+            )
+            .finish()
+    }
 }
 
 impl DiscordOptions {
@@ -542,6 +751,12 @@ impl DiscordOptions {
             std::time::Duration::from_secs(u64::from(minutes) * 60)
         })
     }
+
+    /// The trimmed custom Discord application ID when one is configured and valid.
+    pub fn valid_custom_app_id(&self) -> Option<&str> {
+        let trimmed = self.custom_app_id.trim();
+        (!trimmed.is_empty() && is_valid_discord_app_id(trimmed)).then_some(trimmed)
+    }
 }
 
 impl Default for DiscordOptions {
@@ -554,6 +769,7 @@ impl Default for DiscordOptions {
             status_text: DiscordStatusText::default(),
             links: true,
             play_button: true,
+            custom_app_id: String::new(),
         }
     }
 }
@@ -593,6 +809,15 @@ where
     Ok(T::deserialize(value).unwrap_or_default())
 }
 
+/// Reads a bool that defaults to on, or `true` when the value isn't a bool.
+fn lenient_true<'de, D>(d: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(d)?;
+    Ok(value.as_bool().unwrap_or(true))
+}
+
 /// Reads the local API's port, or takes the default when the value isn't one it can use.
 fn lenient_port<'de, D>(d: D) -> Result<u16, D::Error>
 where
@@ -606,8 +831,8 @@ where
         .unwrap_or(Settings::LOCAL_API_PORT))
 }
 
-/// Reads the volume step, or takes the default when it isn't one of the choices.
-fn lenient_volume_step<'de, D>(d: D) -> Result<u8, D::Error>
+/// Reads a `u8` from `choices`, or takes `default` when the value isn't one of them.
+fn lenient_u8_choice<'de, D>(d: D, choices: &[u8], default: u8) -> Result<u8, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -615,47 +840,24 @@ where
     Ok(value
         .as_integer()
         .and_then(|n| u8::try_from(n).ok())
-        .filter(|step| Settings::VOLUME_STEPS.contains(step))
-        .unwrap_or(Settings::VOLUME_STEP))
+        .filter(|n| choices.contains(n))
+        .unwrap_or(default))
 }
 
-/// Reads the crossfade: one of `Settings::CROSSFADES`, or off.
-fn lenient_crossfade<'de, D>(d: D) -> Result<u8, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = toml::Value::deserialize(d)?;
-    Ok(value
-        .as_integer()
-        .and_then(|n| u8::try_from(n).ok())
-        .filter(|s| Settings::CROSSFADES.contains(s))
-        .unwrap_or(0))
+fn lenient_volume_step<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    lenient_u8_choice(d, &Settings::VOLUME_STEPS, Settings::VOLUME_STEP)
 }
 
-/// Reads the sleep timer's fade: one of `Settings::SLEEP_FADES`, or the default.
-fn lenient_sleep_fade<'de, D>(d: D) -> Result<u8, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = toml::Value::deserialize(d)?;
-    Ok(value
-        .as_integer()
-        .and_then(|n| u8::try_from(n).ok())
-        .filter(|s| Settings::SLEEP_FADES.contains(s))
-        .unwrap_or(Settings::SLEEP_FADE))
+fn lenient_crossfade<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    lenient_u8_choice(d, &Settings::CROSSFADES, 0)
 }
 
-/// Reads the playback speed: one of `Settings::SPEEDS`, or normal.
-fn lenient_speed<'de, D>(d: D) -> Result<u8, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = toml::Value::deserialize(d)?;
-    Ok(value
-        .as_integer()
-        .and_then(|n| u8::try_from(n).ok())
-        .filter(|s| Settings::SPEEDS.contains(s))
-        .unwrap_or(Settings::NORMAL_SPEED))
+fn lenient_sleep_fade<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    lenient_u8_choice(d, &Settings::SLEEP_FADES, Settings::SLEEP_FADE)
+}
+
+fn lenient_speed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    lenient_u8_choice(d, &Settings::SPEEDS, Settings::NORMAL_SPEED)
 }
 
 /// Reads the Custom equalizer's bands: five numbers, each clamped to ±12 dB, or flat when
@@ -685,6 +887,10 @@ fn file(p: &Paths) -> PathBuf {
 const MIGRATIONS: [fn(&mut toml::Table); SCHEMA as usize] = [
     // 0 -> 1: the 0.1.0 file. Schema 1 only adds the `schema` key.
     |_| {},
+    // 1 -> 2: nothing to rewrite. Schema 2 (0.9.1) adds the colour theme and the visualizer;
+    // the higher number is what makes 0.9.0 and earlier keep their keys when they save over
+    // this build's file (`save`), so going back a version and forward again loses neither.
+    |_| {},
 ];
 
 /// Brings a schema-`from` file up to `SCHEMA`; a newer file is left as it is.
@@ -707,9 +913,16 @@ fn read_table(p: &Paths) -> Option<toml::Table> {
     toml::from_str(&text).ok()
 }
 
+/// The settings in `table`. Read as a plain map of its keys: the same visits as from a
+/// `toml::Value`, whose deserializer would also compile the settings' reading for an array
+/// and a date (~6 KB apiece), neither of which they ever are.
+fn from_table(table: toml::Table) -> Result<Settings, toml::de::Error> {
+    Settings::deserialize(serde::de::value::MapDeserializer::new(table.into_iter()))
+}
+
 /// Whether `table` loads as settings.
 fn loads(table: &toml::Table) -> bool {
-    Settings::deserialize(toml::Value::Table(table.clone())).is_ok()
+    from_table(table.clone()).is_ok()
 }
 
 /// Puts `value` at `key` in `kept` when the settings still load with it, and says so;
@@ -769,7 +982,7 @@ fn salvage(file: toml::Table) -> Settings {
             dropped.join(", ")
         );
     }
-    Settings::deserialize(toml::Value::Table(kept)).unwrap_or_default()
+    from_table(kept).unwrap_or_default()
 }
 
 /// Adds every key of `theirs` that `ours` lacks, table by table; ours win.
@@ -820,7 +1033,7 @@ impl Settings {
         let from = schema_of(&table);
         migrate(from, &mut table);
         table.insert("schema".into(), i64::from(from.max(SCHEMA)).into());
-        Settings::deserialize(toml::Value::Table(table.clone())).unwrap_or_else(|_| salvage(table))
+        from_table(table.clone()).unwrap_or_else(|_| salvage(table))
     }
 
     /// Writes the settings. Over a file from a newer featherplay (a higher schema), the
@@ -839,5 +1052,129 @@ impl Settings {
             text = toml::to_string(&ours).map_err(io::Error::other)?;
         }
         atomic::write(&file(p), text.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discord_app_id_validation_accepts_empty_and_snowflakes_only() {
+        assert!(is_valid_discord_app_id(""));
+        assert!(is_valid_discord_app_id("   "));
+        assert!(is_valid_discord_app_id("12345678901234567")); // 17 digits
+        assert!(is_valid_discord_app_id("123456789012345678")); // 18 digits
+        assert!(is_valid_discord_app_id(" 1234567890123456789 ")); // 19 digits, padded
+        assert!(is_valid_discord_app_id("12345678901234567890")); // 20 digits
+
+        for bad in [
+            "1234567890123456",      // 16 digits
+            "123456789012345678901", // 21 digits
+            "1234567890123456a",     // non-digit
+            "abc",
+            "-12345678901234567",
+            "123456789 012345678",
+        ] {
+            assert!(!is_valid_discord_app_id(bad), "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn discord_options_missing_or_bad_custom_app_id_defaults_to_empty() {
+        let missing: DiscordOptions = toml::from_str("auto_reconnect = false\n").unwrap();
+        assert_eq!(missing.custom_app_id, "");
+        assert!(!missing.auto_reconnect);
+
+        let wrong_type: DiscordOptions = toml::from_str("custom_app_id = 12345\n").unwrap();
+        assert_eq!(wrong_type.custom_app_id, "");
+
+        let set: DiscordOptions =
+            toml::from_str("custom_app_id = \"123456789012345678\"\n").unwrap();
+        assert_eq!(set.valid_custom_app_id(), Some("123456789012345678"));
+    }
+
+    #[test]
+    fn discord_options_debug_redacts_custom_app_id() {
+        let o = DiscordOptions {
+            custom_app_id: "123456789012345678".into(),
+            ..Default::default()
+        };
+        let dbg = format!("{o:?}");
+        assert!(!dbg.contains("123456789012345678"), "{dbg}");
+        assert!(dbg.contains("<custom>"), "{dbg}");
+    }
+
+    #[test]
+    fn card_size_defaults_roundtrips_and_falls_back_leniently() {
+        assert_eq!(CardSize::default(), CardSize::Standard);
+        assert_eq!(Settings::default().card_size, CardSize::Standard);
+
+        for (text, want) in [
+            ("compact", CardSize::Compact),
+            ("standard", CardSize::Standard),
+            ("large", CardSize::Large),
+        ] {
+            let s: Settings = toml::from_str(&format!("card_size = \"{text}\"\n")).unwrap();
+            assert_eq!(s.card_size, want);
+            let encoded = toml::to_string(&s).unwrap();
+            assert!(
+                encoded.contains(&format!("card_size = \"{text}\"")),
+                "{encoded}"
+            );
+        }
+
+        for bad in ["\"tiny\"", "\"Standard\"", "2", "true"] {
+            let s: Settings =
+                toml::from_str(&format!("volume = 0.5\ncard_size = {bad}\n")).unwrap();
+            assert_eq!(s.card_size, CardSize::Standard, "{bad}");
+            assert_eq!(s.volume, 0.5);
+        }
+    }
+
+    #[test]
+    fn library_list_view_defaults_off_and_falls_back_leniently() {
+        assert!(!Settings::default().library_list_view);
+        let s: Settings = toml::from_str(
+            "library_list_view = true
+",
+        )
+        .unwrap();
+        assert!(s.library_list_view);
+        assert!(
+            toml::to_string(&s)
+                .unwrap()
+                .contains("library_list_view = true")
+        );
+        let s: Settings = toml::from_str(
+            "volume = 0.5
+library_list_view = \"yes\"
+",
+        )
+        .unwrap();
+        assert!(!s.library_list_view);
+        assert_eq!(s.volume, 0.5);
+    }
+
+    #[test]
+    fn mini_lyrics_defaults_roundtrips_and_falls_back_leniently() {
+        assert!(!Settings::default().mini_lyrics);
+
+        for want in [false, true] {
+            let s: Settings = toml::from_str(&format!("mini_lyrics = {want}\n")).unwrap();
+            assert_eq!(s.mini_lyrics, want);
+            let encoded = toml::to_string(&s).unwrap();
+            assert!(
+                encoded.contains(&format!("mini_lyrics = {want}")),
+                "{encoded}"
+            );
+        }
+
+        for bad in ["\"yes\"", "1", "[]"] {
+            let s: Settings =
+                toml::from_str(&format!("volume = 0.5\nmini_lyrics = {bad}\n")).unwrap();
+            assert!(!s.mini_lyrics, "{bad}");
+            assert_eq!(s.volume, 0.5);
+        }
     }
 }

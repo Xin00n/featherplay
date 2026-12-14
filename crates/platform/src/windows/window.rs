@@ -1,5 +1,7 @@
 //! Window operations on a window's `Handle` (its HWND here): a title bar in the app's
-//! colours, an opaque surface that's repainted whole when Windows drops it, the window icon,
+//! colours, an opaque surface that's repainted whole when Windows drops it (or painted one
+//! colour until a new GPU surface's first frame), a system backdrop under it (and Windows'
+//! Transparency effects setting), the window icon,
 //! minimising it and bringing it forward, and watching its theme, displays, size, presses and
 //! taskbar button; Windows' animation setting. For the tray's mini player: the work area and
 //! scale of the screen under a point, where the taskbar is, the popup's border, whether a press is what brought it
@@ -33,14 +35,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
     GetWindowPlacement, GetWindowRect, HC_ACTION, HHOOK, HICON, ICON_BIG, ICON_SMALL, IsIconic,
     IsZoomed, LR_DEFAULTCOLOR, LWA_ALPHA, MONITORINFOF_PRIMARY, MSLLHOOKSTRUCT,
-    RegisterWindowMessageW, SC_MINIMIZE, SC_RESTORE, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
-    SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowsHookExW, SystemParametersInfoW,
-    UnhookWindowsHookEx, WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWPLACEMENT,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE,
-    WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_POINTERACTIVATE, WM_POINTERDOWN, WM_RBUTTONDOWN,
-    WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_XBUTTONDOWN, WPF_RESTORETOMAXIMIZED,
-    WS_OVERLAPPEDWINDOW, WindowFromPoint,
+    RegisterWindowMessageW, SC_MINIMIZE, SC_RESTORE, SET_WINDOW_POS_FLAGS, SIZE_MAXIMIZED,
+    SIZE_MINIMIZED, SIZE_RESTORED, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowPos, SetWindowsHookExW,
+    SystemParametersInfoW, UnhookWindowsHookEx, WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WINDOWPLACEMENT, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_POINTERACTIVATE, WM_POINTERDOWN,
+    WM_RBUTTONDOWN, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_XBUTTONDOWN,
+    WPF_RESTORETOMAXIMIZED, WS_OVERLAPPEDWINDOW, WindowFromPoint,
 };
 
 pub use crate::common::window::*;
@@ -86,8 +89,8 @@ impl std::fmt::Debug for Handle {
 /// The title bar in the app's own colours: dark or light caption buttons, and `colours`' caption
 /// colour and title colour, so it matches the app even when Windows' app mode differs. `None`
 /// puts Windows' own colours back: under the app's own title bar (`own_title_bar`), where a
-/// system backdrop can then run through the caption. No Mica: its wallpaper tint didn't match the
-/// opaque client area below it. Caption and text colours need Windows 11; older versions
+/// system backdrop (`backdrop`) can then run through the caption, and under Windows' caption
+/// while a backdrop is on. Caption and text colours need Windows 11; older versions
 /// keep the plain dark or light title bar.
 pub fn title_bar(h: Handle, dark: bool, colours: Option<(Rgb, Rgb)>) -> Result<(), String> {
     use windows::Win32::Graphics::Dwm::DWMWA_COLOR_DEFAULT;
@@ -103,9 +106,21 @@ pub fn title_bar(h: Handle, dark: bool, colours: Option<(Rgb, Rgb)>) -> Result<(
     set(h, DWMWA_TEXT_COLOR, &text)
 }
 
+/// Sets DWM's immersive dark mode on `h` without touching caption colours: used for
+/// borderless popups (Mini Player, Quick Search) so Windows renders Dark vs Light Mica,
+/// Mica Alt, or Acrylic properly.
+pub fn dark_mode(h: Handle, dark: bool) -> Result<(), String> {
+    set(
+        h,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &windows::core::BOOL::from(dark),
+    )
+}
+
 /// Makes DWM ignore the client area's alpha. Slint asks winit for a transparent window,
 /// which on Windows turns on blur-behind with an empty region: every pixel the renderer
-/// hasn't painted (alpha 0) then shows the windows behind. The app is opaque throughout.
+/// hasn't painted (alpha 0) then shows the windows behind. The app is opaque throughout, or
+/// lets only a system backdrop through (`backdrop`).
 pub fn opaque(h: Handle) -> Result<(), String> {
     let off = DWM_BLURBEHIND {
         dwFlags: DWM_BB_ENABLE,
@@ -114,6 +129,158 @@ pub fn opaque(h: Handle) -> Result<(), String> {
     };
     // SAFETY: a live HWND and a filled-in DWM_BLURBEHIND.
     unsafe { DwmEnableBlurBehindWindow(h.hwnd(), &off) }.map_err(|e| e.message())
+}
+
+// Declared here rather than turning on the `windows` crate's `Win32_UI_Controls` for MARGINS.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Margins {
+    left: i32,
+    right: i32,
+    top: i32,
+    bottom: i32,
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmExtendFrameIntoClientArea(hwnd: HWND, margins: *const Margins) -> windows::core::HRESULT;
+}
+
+/// Puts `backdrop` under the window, or takes it away (`None`: the window's own ground, as
+/// before). With one, DWM draws the material behind the whole window, the frame extended over
+/// the client area (`glass`), so the client area's alpha lets it through (the app's own title
+/// bar has taken the caption out of the frame; with Windows' caption, it shows there too). The
+/// window stays `opaque`'s otherwise: blur-behind off, so only the frame's material shows
+/// through, never the windows behind. The caption's colour must be Windows' own meanwhile
+/// (`title_bar(.., None)`), or it covers the material. Windows 11 22H2 and later
+/// (`Feature::Backdrop`); earlier builds refuse the attribute.
+pub fn backdrop(h: Handle, backdrop: Option<Backdrop>) -> Result<(), String> {
+    use windows::Win32::Graphics::Dwm::{
+        DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
+        DWMWA_SYSTEMBACKDROP_TYPE,
+    };
+    let kind = match backdrop {
+        None => DWMSBT_AUTO,
+        Some(Backdrop::Mica) => DWMSBT_MAINWINDOW,
+        Some(Backdrop::MicaAlt) => DWMSBT_TABBEDWINDOW,
+        Some(Backdrop::Acrylic) => DWMSBT_TRANSIENTWINDOW,
+    };
+    let hwnd = h.hwnd();
+    // Extend from the bottom by the client height and track `WM_SIZE` (`glass_proc`), keeping
+    // the top margin at 0 so DWM never draws ghost caption buttons (`WS_SYSMENU`, which winit
+    // keeps even on undecorated popups) into the client area.
+    // SAFETY: a live HWND of this thread; `glass_proc` keeps no data.
+    let followed = unsafe {
+        if backdrop.is_some() {
+            SetWindowSubclass(hwnd, Some(glass_proc), GLASS_SUBCLASS, 0).as_bool()
+        } else {
+            let _ = RemoveWindowSubclass(hwnd, Some(glass_proc), GLASS_SUBCLASS);
+            true
+        }
+    };
+    if !followed {
+        return Err("SetWindowSubclass failed".into());
+    }
+    extend(hwnd, glass(backdrop.is_some(), client_size(hwnd).1))?;
+    set(h, DWMWA_SYSTEMBACKDROP_TYPE, &kind)?;
+    // Notify DWM to re-evaluate the frame and backdrop material immediately (for example when
+    // switching directly between Mica and Mica Alt on an already-shown window).
+    // SAFETY: handle-only call with no move, resize, z-order or activation change.
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SET_WINDOW_POS_FLAGS(
+                SWP_FRAMECHANGED.0
+                    | SWP_NOMOVE.0
+                    | SWP_NOSIZE.0
+                    | SWP_NOZORDER.0
+                    | SWP_NOACTIVATE.0,
+            ),
+        )
+    };
+    Ok(())
+}
+
+/// The frame's margins into a client area `height` pixels tall: none without a backdrop; with
+/// one, the whole client area, measured from the bottom. The top margin stays 0: DWM draws its
+/// own window buttons (`WS_SYSMENU`'s) in the frame's top band, and with the frame extended
+/// all over (-1) that band is the whole client area, so under the app's own title bar they
+/// showed through its see-through row, a few pixels off the app's buttons. A bottom band as
+/// tall as the client area lets the material through the same pixels, and DWM draws no
+/// buttons in it. Windows' own caption, when the app's bar is off, is frame and keeps them.
+fn glass(on: bool, height: u32) -> Margins {
+    Margins {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: if on {
+            i32::try_from(height).unwrap_or(i32::MAX)
+        } else {
+            0
+        },
+    }
+}
+
+/// Extends the window's frame by `margins` into its client area.
+fn extend(hwnd: HWND, margins: Margins) -> Result<(), String> {
+    // SAFETY: a live HWND and a MARGINS on the stack.
+    unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }
+        .ok()
+        .map_err(|e| e.message())
+}
+
+/// The subclass that keeps a backdrop's frame over the whole client area (`backdrop`).
+const GLASS_SUBCLASS: usize = 0xfea7_0012;
+
+/// Extends the frame again to the client area's new height at each WM_SIZE (but a minimise's),
+/// before the window handles it, so a window that grows shows the material in its new rows.
+unsafe extern "system" fn glass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_SIZE && wparam.0 as u32 != SIZE_MINIMIZED {
+        let height = ((lparam.0 >> 16) & 0xffff) as u32;
+        if let Err(e) = extend(hwnd, glass(true, height)) {
+            log::warn!("backdrop: {e}");
+        }
+    } else if msg == WM_NCDESTROY {
+        // SAFETY: the window is going; the subclass holds nothing to free.
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(glass_proc), GLASS_SUBCLASS) };
+    }
+    // SAFETY: the arguments this subclass was called with.
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// Windows' "Transparency effects" (Settings > Personalization > Colors): off, a backdrop shows
+/// as its plain colour. On when it can't be read, as Windows has it by default.
+pub fn transparency_effects() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut value = 1u32;
+    let mut len = size_of::<u32>() as u32;
+    // SAFETY: the data pointer is `value`, the 4 bytes `len` says it has, and RRF_RT_REG_DWORD
+    // makes the call fail rather than write anything but a DWORD; the names are static
+    // NUL-terminated strings.
+    let res = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            windows::core::w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as *mut c_void),
+            Some(&mut len),
+        )
+    };
+    res.is_err() || value != 0
 }
 
 /// Keeps a window that winit has just made click-through visible and opaque. Winit makes a
@@ -289,14 +456,29 @@ pub fn set_icon(h: Handle, scale: f32, ico: &[u8]) -> Result<(), String> {
 /// The subclass that watches theme changes (`when_colours_change`).
 const COLOURS_SUBCLASS: usize = 0xfea7_0003;
 
-type Changed = Box<dyn Fn()>;
+/// What the colours subclass calls (`when_colours_change`).
+struct Colours {
+    changed: Box<dyn Fn()>,
+    handled: Box<dyn Fn()>,
+}
 
 /// Calls `changed` when Windows' light/dark settings change (a WM_SETTINGCHANGE for
-/// "ImmersiveColorSet"), so the window icon can follow the taskbar's theme.
-pub fn when_colours_change(h: Handle, changed: impl Fn() + 'static) -> Result<(), String> {
-    let data = Box::new(changed) as Changed;
-    // SAFETY: a live HWND on this thread; `colours_proc` reads its data as this and frees
-    // it at WM_NCDESTROY.
+/// "ImmersiveColorSet"), before the window handles it, so the window icon can follow the
+/// taskbar's theme; and `handled` after the window has handled any WM_SETTINGCHANGE. winit
+/// puts Windows' own dark or light mode back on the window at each one (with no theme asked
+/// of it), which picks the caption buttons' and a system backdrop's variant: `handled` sets
+/// the app's again.
+pub fn when_colours_change(
+    h: Handle,
+    changed: impl Fn() + 'static,
+    handled: impl Fn() + 'static,
+) -> Result<(), String> {
+    let data = Colours {
+        changed: Box::new(changed),
+        handled: Box::new(handled),
+    };
+    // SAFETY: a live HWND on this thread; `colours_proc` reads its data as `Colours` and
+    // frees it at WM_NCDESTROY.
     unsafe { subclass(h.hwnd(), Some(colours_proc), COLOURS_SUBCLASS, data) }?;
     Ok(())
 }
@@ -310,17 +492,21 @@ unsafe extern "system" fn colours_proc(
     data: usize,
 ) -> LRESULT {
     if msg == WM_SETTINGCHANGE {
+        // SAFETY: `data` is the box from `when_colours_change`, alive until WM_NCDESTROY.
+        let colours = unsafe { &*(data as *const Colours) };
         // SAFETY: for WM_SETTINGCHANGE, LPARAM is null or a NUL-terminated UTF-16 string.
         if unsafe { is_colour_set(lparam) } {
-            // SAFETY: `data` is the box from `when_colours_change`, alive until WM_NCDESTROY.
-            let changed = unsafe { &*(data as *const Changed) };
-            changed();
+            (colours.changed)();
         }
+        // SAFETY: the arguments this subclass was called with.
+        let handled = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+        (colours.handled)();
+        return handled;
     } else if msg == WM_NCDESTROY {
         // SAFETY: the window is going; nothing calls this subclass with `data` again.
         unsafe {
             let _ = RemoveWindowSubclass(hwnd, Some(colours_proc), COLOURS_SUBCLASS);
-            drop(Box::from_raw(data as *mut Changed));
+            drop(Box::from_raw(data as *mut Colours));
         }
     }
     // SAFETY: the arguments this subclass was called with.
@@ -374,8 +560,51 @@ unsafe extern "system" fn minimised_proc(
     result
 }
 
+/// The subclass that hears a minimised window start coming back (`when_restoring`).
+const RESTORING_SUBCLASS: usize = 0xfea7_0014;
+
+type Restoring = Box<dyn Fn()>;
+
+/// Calls `restoring` when a minimised window starts coming back, restored or maximised, by
+/// any way (its taskbar button, Alt+Tab, `bring_forward`): Windows asks it first
+/// (WM_QUERYOPEN), before it moves the window out of the taskbar button and shows it at its
+/// size, with its old pixels dropped. The answer stays Windows' default, yes.
+pub fn when_restoring(h: Handle, restoring: impl Fn() + 'static) -> Result<(), String> {
+    let data = Box::new(restoring) as Restoring;
+    // SAFETY: a live HWND on this thread; `restoring_proc` reads its data as this and frees
+    // it at WM_NCDESTROY.
+    unsafe { subclass(h.hwnd(), Some(restoring_proc), RESTORING_SUBCLASS, data) }?;
+    Ok(())
+}
+
+unsafe extern "system" fn restoring_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::WM_QUERYOPEN;
+    if msg == WM_NCDESTROY {
+        // SAFETY: the window is going; nothing calls this subclass with `data` again.
+        unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(restoring_proc), RESTORING_SUBCLASS);
+            drop(Box::from_raw(data as *mut Restoring));
+        }
+    } else if msg == WM_QUERYOPEN {
+        // SAFETY: `data` is the box from `when_restoring`, alive until WM_NCDESTROY.
+        let restoring = unsafe { &*(data as *const Restoring) };
+        restoring();
+    }
+    // SAFETY: the arguments this subclass was called with.
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
 /// The subclass that watches the displays (`when_displays_change`).
 const DISPLAYS_SUBCLASS: usize = 0xfea7_0004;
+
+type Changed = Box<dyn Fn()>;
 
 /// Calls `changed` after something that may change the displays' scale: the window's own
 /// scale (WM_DPICHANGED), a display added, removed or resized (WM_DISPLAYCHANGE), or a
@@ -909,6 +1138,97 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     (side(r.left, r.right), side(r.top, r.bottom))
 }
 
+/// Paints the window's client area `colour` with GDI, into the bitmap Windows shows of it
+/// while no GPU surface covers it: a window back on screen whose surface went while it was
+/// hidden shows this, not black, until its first frame. A GPU surface still there covers it,
+/// but only where its frame is opaque: on a system backdrop the frame is see-through and DWM
+/// composes it over this bitmap, so there it's cleared instead (`None`), to transparent black.
+/// GDI writes every pixel's alpha as 0, which DWM reads as premultiplied over the backdrop:
+/// black is the one colour that adds nothing.
+pub fn fill(h: Handle, colour: Option<Rgb>) -> Result<(), String> {
+    use windows::Win32::Graphics::Gdi::{
+        BLACK_BRUSH, CreateSolidBrush, DeleteObject, FillRect, GetDC, GetStockObject, HBRUSH,
+        ReleaseDC,
+    };
+    let hwnd = h.hwnd();
+    let (width, height) = client_size(hwnd);
+    if width == 0 || height == 0 {
+        return Err("no client area".into());
+    }
+    let rect = RECT {
+        right: width as i32,
+        bottom: height as i32,
+        ..Default::default()
+    };
+    // SAFETY: a live HWND's own DC, released below; a brush made here is deleted here, a
+    // stock one isn't.
+    unsafe {
+        let dc = GetDC(Some(hwnd));
+        if dc.is_invalid() {
+            return Err("GetDC failed".into());
+        }
+        let filled = match colour {
+            Some(colour) => {
+                let brush = CreateSolidBrush(colorref(colour));
+                let filled = FillRect(dc, &rect, brush) != 0;
+                let _ = DeleteObject(brush.into());
+                filled
+            }
+            None => FillRect(dc, &rect, HBRUSH(GetStockObject(BLACK_BRUSH).0)) != 0,
+        };
+        ReleaseDC(Some(hwnd), dc);
+        if filled {
+            Ok(())
+        } else {
+            Err("FillRect failed".into())
+        }
+    }
+}
+
+/// The subclass that keeps the window's bitmap through an erase (`keep_bitmap_when_erased`).
+const ERASE_SUBCLASS: usize = 0xfea7_0013;
+
+/// While `keep()` says so, a WM_ERASEBKGND leaves the window's own bitmap as it is: what `fill`
+/// put there stays until the GPU surface's first frame covers it. Slint's winit
+/// backend clears it to black on an erase for a surface that may present with alpha, which a
+/// restore's first paint after the GPU surface went did, so the window showed black until that
+/// frame. `keep` says no where the frames are see-through (a system backdrop) and the bitmap
+/// must stay transparent black under them.
+pub fn keep_bitmap_when_erased(h: Handle, keep: impl Fn() -> bool + 'static) -> Result<(), String> {
+    let keep: Box<dyn Fn() -> bool> = Box::new(keep);
+    // SAFETY: a live HWND on this thread; `erase_proc` reads its data as the box and frees it
+    // at WM_NCDESTROY.
+    unsafe { subclass(h.hwnd(), Some(erase_proc), ERASE_SUBCLASS, keep) }?;
+    Ok(())
+}
+
+unsafe extern "system" fn erase_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND;
+    if msg == WM_ERASEBKGND {
+        // SAFETY: `data` is the box from `keep_bitmap_when_erased`, alive until WM_NCDESTROY.
+        let keep = unsafe { &*(data as *const Box<dyn Fn() -> bool>) };
+        if keep() {
+            // Erased, as far as Windows is concerned.
+            return LRESULT(1);
+        }
+    } else if msg == WM_NCDESTROY {
+        // SAFETY: the window is going; nothing calls this subclass with `data` again.
+        unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(erase_proc), ERASE_SUBCLASS);
+            drop(Box::from_raw(data as *mut Box<dyn Fn() -> bool>));
+        }
+    }
+    // SAFETY: the arguments this subclass was called with.
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
 /// Hides the window from the screen while Windows still counts it shown (DWM's cloak), or
 /// shows it again: what it draws meanwhile is kept, and appears with it.
 pub fn cloak(h: Handle, cloaked: bool) -> Result<(), String> {
@@ -1029,6 +1349,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_backdrop_extends_the_frame_from_the_bottom_never_the_caption_band() {
+        let none = Margins {
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: 0,
+        };
+        // Solid: the frame stays out of the client area, as before backdrops.
+        assert_eq!(glass(false, 900), none);
+        // A backdrop: the whole client area, restored or maximised, and no top band, where DWM
+        // would draw its window buttons under the app's.
+        for height in [1, 640, 1392, 2160] {
+            let m = glass(true, height);
+            assert_eq!(
+                m,
+                Margins {
+                    bottom: height as i32,
+                    ..none
+                },
+                "{height}"
+            );
+        }
+        assert_eq!(glass(true, u32::MAX).bottom, i32::MAX);
+    }
+
+    #[test]
     fn colorref_is_bgr() {
         assert_eq!(
             colorref(Rgb {
@@ -1097,6 +1443,72 @@ mod tests {
             1,
             "the subclass outlived its window"
         );
+    }
+
+    #[test]
+    fn the_app_mode_is_set_again_after_the_window_handles_any_setting_change() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WINDOW_EX_STYLE,
+            WNDCLASSW, WS_OVERLAPPED,
+        };
+        use windows::core::w;
+
+        thread_local! {
+            static SEEN: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+        }
+        // winit's procedure, which puts Windows' own dark or light mode back at each one.
+        unsafe extern "system" fn winit(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if msg == WM_SETTINGCHANGE {
+                SEEN.with_borrow_mut(|s| s.push("window"));
+            }
+            // SAFETY: the arguments the window procedure was called with.
+            unsafe { DefWindowProcW(h, msg, w, l) }
+        }
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(winit),
+            lpszClassName: w!("featherplay-colours-test"),
+            ..Default::default()
+        };
+        // SAFETY: a filled-in class with a static name; registering it twice fails harmlessly.
+        unsafe { RegisterClassW(&class) };
+        // SAFETY: the class above and static strings; never shown.
+        let h = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("featherplay-colours-test"),
+                w!(""),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("window");
+        when_colours_change(
+            Handle::from_hwnd(h),
+            || SEEN.with_borrow_mut(|s| s.push("changed")),
+            || SEEN.with_borrow_mut(|s| s.push("handled")),
+        )
+        .expect("subclass");
+        let colour_set = "ImmersiveColorSet"
+            .encode_utf16()
+            .chain([0])
+            .collect::<Vec<u16>>();
+        for name in [LPARAM(colour_set.as_ptr() as isize), LPARAM(0)] {
+            // SAFETY: a live window of this thread; LPARAM is a NUL-terminated string or null.
+            unsafe { SendMessageW(h, WM_SETTINGCHANGE, None, Some(name)) };
+        }
+        assert_eq!(
+            SEEN.take(),
+            ["changed", "window", "handled", "window", "handled"]
+        );
+        // SAFETY: the window made above, on this thread.
+        unsafe { DestroyWindow(h) }.expect("destroy");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Every integration test of `audio` in one test program, one module per
-//! former test file, so the crate links one test executable instead of 5.
+//! former test file, so the crate links one test executable.
 //! Run them with `cargo nextest run` (one process per test); see `.config/nextest.toml`.
 #![allow(
     clippy::print_stderr,
@@ -8,8 +8,5 @@
 )]
 
 mod engine_local;
-mod live;
-mod play_probe;
-mod resolve_steps;
 mod tmp;
 mod volume;

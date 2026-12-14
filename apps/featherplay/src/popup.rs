@@ -5,6 +5,7 @@
 //! through the main window's `Player` callbacks.
 
 use std::cell::Cell;
+use std::time::Instant;
 
 use featherplay_platform::window::{self, Edge, Handle, ScreenRect, Taskbar};
 use featherplay_platform::{Feature, supports};
@@ -12,8 +13,9 @@ use slint::winit_030::WinitWindowAccessor;
 #[cfg(windows)]
 use slint::winit_030::winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
 use slint::winit_030::winit::window::WindowAttributes;
-use slint::{ComponentHandle, PhysicalPosition};
+use slint::{ComponentHandle, PhysicalPosition, Timer, TimerMode};
 
+use crate::memory::FIRST_FRAME_WAIT;
 use crate::ui::{AppWindow, Appearance, Player, Theme};
 use crate::ui_bridge::shown_duration;
 use crate::{bar, chrome, shell};
@@ -27,6 +29,26 @@ thread_local! {
     /// Set while one is created that mustn't take the activation as it shows (the desktop
     /// lyrics' strip, over whatever app is in use).
     static QUIET: Cell<bool> = const { Cell::new(false) };
+    /// The popup cloaked for a resize until its first frame at the new size (`resize_anchored`),
+    /// `None` when none is.
+    static RESIZE_CLOAK: Cell<Option<ResizeCloak>> = const { Cell::new(None) };
+    /// Shows the popup cloaked for its resize `FIRST_FRAME_WAIT` after the resize, framed or not.
+    static UNCLOAK_TIMER: Timer = Timer::default();
+    /// What cloaks a popup's window and shows it again: DWM's cloak (`window::cloak`), or a
+    /// test's stand-in (`cloak_with`).
+    static CLOAK: Cell<Cloak> = const { Cell::new(window::cloak) };
+}
+
+/// Cloaks a popup's window (`true`) or shows it again.
+type Cloak = fn(Handle, bool) -> Result<(), String>;
+
+/// A popup's window cloaked for its resize: which, the size (physical pixels) its first frame
+/// after the resize has, and since when.
+#[derive(Clone, Copy)]
+struct ResizeCloak {
+    handle: Handle,
+    size: (u32, u32),
+    since: Instant,
 }
 
 /// Runs `f`, which creates a popup's window, with `window_attributes` on for it. The window
@@ -70,7 +92,28 @@ pub fn window_attributes(attrs: WindowAttributes) -> WindowAttributes {
         .with_skip_taskbar(true)
         .with_undecorated_shadow(true)
         .with_corner_preference(CornerPreference::Round);
+    // macOS: a borderless window has square corners and no shadow, unlike every panel the
+    // system shows. So the popup keeps its frame, with its title bar see-through, its title
+    // and buttons hidden and the content under it: AppKit's rounded corners and shadow, and
+    // nothing of a title bar (`framed`).
+    #[cfg(target_os = "macos")]
+    let attrs = {
+        use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
+        attrs
+            .with_decorations(true)
+            .with_titlebar_transparent(true)
+            .with_title_hidden(true)
+            .with_titlebar_buttons_hidden(true)
+            .with_fullsize_content_view(true)
+    };
     attrs
+}
+
+/// Whether a popup's window keeps its frame (Slint's `no-frame` off): where it isn't placed
+/// by the tray (Wayland), and on macOS, where the frame is what gives it rounded corners and
+/// a shadow (its title bar is hidden: `window_attributes`).
+pub fn framed() -> bool {
+    !placed() || cfg!(target_os = "macos")
 }
 
 /// Whether popups are placed by the tray icon, borderless: everywhere but Wayland, which
@@ -114,7 +157,8 @@ pub fn show_at<C: ComponentHandle + 'static>(
     // Slint's own size can still be the one at 100 %.
     shell::when_handle(
         ui,
-        move |ui, _| {
+        move |ui, handle| {
+            watch_paints(ui, handle);
             let real = ui.window().with_winit_window(|w| {
                 let s = w.inner_size();
                 (s.width as i32, s.height as i32)
@@ -131,14 +175,198 @@ pub fn show_at<C: ComponentHandle + 'static>(
     Ok((left, top))
 }
 
-/// Makes the shown popup's window `handle` opaque, with a hairline `border`, and gives it the
-/// activation.
+/// Resizes an open popup from `old_size` to `new_size` (logical pixels). Where the popup
+/// places itself (`placed`), keeps its bottom-right corner anchored in physical pixels and
+/// clamped inside the current monitor's work area, so expanding grows upward and leftward
+/// above the taskbar. Growing, it moves first and then grows; shrinking, the other way round:
+/// the frame between the two steps never reaches past the work area.
+///
+/// Windows shows each step at once, with the window's old frame in it, before the frame at the
+/// new size is drawn: for a moment the old layout jumps to the new place, in a window grown
+/// around it or cut off. So the window, `handle` once it shows, is cloaked (DWM) from just
+/// before the first step until its first frame at the new size (`painting`), at most
+/// `FIRST_FRAME_WAIT`. Elsewhere it isn't cloaked, and where the desktop places the popup
+/// (Wayland) it isn't moved either.
+pub fn resize_anchored(
+    window: &slint::Window,
+    handle: Option<Handle>,
+    old_size: (f32, f32),
+    new_size: (f32, f32),
+) {
+    let scale = window.scale_factor();
+    let pos = window
+        .with_winit_window(|w| w.outer_position().ok().map(|p| (p.x, p.y)))
+        .flatten()
+        .unwrap_or_else(|| {
+            let p = window.position();
+            (p.x, p.y)
+        });
+    let old_phys = window
+        .with_winit_window(|w| {
+            let s = w.inner_size();
+            (s.width > 0 && s.height > 0).then_some((s.width as i32, s.height as i32))
+        })
+        .flatten()
+        .unwrap_or_else(|| {
+            let s = window.size();
+            if s.width > 0 && s.height > 0 {
+                (s.width as i32, s.height as i32)
+            } else {
+                (
+                    (old_size.0 * scale).round() as i32,
+                    (old_size.1 * scale).round() as i32,
+                )
+            }
+        });
+    let new_phys = (
+        (new_size.0 * scale).round() as i32,
+        (new_size.1 * scale).round() as i32,
+    );
+    let size = slint::LogicalSize::new(new_size.0, new_size.1);
+    if !placed() {
+        window.set_size(size);
+        return;
+    }
+    // Only Windows has the cloak, and the paints that end it (`watch_paints`).
+    if cfg!(windows)
+        && let Some(handle) = handle
+    {
+        cloak_until_drawn(handle, new_phys);
+    }
+    let anchor = (pos.0 + old_phys.0, pos.1 + old_phys.1);
+    let monitor = window::work_area_at(anchor.0 - 1, anchor.1 - 1)
+        .or_else(|| window::work_area_at(pos.0 + old_phys.0 / 2, pos.1 + old_phys.1 / 2));
+    let Some((mut work, mon_scale)) = monitor else {
+        window.set_size(size);
+        return;
+    };
+    if let Some(t) = window::taskbar() {
+        work = clear_of(work, t);
+    }
+    let gap = (GAP * mon_scale).round() as i32;
+    let (left, top) = reanchor_bottom_right(pos, old_phys, new_phys, work, gap);
+    let growing = new_phys.0 > old_phys.0 || new_phys.1 > old_phys.1;
+    if !growing {
+        window.set_size(size);
+    }
+    window.set_position(PhysicalPosition::new(left, top));
+    if growing {
+        window.set_size(size);
+    }
+}
+
+/// Has a popup's window cloaked and shown again with `cloak` from now on: the offscreen
+/// platform has no DWM, and tests record the calls instead.
+#[doc(hidden)]
+pub fn cloak_with(cloak: Cloak) {
+    CLOAK.set(cloak);
+}
+
+/// Cloaks the popup's window `handle` until it paints at `size` (physical pixels), or
+/// `FIRST_FRAME_WAIT` has passed. Resized again while still cloaked, it waits for the new size,
+/// the wait starting over.
+fn cloak_until_drawn(handle: Handle, size: (i32, i32)) {
+    let size = (size.0.max(0) as u32, size.1.max(0) as u32);
+    match RESIZE_CLOAK.get() {
+        Some(cloaked) if cloaked.handle == handle => {
+            RESIZE_CLOAK.set(Some(ResizeCloak { size, ..cloaked }));
+        }
+        _ => {
+            uncloak(false);
+            if let Err(e) = CLOAK.get()(handle, true) {
+                log!("popup resized: cloak: {e}");
+                return;
+            }
+            RESIZE_CLOAK.set(Some(ResizeCloak {
+                handle,
+                size,
+                since: Instant::now(),
+            }));
+        }
+    }
+    UNCLOAK_TIMER.with(|t| {
+        t.start(TimerMode::SingleShot, FIRST_FRAME_WAIT, || uncloak(false));
+    });
+}
+
+/// Watches the popup `ui`'s paints (its WM_PAINT, where the renderer draws and presents), for
+/// a window cloaked for its resize (`painting`).
+fn watch_paints<C: ComponentHandle + 'static>(ui: &C, handle: Handle) {
+    let weak = ui.as_weak();
+    let watched = window::repaint_when_invalidated(
+        handle,
+        || {},
+        move |_, paint: &mut dyn FnMut()| match weak.upgrade() {
+            Some(ui) => painting(ui.window(), handle, paint),
+            None => paint(),
+        },
+        |_| {},
+    );
+    if let Err(e) = watched {
+        log!("popup: paints: {e}");
+    }
+}
+
+/// Runs a paint of the popup's window `handle`, `paint`. A paint that drew the window at the
+/// size it was resized to while cloaked for that (`resize_anchored`) shows it with that frame:
+/// the window's size changes in Slint before its next frame, which redraws it whole.
+pub fn painting(window: &slint::Window, handle: Handle, paint: &mut dyn FnMut()) {
+    paint();
+    let Some(cloaked) = RESIZE_CLOAK.get().filter(|c| c.handle == handle) else {
+        return;
+    };
+    // Within a pixel: the windowing library rounds the logical size its own way.
+    let now = window.size();
+    if now.width.abs_diff(cloaked.size.0) <= 1 && now.height.abs_diff(cloaked.size.1) <= 1 {
+        uncloak(true);
+    }
+}
+
+/// The popup cloaked for its resize shows again: with its first frame at the new size
+/// (`framed`), or once `FIRST_FRAME_WAIT` has passed without one.
+fn uncloak(framed: bool) {
+    let Some(cloaked) = RESIZE_CLOAK.take() else {
+        return;
+    };
+    UNCLOAK_TIMER.with(Timer::stop);
+    if let Err(e) = CLOAK.get()(cloaked.handle, false) {
+        log!("popup resized: uncloak: {e}");
+    }
+    let ms = cloaked.since.elapsed().as_secs_f64() * 1000.0;
+    if framed {
+        log!("popup resized: shown with its first frame at the new size, {ms:.0} ms after");
+    } else {
+        log!("popup resized: no frame at the new size {ms:.0} ms after, shown as it is");
+    }
+}
+
+/// Where a resized popup's top-left corner goes, keeping its bottom-right corner anchored in
+/// physical pixels while clamped inside `work` (`gap` from its edges).
+pub fn reanchor_bottom_right(
+    pos: (i32, i32),
+    old_size: (i32, i32),
+    new_size: (i32, i32),
+    work: ScreenRect,
+    gap: i32,
+) -> (i32, i32) {
+    let (left, top, right, bottom) = work;
+    let x = pos.0 + old_size.0 - new_size.0;
+    let y = pos.1 + old_size.1 - new_size.1;
+    let clamp = |v: i32, lo: i32, hi: i32| v.min(hi).max(lo);
+    (
+        clamp(x, left + gap, right - gap - new_size.0),
+        clamp(y, top + gap, bottom - gap - new_size.1),
+    )
+}
+
+/// Makes the shown popup's window `handle` opaque, with a hairline `border`. Callers apply
+/// any system backdrop next and then activate the window (`window::bring_forward`), so DWM
+/// already has the right dark mode and backdrop type before activation.
 pub fn dress(handle: Handle, border: slint::Color) {
     if let Err(e) = window::opaque(handle) {
         log!("popup: opaque: {e}");
     }
     let _ = chrome::popup_border(handle, border);
-    window::bring_forward(handle);
 }
 
 /// Where a popup opened from the tray icon goes, everything in physical pixels: for a click
@@ -230,6 +458,16 @@ pub fn border(theme: &Theme) -> slint::Color {
 pub fn sync_theme(from: &Theme, to: &Theme, appearance: Appearance) {
     to.set_motion(from.get_motion());
     to.set_still(from.get_still());
+    to.set_frosted(from.get_frosted());
+    // A colour theme's palette, with its own light or dark rather than the setting's.
+    to.set_palette(from.get_palette());
+    to.set_themed(from.get_themed());
+    to.set_theme_accent(from.get_theme_accent());
+    let appearance = match (from.get_themed(), from.get_dark()) {
+        (false, _) => appearance,
+        (true, true) => Appearance::Dark,
+        (true, false) => Appearance::Light,
+    };
     to.invoke_apply(appearance);
     to.set_preset_dark(from.get_preset_dark());
     to.set_preset_light(from.get_preset_light());
@@ -268,6 +506,7 @@ pub fn sync_player(from: &Player, to: &Player) {
     // The clock rather than the bar's properties, which stand still while it's minimized.
     let at = bar::position().unwrap_or_default();
     to.set_position_s(at.as_secs_f32());
+    to.set_line_s(at.as_secs_f32());
     to.set_elapsed(shown_duration(at));
 }
 
@@ -387,5 +626,39 @@ mod tests {
             let at = place_from_tray(point, size, work, gap, taskbar);
             assert_eq!(at, want, "{case}");
         }
+    }
+
+    #[test]
+    fn resizing_a_popup_anchors_its_bottom_right_corner_within_the_work_area() {
+        let compact = (340, 170);
+        let expanded = (368, 332);
+        // Bottom-right tray corner: expands upward & leftward, collapses back identically.
+        let at_compact = (1920 - 12 - 340, 1032 - 12 - 170);
+        let at_expanded = reanchor_bottom_right(at_compact, compact, expanded, WORK, 12);
+        assert_eq!(at_expanded, (1920 - 12 - 368, 1032 - 12 - 332));
+        assert_eq!(
+            reanchor_bottom_right(at_expanded, expanded, compact, WORK, 12),
+            at_compact
+        );
+
+        // Top taskbar: expanding upward would cross the top edge, so it clamps to top + gap.
+        assert_eq!(
+            reanchor_bottom_right((1568, 60), compact, expanded, W_TOP, 12),
+            (1540, 60)
+        );
+
+        // Left taskbar: expanding leftward clamps to left + gap.
+        assert_eq!(
+            reanchor_bottom_right((60, 898), compact, expanded, W_LEFT, 12),
+            (60, 736)
+        );
+
+        // 150% scale on 4K screen: exact bottom-right roundtrip.
+        let c150 = (510, 255);
+        let e150 = (552, 498);
+        let start = (3840 - 18 - c150.0, 2088 - 18 - c150.1);
+        let grown = reanchor_bottom_right(start, c150, e150, W_150, 18);
+        assert_eq!(grown, (3840 - 18 - e150.0, 2088 - 18 - e150.1));
+        assert_eq!(reanchor_bottom_right(grown, e150, c150, W_150, 18), start);
     }
 }

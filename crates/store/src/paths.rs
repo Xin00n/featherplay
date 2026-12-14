@@ -7,7 +7,7 @@ pub struct Paths {
     pub config: PathBuf,
     pub cache: PathBuf,
     /// The logs. The cache folder on Windows and under `FEATHERPLAY_HOME`; on Linux
-    /// `$XDG_STATE_HOME/featherplay`.
+    /// `$XDG_STATE_HOME/featherplay`; on macOS `~/Library/Logs/featherplay`.
     pub state: PathBuf,
 }
 
@@ -16,7 +16,9 @@ impl Paths {
     /// too). Otherwise the OS's folders: on Windows `%APPDATA%/featherplay` and
     /// `%LOCALAPPDATA%/featherplay` (the logs there); on Linux the XDG base directories
     /// (`$XDG_CONFIG_HOME`, `$XDG_CACHE_HOME`, `$XDG_STATE_HOME`, by default `~/.config`,
-    /// `~/.cache` and `~/.local/state`), each with a `featherplay` folder.
+    /// `~/.cache` and `~/.local/state`), each with a `featherplay` folder; on macOS
+    /// `~/Library/Application Support`, `~/Library/Caches` and `~/Library/Logs`, each with a
+    /// `featherplay` folder.
     pub fn resolve() -> Paths {
         if let Some(home) = env::var_os("FEATHERPLAY_HOME").filter(|v| !v.is_empty()) {
             return Paths::from_home(Path::new(&home));
@@ -39,7 +41,23 @@ impl Paths {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    fn system() -> Paths {
+        Paths::in_library(&env::var_os("HOME").map(PathBuf::from).unwrap_or_default())
+    }
+
+    /// macOS's folders for an app under the home folder `home`'s `Library`.
+    #[cfg(target_os = "macos")]
+    fn in_library(home: &Path) -> Paths {
+        let library = home.join("Library");
+        Paths {
+            config: library.join("Application Support/featherplay"),
+            cache: library.join("Caches/featherplay"),
+            state: library.join("Logs/featherplay"),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn system() -> Paths {
         let home = env::var_os("HOME").map(PathBuf::from);
         let base = |var: &str, default: &str| {
@@ -65,11 +83,17 @@ impl Paths {
             state: home.join("cache"),
         }
     }
+
+    /// The user's colour themes, a `.toml` file each (`ColourTheme::Custom`): `themes` in the
+    /// config folder.
+    pub fn themes(&self) -> PathBuf {
+        self.config.join("themes")
+    }
 }
 
 /// An XDG base directory: the variable's value when it's an absolute path (the spec says to
 /// ignore a relative one), else `default` under the home folder.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn xdg_dir(value: Option<PathBuf>, home: Option<&Path>, default: &str) -> PathBuf {
     match value {
         Some(dir) if dir.is_absolute() => dir,
@@ -77,7 +101,29 @@ fn xdg_dir(value: Option<PathBuf>, home: Option<&Path>, default: &str) -> PathBu
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+
+    #[test]
+    fn the_folders_are_the_librarys() {
+        let p = Paths::in_library(Path::new("/Users/ada"));
+        assert_eq!(
+            p.config,
+            PathBuf::from("/Users/ada/Library/Application Support/featherplay")
+        );
+        assert_eq!(
+            p.cache,
+            PathBuf::from("/Users/ada/Library/Caches/featherplay")
+        );
+        assert_eq!(
+            p.state,
+            PathBuf::from("/Users/ada/Library/Logs/featherplay")
+        );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

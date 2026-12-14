@@ -14,9 +14,7 @@ fn silences(n: u64) -> SongSilences {
 
 #[test]
 fn the_oldest_song_goes_past_the_cap() {
-    let Some(home) = TestHome::new("silences-cap") else {
-        return;
-    };
+    let home = TestHome::new("silences-cap");
     let mut cache = SilenceCache::load(&home.paths());
     for i in 0..CAP as u64 {
         cache.insert(&format!("vid-{i}"), silences(i));
@@ -34,9 +32,7 @@ fn the_oldest_song_goes_past_the_cap() {
 
 #[test]
 fn a_damaged_file_reads_as_empty() {
-    let Some(home) = TestHome::new("silences-damaged") else {
-        return;
-    };
+    let home = TestHome::new("silences-damaged");
     let paths = home.paths();
     std::fs::create_dir_all(&paths.cache).expect("cache dir");
     std::fs::write(paths.cache.join("silences.json"), b"{\"songs\": [1, 2").expect("write");

@@ -45,25 +45,27 @@ global BandInk {
     public pure function floored(c: color) -> color {
         return Theme.dark ? oklch(clamp(c.to-oklch().lightness, 0.31, 0.35), min(c.to-oklch().chroma, 0.06), c.to-oklch().hue) : (c.to-oklch().chroma < 0.03 ? oklch(clamp(c.to-oklch().lightness, 0.93, 0.95), 0, 0) : oklch(clamp(c.to-oklch().lightness, 0.89, 0.92), min(c.to-oklch().chroma, 0.035), c.to-oklch().hue));
     }
-    out property <color> ground: self.field ? BandInk.floored(Theme.pick(Theme.field-card-dark, Theme.field-card-light)) : Theme.pick(self.dark.ground, self.light.ground);
-    out property <color> text: Theme.pick(#FFFFFF, self.light.current);
-    out property <color> text2: self.field ? Theme.pick(#FFFFFFBF, #000000B3) : Theme.pick(self.dark.next, self.light.next);
-    out property <color> rule: Theme.pick(#FFFFFF26, #0000001F);
+    // Under a colour theme, toned toward its page as the field under it is (`Theme.page-field`),
+    // so the two meet without a seam.
+    out property <color> ground: Theme.page-field(self.field ? BandInk.floored(Theme.pick(Theme.field-card-dark, Theme.field-card-light)) : Theme.pick(self.dark.ground, self.light.ground));
+    out property <color> text: Theme.pick(Theme.themed ? Theme.text1 : #FFFFFF, self.light.current);
+    out property <color> text2: self.field ? Theme.over(0.749, 0.702) : Theme.pick(self.dark.next, self.light.next);
+    out property <color> rule: Theme.over(0.149, 0.122);
     // A row or line hovered.
-    out property <color> row: Theme.pick(#FFFFFF14, #0000000D);
+    out property <color> row: Theme.over(0.078, 0.051);
     // A round action: at rest, hovered, pressed, unavailable.
     public pure function round(down: bool, over: bool, enabled: bool) -> color {
-        return !enabled ? Theme.pick(#FFFFFF14, #0000000A) : (down ? Theme.pick(#FFFFFF4D, #0000002E) : (over ? Theme.pick(#FFFFFF40, #00000021) : Theme.pick(#FFFFFF26, #00000012)));
+        return !enabled ? Theme.over(0.078, 0.039) : (down ? Theme.over(0.302, 0.18) : (over ? Theme.over(0.251, 0.129) : Theme.over(0.149, 0.071)));
     }
     // On the solid pill (Resume, Play; `Theme.panel-solid-state`): dark on the white pill, white
     // on the black one.
-    out property <color> on-solid: Theme.pick(#0F0F0F, #FFFFFF);
+    out property <color> on-solid: Theme.themed ? Theme.on-solid : Theme.pick(#0F0F0F, #FFFFFF);
     // The tonal pill (the source, Go to album).
     public pure function tonal(down: bool, over: bool) -> color {
-        return down ? Theme.pick(#FFFFFF4D, #00000033) : (over ? Theme.pick(#FFFFFF40, #00000026) : Theme.pick(#FFFFFF2E, #00000017));
+        return down ? Theme.over(0.302, 0.2) : (over ? Theme.over(0.251, 0.149) : Theme.over(0.18, 0.09));
     }
     // The card hovered: a lift over its ground, under the art.
-    out property <color> lift: Theme.pick(#FFFFFF0D, #0000000A);
+    out property <color> lift: Theme.over(0.051, 0.039);
 }
 
 // The card's sizes, and its width in Home's first row.
@@ -625,7 +627,7 @@ component FieldCorner inherits Rectangle {
         height: 4 * root.r;
         border-radius: 2 * root.r;
         border-width: root.r;
-        border-color: Theme.ground;
+        border-color: Theme.solid-ground;
     }
 }
 
@@ -633,15 +635,10 @@ component FieldCorner inherits Rectangle {
 // (`NowPlayingData.backdrop`) with its middle under the card's; the renderer copies only the
 // rows the card shows. Over it, from the art's edge, the card's ground settles in, so the
 // art's light spills from its edge and the text sits on the floored ground.
-component BandField inherits Rectangle {
+component BandFieldBody inherits Rectangle {
     in property <length> art;
     clip: true;
-    // Kept as a layer, opaque on the page's ground (the card shows the page's ground where
-    // the field doesn't reach): a scroll frame copies it rather than drawing the field and
-    // blending its gradient over ~0.8 Mpx again (~2.5 ms of a 4K frame while the card shows).
-    // Drawn again only when the field or the card's size changes.
-    background: Theme.ground;
-    cache-rendering-hint: true;
+    background: Theme.solid-ground;
     Image {
         width: NowPlayingData.backdrop-w * 1phx;
         height: NowPlayingData.backdrop-h * 1phx;
@@ -649,6 +646,7 @@ component BandField inherits Rectangle {
         y: round((parent.height - self.height) / 2 / 1phx) * 1phx;
         source: NowPlayingData.backdrop;
         image-fit: fill;
+        colorize: Theme.page-field-tone;
     }
     // The ground at 40 % on the art's edge, 74 % 106 px on, 94 % at 296 px, whole at 476 px.
     property <color> base: BandInk.ground;
@@ -658,6 +656,14 @@ component BandField inherits Rectangle {
         width: root.width - root.art;
         background: @linear-gradient(90deg, root.base.with-alpha(0.4) 0%, root.base.with-alpha(0.74) min(1, 106 / root.w), root.base.with-alpha(0.94) min(1, 296 / root.w), root.base min(1, 476 / root.w), root.base 100%);
     }
+}
+
+// Kept as a constant cached layer at rest so scroll frames copy it (~2.5 ms saved at 4K)
+// without ever toggling `cache-rendering-hint` on the same item tree (which would leave
+// child dirty trackers uncleared in Slint's PartialRenderer). While Up next slides, `Band`
+// swaps in uncached `BandFieldBody` so intermediate widths don't churn GPU layer textures.
+component BandField inherits BandFieldBody {
+    cache-rendering-hint: true;
 }
 
 // The card. Its width comes from `HomeTop` (`BandSizes.card-w`); the rest follows from it.
@@ -672,19 +678,45 @@ export component Band inherits Rectangle {
     // A narrow card: 20 px at its right end rather than 24.
     property <bool> compact: root.width < BandSizes.compact-below;
     property <length> art: root.slim ? BandSizes.slim-h : BandSizes.height;
-    // The Up next panel or sheet shows the queue (`HomeTop.panel`).
+    // The Up next panel or sheet shows the queue (`HomeTop.panel`). While the side panel slides
+    // (`panel-sliding`), the card's inline Up next column glides out/in and fades smoothly with
+    // `panel-k`, keeping `text-w` strictly monotonic instead of popping 300 px mid-slide.
     in property <bool> panel: Frame.tabs-open;
-    property <bool> column: root.resume && !root.panel && root.width >= BandSizes.queue-min;
+    in property <bool> panel-sliding: false;
+    in property <float> panel-k: 0;
+    in property <length> closed-w: root.width;
+    in property <length> open-w: root.width;
     property <int> queued: QueueData.upcoming.length;
     property <int> rows-n: root.resume ? HomeData.next.length : 0;
+    property <bool> col-closed: root.resume && !Frame.sheet-open && root.closed-w >= BandSizes.queue-min;
+    property <bool> col2-closed: root.resume && !Frame.sheet-open && !root.col-closed && root.closed-w >= BandSizes.column2-min && root.rows-n > 0;
+    property <float> col-share: Frame.sheet-open ? 0 : clamp(1 - root.panel-k, 0, 1);
+    property <float> col-o: Frame.sheet-open ? 0 : clamp(1 - root.panel-k * 2.5, 0, 1);
+    property <bool> column: root.col-closed && root.col-o > 0;
     // Between `column2-min` and `queue-min`: two of the queue's songs at the top right.
-    property <bool> column2: root.resume && !root.panel && !root.column && root.width >= BandSizes.column2-min && root.rows-n > 0;
+    property <bool> column2: root.col2-closed && root.col-o > 0;
     property <length> text-x: root.art + (root.slim ? 20px : 28px);
     property <length> pad-y: root.slim ? 14px : 18px;
     property <length> end-pad: root.compact ? 20px : 24px;
     // The foot's width (up to the 3-row column), and the song's (beside the 2-row one).
-    property <length> foot-w: root.width - root.text-x - root.end-pad - (root.column ? BandSizes.queue-w : 0px);
-    property <length> text-w: root.foot-w - (root.column2 ? BandSizes.column2-w + 28px : 0px);
+    property <length> col-reserve: root.col-closed ? round(BandSizes.queue-w * root.col-share / 1px) * 1px : 0px;
+    property <length> col2-reserve: root.col2-closed ? round((BandSizes.column2-w + 28px) * root.col-share / 1px) * 1px : 0px;
+    property <length> foot-w: max(0px, round((root.width - root.text-x - root.end-pad - root.col-reserve) / 1px) * 1px);
+    property <length> text-w: max(0px, root.foot-w - root.col2-reserve);
+    // Settled destination widths for the slide endpoints: while `panel-sliding` is true, text
+    // lays out once at the slide's target width (`layout-w`) inside a container clipped to the
+    // live `text-w`, eliminating per-frame re-wrapping, font-size flips and end-of-slide pops.
+    property <bool> target-open: Frame.tabs-open && !Frame.sheet-open;
+    property <length> target-card-w: root.target-open ? root.open-w : root.closed-w;
+    property <bool> target-slim: BandSizes.slim(root.target-card-w);
+    property <length> target-text-x: (root.target-slim ? BandSizes.slim-h : BandSizes.height) + (root.target-slim ? 20px : 28px);
+    property <length> target-end-pad: root.target-card-w < BandSizes.compact-below ? 20px : 24px;
+    property <length> target-col-reserve: !root.target-open && root.col-closed ? BandSizes.queue-w : 0px;
+    property <length> target-col2-reserve: !root.target-open && root.col2-closed ? BandSizes.column2-w + 28px : 0px;
+    property <length> target-foot-w: max(0px, round((root.target-card-w - root.target-text-x - root.target-end-pad - root.target-col-reserve) / 1px) * 1px);
+    property <length> target-text-w: max(0px, root.target-foot-w - root.target-col2-reserve);
+    property <length> layout-w: root.panel-sliding ? root.target-text-w : root.text-w;
+    property <length> act-layout-w: root.panel-sliding ? root.target-foot-w : root.foot-w;
     // "More like this" under a short queue (resuming only; `hero.rs` fills it then).
     property <int> more-n: root.resume ? HomeData.related.length : 0;
     // Room for the queue's column, where "More like this" shows (`HomeData.band-column`),
@@ -692,7 +724,7 @@ export component Band inherits Rectangle {
     // isn't yet the layout's); and again as the Up next panel or sheet, which shows it too,
     // opens or closes.
     property <bool> laid-out;
-    property <bool> column-room: root.laid-out && root.column;
+    property <bool> column-room: root.laid-out && root.col-closed && !root.panel;
     changed column-room => { HomeData.band-column(self.column-room); }
     changed panel => { HomeData.band-column(self.column-room); }
     Timer {
@@ -710,16 +742,16 @@ export component Band inherits Rectangle {
         text: root.title;
         font-size: root.slim ? Theme.t-display-s : Theme.t-display-l;
     }
-    property <bool> large: !root.slim && title-probe.preferred-width <= root.text-w;
+    property <bool> large: !root.slim && title-probe.preferred-width <= root.layout-w;
     property <length> title-size: root.slim ? Theme.t-display-s : (root.large ? Theme.t-display-l : Theme.t-display-m);
     second-probe := Display {
         visible: false;
         text: root.title;
         font-size: Theme.t-display-m;
     }
-    property <bool> two: root.slim ? title-probe.preferred-width > root.text-w : !root.large && second-probe.preferred-width > root.text-w;
+    property <bool> two: root.slim ? title-probe.preferred-width > root.layout-w : !root.large && second-probe.preferred-width > root.layout-w;
     property <length> title-h: root.large ? 48px : (root.two ? 2 : 1) * (root.slim ? title-probe.preferred-height : second-probe.preferred-height);
-    property <length> who-y: root.pad-y + root.title-h + (root.two ? 2px : 4px);
+    property <length> who-y: root.pad-y + root.title-h + 4px;
     property <length> who-h: root.slim ? 22px : 24px;
     property <length> acts-y: root.height - root.pad-y - 40px;
     property <length> line-y: root.acts-y - 8px - 28px;
@@ -735,11 +767,11 @@ export component Band inherits Rectangle {
     // From `column2-min` the album and year have a line of their own, where it clears the line
     // below; else they follow the artists.
     property <length> meta-y: root.who-y + root.who-h + 2px;
-    property <bool> meta-own: root.resume && root.width >= BandSizes.column2-min && (root.album != "" || root.year != "") && root.meta-y + 20px <= root.line-y;
+    property <bool> meta-own: root.resume && (root.panel-sliding ? root.target-card-w : root.width) >= BandSizes.column2-min && (root.album != "" || root.year != "") && root.meta-y + 20px <= root.line-y;
 
     // The line: a pick's shelf; while the Up next panel is closed and no column shows the
     // queue, what's next; else where the song plays from. Only where it clears the artists.
-    property <bool> next-line: !root.panel && !root.column && !root.column2 && root.rows-n > 0;
+    property <bool> next-line: !Frame.tabs-open && !root.col-closed && !root.col2-closed && root.rows-n > 0;
     property <int> line: !root.resume ? 1 : (root.next-line ? 2 : (QueueData.playing-from != "" ? 3 : 0));
     property <bool> line-shown: root.line != 0 && root.who-y + root.who-h <= root.line-y;
 
@@ -748,8 +780,14 @@ export component Band inherits Rectangle {
     // The flat colour fades from song to song; on the field there's none, at once.
     animate ink-ground { duration: Theme.t-turn; easing: Curves.ease-hover; }
     background: BandInk.field ? transparent : root.ink-ground;
-    BandField {
-        visible: BandInk.field;
+    if BandInk.field && !root.panel-sliding: BandField {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        art: root.art;
+    }
+    if BandInk.field && root.panel-sliding: BandFieldBody {
         x: 0;
         y: 0;
         width: root.width;
@@ -814,125 +852,135 @@ export component Band inherits Rectangle {
             background: Theme.cover-edge;
         }
     }
-    Display {
-        x: root.text-x;
-        y: root.pad-y;
-        width: root.text-w;
-        height: root.title-h;
-        text: root.title;
-        font-size: root.title-size;
-        wrap: root.two ? TextWrap.word-wrap : TextWrap.no-wrap;
-        max-lines: 2;
-        vertical-alignment: center;
-        color: BandInk.text;
-        accessible-role: text;
-    }
-    // The artist's round photo and the artists in full, a link; then " · album · year", the
-    // rest a level down, unless those have their own line. The artists keep the line: the
-    // album elides, then goes.
+    // Text block: laid out at `layout-w` (frozen to the slide's settled width while
+    // `panel-sliding` is true) and clipped to the live `text-w` so opening/closing Up next
+    // never re-wraps or re-elides text mid-slide.
     Rectangle {
-        property <length> size: root.slim ? Theme.t-body : Theme.t-body-l;
-        property <length> photo: root.resume ? (root.slim ? 20px : 22px) : 0px;
-        x: root.text-x;
-        y: root.who-y;
-        width: root.text-w;
-        height: root.who-h;
+        x: root.text-x - 8px;
+        y: 0;
+        width: root.text-w + 8px;
+        height: root.height;
+        clip: root.panel-sliding;
+        Display {
+            x: 8px;
+            y: root.pad-y;
+            width: root.layout-w;
+            height: root.title-h;
+            text: root.title;
+            font-size: root.title-size;
+            wrap: root.two ? TextWrap.word-wrap : TextWrap.no-wrap;
+            max-lines: 2;
+            vertical-alignment: center;
+            color: BandInk.text;
+            accessible-role: text;
+        }
+        // The artist's round photo and the artists in full, a link; then " · album · year", the
+        // rest a level down, unless those have their own line. The artists keep the line: the
+        // album elides, then goes.
         Rectangle {
-            visible: root.resume;
-            x: 0;
-            y: (parent.height - self.height) / 2;
-            width: parent.photo;
-            height: parent.photo;
-            border-radius: self.width / 2;
-            // Until the photo comes, or without one: the artist's initial on a tonal round.
-            background: BandInk.tonal(false, false);
-            Body {
-                visible: HomeData.artist-photo.width == 0;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                text: HomeData.artist-initial;
-                font-size: Theme.t-meta;
-                font-weight: 600;
-                color: BandInk.text;
-                accessible-role: none;
-            }
-            Cover {
-                visible: HomeData.artist-photo.width > 0;
-                width: parent.width;
-                height: parent.height;
-                round: true;
-                placeholder: false;
-                source: HomeData.artist-photo;
-            }
+            property <length> size: root.slim ? Theme.t-body : Theme.t-body-l;
+            property <length> photo: root.resume ? (root.slim ? 20px : 22px) : 0px;
+            x: 8px;
+            y: root.who-y;
+            width: root.layout-w;
+            height: root.who-h;
             Rectangle {
+                visible: root.resume;
+                x: 0;
+                y: (parent.height - self.height) / 2;
+                width: parent.photo;
+                height: parent.photo;
                 border-radius: self.width / 2;
-                border-width: 1px;
-                border-color: Theme.cover-edge;
+                // Until the photo comes, or without one: the artist's initial on a tonal round.
+                background: BandInk.tonal(false, false);
+                Body {
+                    visible: HomeData.artist-photo.width == 0;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    text: HomeData.artist-initial;
+                    font-size: Theme.t-meta;
+                    font-weight: 600;
+                    color: BandInk.text;
+                    accessible-role: none;
+                }
+                Cover {
+                    visible: HomeData.artist-photo.width > 0;
+                    width: parent.width;
+                    height: parent.height;
+                    round: true;
+                    placeholder: false;
+                    source: HomeData.artist-photo;
+                }
+                Rectangle {
+                    border-radius: self.width / 2;
+                    border-width: 1px;
+                    border-color: Theme.cover-edge;
+                }
+            }
+            artist := BandTextLink {
+                x: parent.photo > 0 ? parent.photo + 8px : 0px;
+                height: parent.height;
+                room: parent.width - self.x;
+                text: root.artists;
+                size: parent.size;
+                weight: 600;
+                enabled: root.artist-id != "";
+                clicked => { Nav.open-artist(root.artist-id); }
+            }
+            BandMeta {
+                visible: !root.meta-own && self.width >= 48px;
+                x: artist.x + artist.width;
+                width: max(0px, parent.width - self.x);
+                height: parent.height;
+                album: root.album;
+                album-id: root.album-id;
+                year: root.year;
+                dot: true;
+                size: parent.size;
             }
         }
-        artist := BandTextLink {
-            x: parent.photo > 0 ? parent.photo + 8px : 0px;
-            height: parent.height;
-            room: parent.width - self.x;
-            text: root.artists;
-            size: parent.size;
-            weight: 600;
-            enabled: root.artist-id != "";
-            clicked => { Nav.open-artist(root.artist-id); }
-        }
+        // "Single · 2024" on its own line, from `column2-min`.
         BandMeta {
-            visible: !root.meta-own && self.width >= 48px;
-            x: artist.x + artist.width;
-            width: max(0px, parent.width - self.x);
-            height: parent.height;
+            visible: root.meta-own;
+            x: 8px;
+            y: root.meta-y;
+            width: root.layout-w;
+            height: 20px;
             album: root.album;
             album-id: root.album-id;
             year: root.year;
-            dot: true;
-            size: parent.size;
         }
-    }
-    // "Single · 2024" on its own line, from `column2-min`.
-    BandMeta {
-        visible: root.meta-own;
-        x: root.text-x;
-        y: root.meta-y;
-        width: root.text-w;
-        height: 20px;
-        album: root.album;
-        album-id: root.album-id;
-        year: root.year;
-    }
 
-    // A pick: which shelf it came from, as quiet text.
-    Body {
-        visible: root.line-shown && root.line == 1;
-        x: root.text-x;
-        y: root.line-y;
-        width: root.text-w;
-        height: 28px;
-        text: @tr("A pick from {}", HomeData.featured-shelf);
-        font-weight: 600;
-        color: BandInk.text2;
-        vertical-alignment: center;
-    }
-    // "Next" with the next song (it opens the Up next panel), or "From" where the song plays
-    // from (its page; a radio's Up next).
-    BandLine {
-        visible: root.line-shown && root.line != 1;
-        x: root.text-x - 8px;
-        y: root.line-y;
-        width: root.text-w + 8px;
-        lead: root.line == 2 ? @tr("Next") : @tr("From");
-        cover: HomeData.next[0].cover;
-        glyph: root.line == 3 ? (HomeData.playing-id == "" ? Icons.radio : BandIcons.source(HomeData.playing-kind)) : "";
-        name: root.line == 2 ? HomeData.next[0].title : QueueData.playing-from;
-        rest: root.line == 2 ? " · " + HomeData.next[0].artist : "";
-        clicked => {
-            if root.line == 2 {
-                HomeData.show-queue();
-            } else {
-                QueueData.open-source();
+        // A pick: which shelf it came from, as quiet text.
+        Body {
+            visible: root.line-shown && root.line == 1;
+            x: 8px;
+            y: root.line-y;
+            width: root.layout-w;
+            height: 28px;
+            text: @tr("A pick from {}", HomeData.featured-shelf);
+            font-weight: 600;
+            color: BandInk.text2;
+            vertical-alignment: center;
+        }
+        // "Next" with the next song (it opens the Up next panel), or "From" where the song plays
+        // from (its page; a radio's Up next).
+        BandLine {
+            visible: root.line-shown && root.line != 1;
+            x: 0;
+            y: root.line-y;
+            width: root.layout-w + 8px;
+            lead: root.line == 2 ? @tr("Next") : @tr("From");
+            cover: HomeData.next[0].cover;
+            glyph: root.line == 3 ? (HomeData.playing-id == "" ? Icons.radio : BandIcons.source(HomeData.playing-kind)) : "";
+            name: root.line == 2 ? HomeData.next[0].title : QueueData.playing-from;
+            rest: root.line == 2 ? " · " + HomeData.next[0].artist : "";
+            clicked => {
+                if root.line == 2 {
+                    HomeData.show-queue();
+                } else {
+                    QueueData.open-source();
+                }
             }
         }
     }
@@ -947,16 +995,17 @@ export component Band inherits Rectangle {
         // The toggle as a pill as wide as the longer word, where it and the rounds fit.
         property <length> toggle-word-w: max(resume-measure.preferred-width, pause-measure.preferred-width);
         property <length> toggle-pill-w: 40px + self.toggle-word-w + 20px;
-        property <bool> toggle-pill: self.width >= self.toggle-pill-w + 8px + self.rounds-w;
+        property <bool> toggle-pill: root.act-layout-w >= self.toggle-pill-w + 8px + self.rounds-w;
         property <length> toggle-w: self.toggle-pill ? self.toggle-pill-w : 40px;
         property <length> play-w: 40px + play-measure.preferred-width + 20px;
         property <length> other-w: !root.song ? 20px + other-measure.preferred-width + 20px : 0px;
         property <length> lead-w: root.resume ? self.toggle-w + 8px : self.play-w + 8px + (!root.song ? self.other-w + 8px : 0px);
-        property <int> rounds: root.resume ? 4 : (!root.song ? 0 : max(0, min(4, floor((self.width - self.lead-w + 8px) / 48px))));
+        property <int> rounds: root.resume ? 4 : (!root.song ? 0 : max(0, min(4, floor((root.act-layout-w - self.lead-w + 8px) / 48px))));
         x: root.text-x;
         y: root.acts-y;
         width: root.foot-w;
         height: 40px;
+        clip: root.panel-sliding;
         // Only measured.
         resume-measure := Body {
             visible: false;
@@ -1046,127 +1095,102 @@ export component Band inherits Rectangle {
         }
     }
 
-    // The 2-row Up next column at the top right: "Up next" and "Show all N" over two rows.
+    // Right-hand inline Up next columns, clipped to the card's text/queue area so they glide out
+    // cleanly to the right and fade in lockstep with `panel-k` without ever overlapping `text-w`.
     Rectangle {
-        visible: root.column2;
-        x: root.width - root.end-pad - BandSizes.column2-w;
-        y: root.pad-y;
-        width: BandSizes.column2-w;
-        height: 20px + 2 * BandSizes.row-h;
-        // The hairline, 14 px before the column.
-        Rectangle {
-            x: -14px;
-            y: 4px;
-            width: 1px;
-            height: parent.height - 6px;
-            background: BandInk.rule;
-        }
-        Body {
-            x: 0;
-            y: 0;
-            width: parent.width - 8px - (all2.visible ? all2.width + Theme.s4 : 0px);
-            height: 20px;
-            text: @tr("Up next");
-            font-size: Theme.t-meta;
-            font-weight: 600;
-            color: BandInk.text2;
-            vertical-alignment: center;
-        }
-        all2 := BandLink {
-            x: parent.width - 8px - self.width;
-            y: 0;
-            visible: root.queued > 2;
-            text: @tr("Show all {}", root.queued);
-            clicked => { HomeData.show-queue(); }
-        }
-        for t[i] in HomeData.next: BandRow {
-            visible: i < 2;
-            x: -8px;
-            y: 20px + i * BandSizes.row-h;
-            width: parent.width + 8px;
-            cover: t.cover;
-            title: t.title;
-            subtitle: t.artist;
-            duration: t.duration;
-            clicked => { QueueData.play(i); }
-            menu(x, y) => { SongMenu.show(t, x, y, y); }
-        }
-    }
+        visible: root.column2 || root.column;
+        x: root.text-x;
+        y: 0;
+        width: max(0px, root.width - root.text-x);
+        height: root.height;
+        clip: true;
 
-    // The Up next column at the right end: "Up next" and "Show all N" over three rows, then
-    // "More like this" under a short queue, a hairline before it.
-    Rectangle {
-        visible: root.column;
-        property <bool> mixed: root.rows-n > 0 && root.more-n > 0;
-        property <length> row-h: self.mixed ? BandSizes.row-h-tight : BandSizes.row-h;
-        // "More like this": under the queue's rows and a 4 px gap, or at the top without a queue.
-        property <length> more-y: root.rows-n > 0 ? 20px + root.rows-n * self.row-h + 4px : 0px;
-        x: root.width - BandSizes.queue-w;
-        y: 22px;
-        width: BandSizes.queue-w - 24px;
-        height: root.height - 22px;
-        // The hairline, 14 px before the column.
-        Rectangle {
-            x: -14px;
-            y: 2px;
-            width: 1px;
-            height: root.height - 48px;
-            background: BandInk.rule;
-        }
-        Body {
-            visible: root.rows-n > 0;
-            x: 0;
-            y: 0;
-            width: parent.width - 8px - (all.visible ? all.width + Theme.s4 : 0px);
-            height: 20px;
-            text: @tr("Up next");
-            font-size: Theme.t-meta;
-            font-weight: 600;
-            color: BandInk.text2;
-            vertical-alignment: center;
-        }
-        all := BandLink {
-            x: parent.width - 8px - self.width;
-            y: 0;
-            visible: root.queued > root.rows-n;
-            text: @tr("Show all {}", root.queued);
-            clicked => { HomeData.show-queue(); }
-        }
-        for t[i] in HomeData.next: BandRow {
-            x: -8px;
-            y: 20px + i * parent.row-h;
-            width: parent.width + 8px;
-            height: parent.row-h;
-            cover: t.cover;
-            title: t.title;
-            subtitle: t.artist;
-            duration: t.duration;
-            clicked => { QueueData.play(i); }
-            menu(x, y) => { SongMenu.show(t, x, y, y); }
-        }
-        Body {
-            visible: root.more-n > 0;
-            x: 0;
-            y: parent.more-y;
-            width: parent.width - 8px;
-            height: 20px;
-            text: @tr("More like this");
-            font-size: Theme.t-meta;
-            font-weight: 600;
-            color: BandInk.text2;
-            vertical-alignment: center;
-        }
-        for t[i] in HomeData.related: BandRow {
-            x: -8px;
-            y: parent.more-y + 20px + i * parent.row-h;
-            width: parent.width + 8px;
-            height: parent.row-h;
-            cover: t.cover;
-            title: t.title;
-            subtitle: t.artist;
-            duration: t.duration;
-            clicked => { HomeData.play-related(i); }
-            menu(x, y) => { SongMenu.show(t, x, y, y); }
+        // One column for both, placed and sized by which shows (one set of the queue's rows,
+        // not two): `column2`, the 2-row column at the top right, "Up next" and "Show all N"
+        // over two rows; or `column`, at the right end, "Up next" and "Show all N" over three
+        // rows, then "More like this" under a short queue. A hairline before it.
+        cols := Rectangle {
+            opacity: root.col-o;
+            property <bool> mixed: root.rows-n > 0 && root.more-n > 0;
+            property <length> row-h: !root.column2 && self.mixed ? BandSizes.row-h-tight : BandSizes.row-h;
+            // "More like this": under the queue's rows and a 4 px gap, or at the top without a queue.
+            property <length> more-y: root.rows-n > 0 ? 20px + root.rows-n * self.row-h + 4px : 0px;
+            x: root.column2 ? parent.width - root.end-pad - BandSizes.column2-w + ((BandSizes.column2-w + 28px) - root.col2-reserve) : parent.width - BandSizes.queue-w + (BandSizes.queue-w - root.col-reserve);
+            y: root.column2 ? root.pad-y : 22px;
+            width: root.column2 ? BandSizes.column2-w : BandSizes.queue-w - 24px;
+            height: root.column2 ? 20px + 2 * BandSizes.row-h : root.height - 22px;
+            // The hairline, 14 px before the column.
+            Rectangle {
+                x: -14px;
+                y: root.column2 ? 4px : 2px;
+                width: 1px;
+                height: root.column2 ? parent.height - 6px : root.height - 48px;
+                background: BandInk.rule;
+            }
+            // `column2` comes only with rows.
+            Body {
+                visible: root.rows-n > 0;
+                x: 0;
+                y: 0;
+                width: parent.width - 8px - (all.visible ? all.width + Theme.s4 : 0px);
+                height: 20px;
+                text: @tr("Up next");
+                font-size: Theme.t-meta;
+                font-weight: 600;
+                color: BandInk.text2;
+                vertical-alignment: center;
+            }
+            all := BandLink {
+                x: parent.width - 8px - self.width;
+                y: 0;
+                visible: root.queued > (root.column2 ? 2 : root.rows-n);
+                text: @tr("Show all {}", root.queued);
+                clicked => { HomeData.show-queue(); }
+            }
+            for t[i] in HomeData.next: BandRow {
+                visible: !root.column2 || i < 2;
+                x: -8px;
+                y: 20px + i * parent.row-h;
+                width: parent.width + 8px;
+                height: parent.row-h;
+                cover: t.cover;
+                title: t.title;
+                subtitle: t.artist;
+                duration: t.duration;
+                clicked => { QueueData.play(i); }
+                menu(x, y) => { SongMenu.show(t, x, y, y); }
+            }
+            Rectangle {
+                visible: !root.column2;
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                Body {
+                    visible: root.more-n > 0;
+                    x: 0;
+                    y: cols.more-y;
+                    width: parent.width - 8px;
+                    height: 20px;
+                    text: @tr("More like this");
+                    font-size: Theme.t-meta;
+                    font-weight: 600;
+                    color: BandInk.text2;
+                    vertical-alignment: center;
+                }
+                for t[i] in HomeData.related: BandRow {
+                    x: -8px;
+                    y: cols.more-y + 20px + i * cols.row-h;
+                    width: parent.width + 8px;
+                    height: cols.row-h;
+                    cover: t.cover;
+                    title: t.title;
+                    subtitle: t.artist;
+                    duration: t.duration;
+                    clicked => { HomeData.play-related(i); }
+                    menu(x, y) => { SongMenu.show(t, x, y, y); }
+                }
+            }
         }
     }
 

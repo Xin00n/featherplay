@@ -27,7 +27,7 @@ export component SignInWindow inherits Window {
     preferred-height: 780px;
     min-width: 460px;
     min-height: 480px;
-    background: Theme.panel;
+    background: Theme.see-through ? transparent : Theme.panel;
     default-font-family: Theme.body-font;
 
     // Under the webview: the ground until the page has drawn.
@@ -62,7 +62,9 @@ export component SignInWindow inherits Window {
         Rectangle {
             horizontal-stretch: 1;
             border-radius: self.height / 2;
-            background: Theme.field-solid;
+            background: Theme.search-field;
+            border-width: Theme.see-through ? 1px : 0px;
+            border-color: Theme.field-edge;
             clip: true;
             accessible-role: text;
             accessible-label: root.google ? @tr("Address: {}, Google's page", root.host + root.path) : @tr("Address: {}", root.host + root.path);

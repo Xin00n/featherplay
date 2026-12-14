@@ -58,11 +58,11 @@ export component ShortcutMoreLayer inherits Rectangle {
 
     // The panel stays instantiated so it can fold away (`MenuPanel`).
     property <bool> open: ShortcutMore.open;
-    // Closed by Escape: keyboard actions don't animate.
-    property <bool> snap: false;
+    // Closed by Escape: it folds quicker (`MenuPanel.quick`).
+    property <bool> quick: false;
     changed open => {
         if root.open {
-            root.snap = false;
+            root.quick = false;
             keys.focus();
         }
     }
@@ -89,7 +89,7 @@ export component ShortcutMoreLayer inherits Rectangle {
     MenuPanel {
         open: root.open;
         up: root.up;
-        snap: root.snap;
+        quick: root.quick;
         full-h: root.h;
         x: ShortcutMore.anchor-x - root.w;
         y: root.up ? ShortcutMore.anchor-top - Theme.s2 - self.height : ShortcutMore.anchor-y + Theme.s2;
@@ -103,7 +103,7 @@ export component ShortcutMoreLayer inherits Rectangle {
             enabled: root.open;
             key-pressed(e) => {
                 if e.text == Key.Escape {
-                    root.snap = true;
+                    root.quick = true;
                     root.close();
                     return accept;
                 }

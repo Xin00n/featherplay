@@ -184,6 +184,7 @@ impl Demo {
                 LikeStatus::Indifferent
             },
             counterpart: None,
+            library: None,
         }
     }
 
@@ -311,6 +312,7 @@ impl Demo {
                 pages: 1,
                 entries: Vec::new(),
                 editable: false,
+                saved: None,
             };
         }
         let bare = id.0.strip_prefix("VL").unwrap_or(&id.0);
@@ -329,6 +331,7 @@ impl Demo {
             pages: 1,
             entries,
             editable: p.owned,
+            saved: (!p.owned).then_some(false),
         }
     }
 
@@ -341,6 +344,8 @@ impl Demo {
         Album {
             summary: Self::single_of(t),
             tracks: vec![self.track_of(t)],
+            saved: Some(false),
+            playlist: None,
         }
     }
 
@@ -371,13 +376,18 @@ impl Demo {
             albums_all: None,
             singles_all: None,
             videos_all: None,
+            channel: None,
+            subscribed: false,
+            subscribers: None,
+            podcast: false,
+            no_subscribe: false,
         }
     }
 
     pub fn search(&self, filter: SearchFilter) -> SearchResults {
         let mut out = SearchResults::default();
         match filter {
-            SearchFilter::Songs => out.songs = self.radio(),
+            SearchFilter::Songs | SearchFilter::Videos => out.songs = self.radio(),
             SearchFilter::Albums => out.albums = self.library_albums(),
             SearchFilter::Artists => out.artists = self.library_artists(),
             SearchFilter::Playlists => out.playlists = self.library_playlists(),

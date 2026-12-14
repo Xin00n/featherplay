@@ -70,9 +70,12 @@ fn a_sign_in_windows_wouldnt_save_says_so_once_it_shows() {
         "no toast for the sign-in that wasn't saved"
     );
     assert_eq!(toast.get_tone(), ToastTone::Error);
-    // On Linux, the keyring refused it, or there's none in this session.
+    // On Linux, the keyring refused it, or there's none in this session; on macOS, the login
+    // keychain refused it.
     let said = if cfg!(windows) {
         "Signed in, but Windows couldn't save it for next time."
+    } else if cfg!(target_os = "macos") {
+        "Signed in, but the login keychain didn't save it for next time."
     } else if featherplay_platform::supports(featherplay_platform::Feature::SecretStorage) {
         "Signed in, but the keyring didn't save it for next time."
     } else {

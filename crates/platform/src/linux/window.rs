@@ -103,6 +103,11 @@ pub fn title_bar(_h: Handle, _dark: bool, _colours: Option<(Rgb, Rgb)>) -> Resul
     Err(Unsupported(Feature::TitleBarColour).to_string())
 }
 
+/// Nothing to do: no DWM dark mode or system backdrop here.
+pub fn dark_mode(_h: Handle, _dark: bool) -> Result<(), String> {
+    Ok(())
+}
+
 /// What the app draws of the window buttons and the window: never asked for here, where the
 /// desktop draws the title bar (`Feature::OwnTitleBar`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +122,7 @@ pub struct CaptionState {
 pub fn own_title_bar(
     _h: Handle,
     _on: bool,
+    _bar_height: f32,
     _bar: impl Fn() -> TitleBar + 'static,
     _changed: impl Fn(CaptionState) + 'static,
 ) -> Result<(), String> {
@@ -141,6 +147,16 @@ pub fn opaque(_h: Handle) -> Result<(), String> {
     Ok(())
 }
 
+/// Always an error: `Feature::Backdrop` is Windows 11's; the window keeps its own ground.
+pub fn backdrop(_h: Handle, _backdrop: Option<Backdrop>) -> Result<(), String> {
+    Err(Unsupported(Feature::Backdrop).to_string())
+}
+
+/// None here: no backdrop to let through.
+pub fn transparency_effects() -> bool {
+    false
+}
+
 /// Never calls back yet; each paint runs as it would without the watch.
 pub fn repaint_when_invalidated(
     _h: Handle,
@@ -157,12 +173,21 @@ pub fn set_icon(_h: Handle, _scale: f32, _ico: &[u8]) -> Result<(), String> {
 }
 
 /// Never calls back yet.
-pub fn when_colours_change(_h: Handle, _changed: impl Fn() + 'static) -> Result<(), String> {
+pub fn when_colours_change(
+    _h: Handle,
+    _changed: impl Fn() + 'static,
+    _handled: impl Fn() + 'static,
+) -> Result<(), String> {
     Ok(())
 }
 
 /// Never calls back yet.
 pub fn when_minimised(_h: Handle, _changed: impl Fn(bool) + 'static) -> Result<(), String> {
+    Ok(())
+}
+
+/// Never calls back yet.
+pub fn when_restoring(_h: Handle, _restoring: impl Fn() + 'static) -> Result<(), String> {
     Ok(())
 }
 
@@ -267,6 +292,19 @@ pub fn monitors() -> Vec<Monitor> {
 /// manager or compositor, without showing first.
 pub fn maximise_quietly(_h: Handle, _normal: Option<ScreenRect>) -> Result<(u32, u32), String> {
     Err("made maximised by its attributes on Linux".into())
+}
+
+/// Nothing to do: the window draws in software here, and its surface stays while hidden.
+pub fn fill(_h: Handle, _colour: Option<Rgb>) -> Result<(), String> {
+    Ok(())
+}
+
+/// Nothing to do: the window draws in software, and its surface stays while hidden.
+pub fn keep_bitmap_when_erased(
+    _h: Handle,
+    _keep: impl Fn() -> bool + 'static,
+) -> Result<(), String> {
+    Ok(())
 }
 
 /// Nothing to do: a window is never shown before it's maximised here (`maximise_quietly`).

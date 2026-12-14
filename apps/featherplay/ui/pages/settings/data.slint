@@ -24,6 +24,7 @@ export enum SettingKey {
     lyrics,
     lyrics-lrclib,
     lyrics-word-timed,
+    lyrics-effects,
     lyrics-translation,
     lyrics-romanization,
     desktop-lyrics,
@@ -44,8 +45,11 @@ export enum SettingKey {
     start-in-tray,
     home-shortcuts,
     shortcut-suggestions,
+    keep-listening-stats,
     // On: Windows' title bar instead of featherplay's own.
     system-title-bar,
+    // On: translucent frosted glass blur on floating surfaces and popups.
+    frosted-glass,
     // On: the processor draws the window instead of the graphics card.
     drawing,
 }
@@ -86,6 +90,19 @@ export enum ListenBrainzState {
     // Checking a new token with ListenBrainz.
     checking,
     signed-in,
+}
+
+// A colour theme on Settings' Theme row (`src/pages/settings/window.rs`): its full name (the
+// row's head, screen readers), its one-line label in the gallery ("Mocha"), and the colours
+// its tile is drawn in.
+export struct ThemeCard {
+    name: string,
+    label: string,
+    ground: color,
+    sidebar: color,
+    card: color,
+    text: color,
+    accent: color,
 }
 
 // A fixed accent on the page: its name and its colour in each theme.
@@ -159,6 +176,8 @@ export enum SettingId {
     sleep-fade,
     playback-speed,
     volume-step,
+    proxy,
+    proxy-credentials,
     dns-over-https,
     // Sound.
     equalizer,
@@ -171,8 +190,10 @@ export enum SettingId {
     lyrics-lrclib,
     lyrics-word-timed,
     lyrics-translation,
+    lyrics-translation-target,
     lyrics-romanization,
     lyrics-size,
+    lyrics-effects,
     desktop-lyrics,
     // Scrobbling.
     scrobbling,
@@ -183,9 +204,14 @@ export enum SettingId {
     scrobble-lastfm,
     listenbrainz,
     scrobble-listenbrainz,
+    // Stats.
+    keep-listening-stats,
+    past-listens,
+    clear-stats,
     // Discord.
     discord,
     discord-auto-reconnect,
+    discord-custom-app-id,
     discord-play-button,
     discord-links,
     discord-time,
@@ -204,7 +230,12 @@ export enum SettingId {
     close-action,
     tray-click-opens-window,
     appearance,
+    colour-theme,
     title-bar,
+    backdrop,
+    frosted-glass,
+    bar-visualizer,
+    card-size,
     language,
     accent,
     draw-with,
@@ -326,6 +357,11 @@ export global SettingsData {
     // This build has a Last.fm API key of its own; the user has entered theirs.
     in property <bool> lastfm-builtin-key;
     in property <bool> lastfm-custom-key;
+    // Last.fm refused the build's key.
+    in property <bool> lastfm-builtin-refused;
+    // Last.fm refused the connected key: nothing is sent, and this many scrobbles wait.
+    in property <bool> lastfm-refused;
+    in property <int> lastfm-waiting;
     in property <LastfmState> lastfm-state;
     in property <string> lastfm-message;
     in property <bool> scrobble;
@@ -350,6 +386,11 @@ export global SettingsData {
     in property <int> discord-status-text: 2;
     in property <bool> discord-play-button;
     in property <bool> discord-links;
+    // Active saved custom Discord application ID (empty = compiled-in default).
+    in property <string> discord-custom-app-id;
+    // The custom app ID text field's live contents, and any validation error.
+    in-out property <string> discord-custom-app-id-input;
+    in-out property <string> discord-custom-app-id-error;
     in property <DiscordPreview> discord-preview;
     // The card's part for the option under the pointer, and which option lit it
     // (`DiscordOption.option`, -1 for none), so an option the pointer leaves clears only its
@@ -397,6 +438,18 @@ export global SettingsData {
     in property <bool> on-windows: true;
     // Settings › Window › Title bar: System (Windows' own) instead of Integrated (Windows only).
     in property <bool> system-title-bar: false;
+    // Settings › Window › Background: 0 Solid, 1 Mica, 2 Mica Alt. Offered only on
+    // Windows 11 22H2 and later, with a window of its own (`backdrop::install`); with Windows'
+    // Transparency effects off, a backdrop picked shows Solid and says so (`transparency-off`).
+    in property <bool> offer-backdrop: false;
+    in property <int> backdrop;
+    in property <bool> transparency-off;
+    // Settings › Window › Frosted glass: translucent blur on floating surfaces and popups.
+    in-out property <bool> frosted-glass: true;
+    // Settings › Window › Card size: 0 Compact, 1 Standard, 2 Large.
+    in-out property <int> card-size: 1;
+    // The player bar's visualizer: 0 Off, 1 Bars, 2 Line (`BarVisualizer::ALL`).
+    in-out property <int> bar-visualizer: 0;
     // Draw with: the processor picked (`processor-draws`), or the graphics card; and the
     // graphics card picked but unusable this run, so the processor draws (`drawing-fallback`),
     // with its "Why?" open (`drawing-why`).
@@ -422,6 +475,21 @@ export global SettingsData {
     in property <bool> offer-languages;
     in property <[string]> language-names;
     in property <int> language;
+    // The colour theme: its place in `colour-themes` (`ColourTheme::ALL`, the default first).
+    in property <int> colour-theme;
+    in property <[ThemeCard]> colour-themes;
+    callback pick-colour-theme(int);
+    // The user's theme files (the usable ones after the built-in ones in `colour-themes`):
+    // whether the folder holds any (Reload shows), and a problem as one line (`theme-note`:
+    // files that can't be used, the one in use gone or hard to read; "" when all's fine) with
+    // the whole list behind its Why? (`theme-why`).
+    in property <bool> theme-files;
+    in property <string> theme-note;
+    in property <bool> theme-note-error;
+    in property <string> theme-why;
+    in-out property <bool> theme-why-open;
+    callback open-themes-folder();
+    callback reload-themes();
     // The Accent setting: 0 from the cover, then `accents` (Red first), then the custom
     // colour (`accents.length + 1`).
     in property <int> accent;
@@ -432,12 +500,12 @@ export global SettingsData {
     in property <float> custom-hue;
     in property <string> custom-note-dark;
     in property <string> custom-note-light;
-    in property <string> custom-error;
+    in-out property <string> custom-error;
     in property <bool> hotkeys;
     in-out property <string> hotkey-play-pause;
     in-out property <string> hotkey-next;
     in-out property <string> hotkey-previous;
-    in property <string> hotkeys-error;
+    in-out property <string> hotkeys-error;
     // The saved hotkeys (play or pause, next, previous), a keycap per key, for the shortcuts'
     // list: filled as it opens.
     in property <[[string]]> hotkey-keys;
@@ -448,6 +516,8 @@ export global SettingsData {
     in property <bool> lyrics-lrclib: true;
     // Lyrics timed by the word, from Unison and Lyrictified (off by default).
     in property <bool> lyrics-word-timed;
+    // Soft glow on sung words and depth-of-field blur on surrounding lines.
+    in-out property <bool> lyrics-effects: true;
     // Desktop lyrics, the strip above other apps (`desktop_lyrics.rs`), and whether this desktop
     // can show it (not Wayland: the row says so instead).
     in property <bool> desktop-lyrics;
@@ -456,10 +526,23 @@ export global SettingsData {
     in-out property <bool> desktop-lyrics-why;
     // Signed in, songs that really play go in the music account's history.
     in property <bool> play-history: true;
+    // Songs heard go in the play record for the Stats page ("Listening stats").
+    in property <bool> keep-listening-stats: true;
     // Ask GitHub once a day whether a newer featherplay is out.
     in property <bool> check-for-updates: true;
     // Download a newer release's setup and offer "Restart to update" (the installed copy).
     in property <bool> install-updates: true;
+    // Custom proxy override (empty = system proxy); live field text and validation error.
+    in property <string> proxy;
+    in-out property <string> proxy-input;
+    in-out property <string> proxy-error;
+    // Saved proxy credentials (kept in the system credential store, never in settings.toml).
+    // The password itself is never loaded back into the UI.
+    in property <bool> proxy-has-auth;
+    in property <string> proxy-username;
+    in-out property <string> proxy-username-input;
+    in-out property <string> proxy-password-input;
+    in-out property <string> proxy-auth-error;
     // "Look up YouTube directly": YouTube's hosts over DNS over HTTPS. Does nothing while a
     // proxy is set for YouTube (`youtube-proxied`), which looks the names up itself.
     in property <bool> dns-over-https;
@@ -468,8 +551,25 @@ export global SettingsData {
     callback toggled(SettingKey, bool);
     // "Forget suggestions": Shortcuts forgets the plays it learned from and what was removed.
     callback forget-suggestions();
+    // "Clear listening stats", confirmed: every play kept on this PC goes.
+    callback clear-stats();
+    // "Past listens": the listens brought in from ListenBrainz (0: none), whether they're
+    // being brought in now, and the row's line ("" for the plain one).
+    in property <int> past-brought;
+    in property <bool> past-going;
+    in property <string> past-line;
+    // How far the bringing in is, 0 to 1; -1 when it isn't going or the total isn't known.
+    in property <float> past-progress: -1;
+    callback past-bring-in();
+    callback past-stop();
+    callback past-take-out();
     callback pick-device(int);
     callback pick-appearance(Appearance);
+    callback pick-backdrop(int);
+    callback pick-card-size(int);
+    callback pick-bar-visualizer(int);
+    // "Open Windows settings" under Background: Windows' Colors page.
+    callback open-colour-settings();
     callback pick-language(int);
     callback pick-accent(int);
     // The hue slider moved (degrees); `done` when the button is let go or a key stepped it,
@@ -510,6 +610,14 @@ export global SettingsData {
     callback discord-step-minutes(int);
     callback discord-pick-time(int);
     callback discord-pick-status-text(int);
+    // Enter in the custom app ID field, leaving it, Apply, or Clear ("").
+    callback discord-custom-app-id-entered(string);
+    // Enter in the proxy field, Apply, or Clear ("").
+    callback proxy-entered(string);
+    // Save proxy username and password to the system credential store.
+    callback proxy-auth-entered(string, string);
+    // Remove saved proxy credentials from the system credential store.
+    callback proxy-auth-cleared();
     // Enter in the port field, or leaving it, with the text as typed.
     callback local-api-port-entered(string);
     callback local-api-copy();

@@ -13,7 +13,7 @@ fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
-fn fixture(name: &str) -> String {
+pub(crate) fn fixture(name: &str) -> String {
     let path = fixtures_dir().join(format!("{name}.json"));
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
@@ -43,6 +43,45 @@ fn search_song_has_atv_and_duration() {
         })
     );
     assert!(song.thumbnail.is_some());
+}
+
+/// The Videos filter ("undertale ost", trimmed to 7 rows) lists uploads that aren't catalog
+/// songs; each keeps its own type, and the byline gives the channel and the length.
+#[test]
+fn search_videos_keep_their_type() {
+    let videos = convert::search_videos(&fixture("search_videos")).expect("parse");
+    let ids: Vec<&str> = videos.iter().map(|t| t.id.0.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "5p_RO6hPrho",
+            "lNQ0pQpNfLs",
+            "GKiz8SvAqsY",
+            "Lt7pB78SGbY",
+            "KtC-pl9P3kE",
+            "Y2Ow3eqFbLg",
+            "ma96pZTHJBE",
+        ]
+    );
+    let upload = &videos[1];
+    assert_eq!(upload.video_type, VideoType::UserVideo);
+    assert_eq!(upload.artists[0].name, "Taspell");
+    assert_eq!(upload.duration, Some(Duration::from_secs(8 * 60 + 11)));
+    assert_eq!(upload.album, None);
+    assert!(upload.thumbnail.is_some());
+    assert_eq!(videos[0].video_type, VideoType::MusicVideo);
+    // An hour-long upload: 1:09:18.
+    assert_eq!(videos[6].duration, Some(Duration::from_secs(4158)));
+}
+
+/// An artist page is known by its own id, the one songs link to, not by the channel its
+/// header's subscribe button names (here another id).
+#[test]
+fn an_artist_page_has_the_id_its_songs_link_to() {
+    let artist = convert::artist(&fixture("artist")).expect("parse");
+    let page = ArtistId("UCRr1xG_2WIDs18a6cIiCxeA".into());
+    assert_eq!(artist.summary.id, page);
+    assert_eq!(artist.albums[0].artists[0].id, Some(page));
 }
 
 #[test]
@@ -1611,4 +1650,146 @@ fn a_playlist_edit_is_taken_only_when_its_status_succeeded() {
     ));
     let denied = json!({ "error": { "code": 403, "status": "PERMISSION_DENIED" } }).to_string();
     assert!(convert::edit_outcome(&denied, "move").is_err());
+}
+
+/// A podcast channel (linked from an episode as its "artist") has a picture header that
+/// ytmapi-rs can't read: it opens as an artist page, its latest episodes as the rows.
+#[test]
+fn a_podcast_channel_opens_with_its_episodes() {
+    let channel = convert::artist(&fixture("podcast_channel")).expect("parse");
+    let id = ArtistId("UCibHcQBBHXXatExFS6DHrhA".into());
+    assert_eq!(channel.summary.id, id);
+    assert_eq!(channel.summary.name, "The Group Chat");
+    // The banner, as an artist's photo is.
+    assert!(
+        channel
+            .summary
+            .thumbnail
+            .as_deref()
+            .is_some_and(|u| u.contains("w2560"))
+    );
+    assert!(channel.podcast);
+    assert_eq!(channel.channel, None);
+    assert_eq!(channel.subscribers.as_deref(), Some("215K subscribers"));
+    assert_eq!(channel.top_songs.len(), 10);
+    let first = &channel.top_songs[0];
+    assert_eq!(first.id, TrackId("jzzV1Hcj2b4".into()));
+    assert_eq!(
+        first.title,
+        "WE WENT TO ANOTHER HAUNTED HOUSE!! | The Group Chat Podcast #176"
+    );
+    assert_eq!(first.video_type, VideoType::Episode);
+    assert_eq!(first.duration, Some(Duration::from_secs(72 * 60)));
+    assert!(first.thumbnail.is_some());
+    assert_eq!(first.artists[0].id, Some(id));
+    assert!(!channel.no_subscribe);
+    // Its shows, as playlists that open on the show's page.
+    assert_eq!(channel.playlists.len(), 3);
+    assert_eq!(
+        channel.playlists[0].id,
+        PlaylistId("MPSPPLLIpuogIsAZQ".into())
+    );
+    assert_eq!(
+        channel.playlists[0].title,
+        "THE GROUP CHAT PODCAST SEASON 4"
+    );
+    assert!(channel.featured_on.is_empty());
+}
+
+/// Subscribe is offered only when the channel's header has the button.
+#[test]
+fn a_channel_without_the_button_offers_no_subscribe() {
+    let mut v: Value = serde_json::from_str(&fixture("podcast_channel")).expect("json");
+    v["header"]["musicVisualHeaderRenderer"]
+        .as_object_mut()
+        .expect("header")
+        .remove("subscriptionButton");
+    let channel = convert::artist(&v.to_string()).expect("parse");
+    assert!(channel.no_subscribe);
+    // The page's own id stands in for the button's channel.
+    assert_eq!(
+        channel.summary.id,
+        ArtistId("UCibHcQBBHXXatExFS6DHrhA".into())
+    );
+}
+
+/// A podcast show's page (`MPSP…`) reads as a playlist: its header, and its episodes as
+/// rows, each its channel's.
+#[test]
+fn a_podcast_show_reads_as_a_playlist() {
+    let id = PlaylistId("MPSPPLLIpuogIsAZQ".into());
+    assert_eq!(convert::browse_playlist_id(&id.0), "MPSPPLLIpuogIsAZQ");
+    let (show, rest) = convert::playlist_first(&fixture("podcast_show"), &id).expect("show");
+    assert!(rest.is_none());
+    assert_eq!(show.summary.id, id);
+    assert_eq!(show.summary.title, "THE GROUP CHAT PODCAST SEASON 4");
+    assert_eq!(show.summary.author.as_deref(), Some("The Group Chat"));
+    assert_eq!(show.tracks.len(), 8);
+    let first = &show.tracks[0];
+    assert_eq!(first.video_type, VideoType::Episode);
+    assert!(first.duration.is_some() && first.thumbnail.is_some());
+    assert_eq!(
+        first.artists[0].id,
+        Some(ArtistId("UCibHcQBBHXXatExFS6DHrhA".into()))
+    );
+}
+
+/// A podcast's list asked for by its `PL…` id (a pasted link) has no header on its `VL`
+/// page: it fails as a playlist, and names its show page to ask instead. Other playlists
+/// don't.
+#[test]
+fn a_podcasts_list_goes_to_its_show_page() {
+    let vl = fixture("podcast_show_vl");
+    assert!(convert::playlist_first(&vl, &PlaylistId("PLLIpuogIsAZQ".into())).is_err());
+    assert_eq!(
+        convert::podcast_show(&vl, "PLLIpuogIsAZQ").as_deref(),
+        Some("MPSPPLLIpuogIsAZQ")
+    );
+    assert_eq!(convert::podcast_show(&fixture("playlist"), "PLx"), None);
+    assert_eq!(convert::browse_playlist_id("PLx"), "VLPLx");
+}
+
+#[test]
+fn an_artist_page_is_not_a_podcast() {
+    let artist = convert::artist(&fixture("artist")).expect("parse");
+    assert!(!artist.podcast);
+}
+
+#[test]
+fn spoken_durations() {
+    let d = |s| convert::parse_spoken_duration(s).map(|d| d.as_secs());
+    assert_eq!(d("1 hr 12 min"), Some(4320));
+    assert_eq!(d(" 45 min"), Some(2700));
+    assert_eq!(d("2 hrs"), Some(7200));
+    assert_eq!(d("30 sec"), Some(30));
+    assert_eq!(d("•"), None);
+    assert_eq!(d(""), None);
+    assert_eq!(d("12 min left"), None);
+}
+
+proptest::proptest! {
+    /// Any length worded as an episode words it reads back as that length.
+    #[test]
+    fn spoken_durations_read_back(h in 0u64..100, m in 0u64..60, s in 0u64..60, form in 0usize..3) {
+        let worded = match form {
+            0 => format!("{h} hr {m} min"),
+            1 => format!("{m} min {s} sec"),
+            _ => format!("{h} hours {m} minutes {s} seconds"),
+        };
+        let want = match form {
+            0 => h * 3600 + m * 60,
+            1 => m * 60 + s,
+            _ => h * 3600 + m * 60 + s,
+        };
+        proptest::prop_assert_eq!(
+            convert::parse_spoken_duration(&worded),
+            Some(Duration::from_secs(want))
+        );
+    }
+
+    /// Whatever the text, it reads without panicking.
+    #[test]
+    fn spoken_durations_never_panic(text in r"\PC{0,40}") {
+        let _ = convert::parse_spoken_duration(&text);
+    }
 }

@@ -13,6 +13,7 @@
 //!
 //! The same rows tell the playing mark's clock (`Mark.rows`, ui/app.slint) whether the
 //! playing song's row is on screen, at once as it changes: off screen, the clock stops.
+//! History's rows tell only that: they aren't resolved ahead (`prepared`).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -26,17 +27,16 @@ use crate::app::Ctx;
 use crate::controller::Action;
 use crate::song_menu;
 use crate::ui::{
-    AlbumData, AppWindow, ArtistData, HomeData, LibraryData, Mark, NowPlayingData, PageKind,
-    PlaylistData, QueueData, SearchData, ShownRows, SongList, TrackRow,
+    AlbumData, AppWindow, ArtistData, HistoryData, HomeData, LibraryData, Mark, NowPlayingData,
+    PageKind, PlaylistData, QueueData, SearchData, ShownRows, SongList, TrackRow,
 };
 
 /// How long the rows on screen stay the same before they're sent: a scroll has ended.
 const SETTLE: Duration = Duration::from_millis(300);
 /// The rows sent at most: the controller resolves no more for one screen.
 const ROWS: usize = crate::controller::PREPARE_ROWS;
-/// Rows past a list's last on screen that still count for the mark: those under the bar,
-/// which floats over the pages (`Theme.bar-clear`, under two rows).
-const UNDER_BAR: usize = 2;
+/// Rows past a list's last on screen that still count for the mark: those under the bar.
+const UNDER_BAR: usize = crate::pages::content::UNDER_BAR;
 
 /// A list's rows on screen: a list, its part (a Home shelf, a side panel), first, last.
 type Shown = (SongList, i32, i32, i32);
@@ -64,9 +64,16 @@ fn rank(list: SongList) -> u8 {
         SongList::Search => 3,
         SongList::Artist => 4,
         SongList::Home => 5,
-        SongList::Related => 6,
-        SongList::UpNext => 7,
+        SongList::History => 6,
+        SongList::Related => 7,
+        SongList::UpNext => 8,
     }
+}
+
+/// Whether `list`'s rows on screen are sent to be resolved ahead. History's only tell the
+/// playing mark: its day headings make the rows uneven, so it says more rows than show.
+fn prepared(list: SongList) -> bool {
+    list != SongList::History
 }
 
 /// The frame's side panel stays across pages; Now playing's goes with its page.
@@ -85,6 +92,7 @@ fn is_on(list: SongList, part: i32, page: PageKind) -> bool {
                 SongList::Search => PageKind::Search,
                 SongList::Artist => PageKind::Artist,
                 SongList::Home => PageKind::Home,
+                SongList::History => PageKind::History,
                 SongList::Related | SongList::UpNext => PageKind::NowPlaying,
             }
 }
@@ -98,9 +106,12 @@ pub fn init(ctx: &Rc<Ctx>) {
             let Some(ctx) = c.upgrade() else { return };
             let on = is_on(list, part, ctx.current_page().kind());
             let last = if on { last } else { -1 };
-            // Up next asks for its covers by the same rows.
+            // Up next and the long page lists ask for their covers, and let go of those far
+            // off, by the same rows.
             if list == SongList::UpNext {
                 crate::queue_panel::rows_shown(&ctx, part, first, last);
+            } else {
+                crate::pages::content::rows_shown(&ctx, list, first, last);
             }
             shown(list, part, first, last);
             marks(&ctx);
@@ -117,8 +128,9 @@ fn shown(list: SongList, part: i32, first: i32, last: i32) {
         } else {
             s.lists.insert(key, (list, part, first, last))
         };
-        // The same as before, or nothing to send while hidden (`hidden` sends on showing).
-        if was == s.lists.get(&key).copied() || s.hidden {
+        // The same as before, nothing to send while hidden (`hidden` sends on showing), or a
+        // list not sent.
+        if was == s.lists.get(&key).copied() || s.hidden || !prepared(list) {
             return;
         }
         settle_then_send(&s);
@@ -167,9 +179,16 @@ pub fn marks(ctx: &Ctx) {
                 SongList::Home => (0, rows.row_count()),
                 _ => (first, last + UNDER_BAR),
             };
-            (first..=last)
-                .filter_map(|i| rows.row_data(i))
-                .any(|r| r.playing)
+            // A page list's rows aren't made for it (`ListRows`).
+            match rows
+                .as_any()
+                .downcast_ref::<crate::pages::list_rows::ListRows>()
+            {
+                Some(list) => (first..=last).any(|i| list.playing(i)),
+                None => (first..=last)
+                    .filter_map(|i| rows.row_data(i))
+                    .any(|r| r.playing),
+            }
         })
     }) || (ctx.current_page().kind() == PageKind::Artist
         && ui
@@ -235,7 +254,7 @@ fn send(ctx: &Ctx) {
 fn on_screen(ui: &AppWindow) -> Vec<(TrackId, Option<Track>)> {
     let lists: Vec<Shown> = STATE.with(|s| s.borrow().lists.values().copied().collect());
     let mut out: Vec<(TrackId, Option<Track>)> = Vec::new();
-    for (list, part, first, last) in lists {
+    for (list, part, first, last) in lists.into_iter().filter(|&(l, ..)| prepared(l)) {
         let Some(rows) = rows(ui, list, part) else {
             continue;
         };
@@ -271,6 +290,7 @@ fn rows(ui: &AppWindow, list: SongList, part: i32) -> Option<ModelRc<TrackRow>> 
             let shelf = usize::try_from(part).ok()?;
             ui.global::<HomeData>().get_shelves().row_data(shelf)?.songs
         }
+        SongList::History => ui.global::<HistoryData>().get_tracks(),
         SongList::Related => ui.global::<NowPlayingData>().get_related(),
         SongList::UpNext => ui.global::<QueueData>().get_upcoming(),
     })

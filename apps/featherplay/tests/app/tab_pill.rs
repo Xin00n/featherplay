@@ -1,17 +1,17 @@
 //! The side panel's tab pill (Up next / Related / Lyrics, `Tabs` in `ui/parts.slint`) slides
 //! to the tab the user picks: it answers in the first frames, arrives within `Theme.t-morph`
 //! with at most a slight overshoot, repaints only the tab row on the way, and then nothing
-//! runs. At 4K 150 % with Up next open, through the app's own present path, the clock stepped
-//! 4 ms (240 Hz); the pill's centre is read from the pixels the window shows.
+//! runs. At 1600 × 1000 with Up next open, through the app's own present path, the clock
+//! stepped 4 ms (240 Hz); the pill's centre is read from the pixels the window shows.
 
 use crate::support::{FRAME_240, TABS_H, TABS_Y, click_tab, dist, frames, home_at, panel};
 use featherplay::offscreen;
 use featherplay::ui::Theme;
 use slint::ComponentHandle;
 
-const W: u32 = 3840;
-const H: u32 = 2160;
-const SCALE: f32 = 1.5;
+const W: u32 = 1600;
+const H: u32 = 1000;
+const SCALE: f32 = 1.0;
 const WIDTH: f32 = W as f32 / SCALE;
 /// Where the pill is read: 4 px above its bottom edge, below the labels' descenders.
 const PROBE_Y: f32 = TABS_Y + 4.0 + 32.0 - 4.0;
@@ -152,18 +152,29 @@ fn check(ui: &featherplay::ui::AppWindow, steps: &[Step], start: f64, end: f64, 
             s.centre - end
         );
     }
-    // Only the tab row repaints once the panel's contents have changed (the first frame).
+    // During the tab body's crossfade (`t-fast`), repaints stay strictly inside the side panel
+    // (never touching the page or sidebar); once the body settles, only the tab row repaints.
+    let fast = ui.global::<Theme>().get_t_fast() as f64;
+    let panel_x = (panel(ui, WIDTH).0 * SCALE).floor() as u32;
     let (y0, y1) = (
         (TABS_Y * SCALE).floor() as u32,
         ((TABS_Y + TABS_H) * SCALE).ceil() as u32,
     );
     for s in &steps[1..] {
-        if let Some((_, top, _, bottom)) = s.bounds {
-            assert!(
-                top >= y0 && bottom <= y1,
-                "{name}: {:.0} ms after the click, rows {top}..{bottom} repainted, outside the tab row {y0}..{y1}",
-                s.ms
-            );
+        if let Some((left, top, _, bottom)) = s.bounds {
+            if s.ms <= fast + 8.0 {
+                assert!(
+                    left >= panel_x,
+                    "{name}: {:.0} ms after the click, x={left} repainted outside the side panel ({panel_x}..)",
+                    s.ms
+                );
+            } else {
+                assert!(
+                    top >= y0 && bottom <= y1,
+                    "{name}: {:.0} ms after the click, rows {top}..{bottom} repainted, outside the tab row {y0}..{y1}",
+                    s.ms
+                );
+            }
         }
     }
 }

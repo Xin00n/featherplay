@@ -60,9 +60,11 @@ fn covers() {
     support::home_with_covers("lyrics-none-home", &[(&url, art)]);
 }
 
-fn scene() -> Scene {
-    covers();
-    support::fixture_covers();
+fn scene(with_covers: bool) -> Scene {
+    if with_covers {
+        covers();
+        support::fixture_covers();
+    }
     let scene = Scene::new(W, H, true, true).expect("scene");
     scene.play(false).expect("player");
     scene.open("now-playing").expect("now playing");
@@ -90,7 +92,7 @@ fn lyrics_on(scene: &Scene, kind: SnapshotLyrics) {
 
 #[test]
 fn no_lyrics_keep_the_cover_view_and_the_pill_says_so() {
-    let scene = scene();
+    let scene = scene(true);
     let data = scene.ui.global::<LyricsData>();
     let before = frame(&scene);
     let ground = before.get_pixel(4, 300).0;
@@ -139,9 +141,12 @@ fn no_lyrics_keep_the_cover_view_and_the_pill_says_so() {
 }
 
 #[test]
-fn the_lyrics_tab_stays_and_says_why() {
-    let scene = scene();
+fn lyrics_tab_retries_view_lifecycle_and_note_rules() {
+    let scene = scene(false);
+    let data = scene.ui.global::<LyricsData>();
     let np = scene.ui.global::<NowPlayingData>();
+
+    // The Lyrics tab stays and says why, with no Try again when none were found.
     np.set_tab(2);
     np.invoke_tab_selected(2);
     lyrics_on(&scene, SnapshotLyrics::None);
@@ -158,15 +163,8 @@ fn the_lyrics_tab_stays_and_says_why() {
         "none found is an answer: nothing to try again"
     );
     assert_eq!(np.get_tab(), 2);
-}
 
-#[test]
-fn a_failed_lookup_offers_try_again_in_the_tab_and_the_pill() {
-    let scene = scene();
-    let data = scene.ui.global::<LyricsData>();
-    let np = scene.ui.global::<NowPlayingData>();
-    np.set_tab(2);
-    np.invoke_tab_selected(2);
+    // A failed lookup offers Try again in both the tab and the pill, and after an outage too.
     lyrics_on(&scene, SnapshotLyrics::Failed);
     assert_eq!(data.get_state(), LyricsState::Error);
     assert!(!data.get_showing(), "the full view opened on a failure");
@@ -179,27 +177,18 @@ fn a_failed_lookup_offers_try_again_in_the_tab_and_the_pill() {
     press(&scene, "Retry lyrics");
     assert_eq!(asked.get(), 2, "the pill didn't ask again");
 
-    // LRCLIB down: the same offer, saying so.
     lyrics_on(&scene, SnapshotLyrics::Unavailable);
     assert_eq!(data.get_message(), "Lyrics are unavailable right now");
     press(&scene, "Try again");
     assert_eq!(asked.get(), 3, "Try again didn't ask after an outage");
-}
 
-#[test]
-fn a_song_with_lyrics_still_opens_the_view_and_keeps_it_through_a_lookup() {
-    let scene = scene();
-    let data = scene.ui.global::<LyricsData>();
-
-    // Asked for on a song with none, the view opens once a song has some.
+    // A song with lyrics still opens the view and keeps it open through a new song's lookup.
     lyrics_on(&scene, SnapshotLyrics::None);
     assert!(!data.get_showing());
     lyrics::show_for_snapshot(&scene.ctx, SnapshotLyrics::Synced);
     settle_in_frames(&scene);
     assert!(data.get_showing(), "synced lyrics didn't open the view");
 
-    // A new song's lookup keeps it open; one that finds nothing closes it, with no note: nobody
-    // pressed anything.
     lyrics::show_for_snapshot(&scene.ctx, SnapshotLyrics::Loading);
     settle_in_frames(&scene);
     assert!(data.get_showing(), "the view closed during a lookup");
@@ -217,15 +206,11 @@ fn a_song_with_lyrics_still_opens_the_view_and_keeps_it_through_a_lookup() {
     data.invoke_toggle_view();
     settle_in_frames(&scene);
     assert!(data.get_showing());
-}
 
-#[test]
-fn the_note_shows_for_a_press_and_never_on_its_own_for_a_later_song() {
-    let scene = scene();
-    let data = scene.ui.global::<LyricsData>();
-
-    // Pressed while the song is still looked up: the pill waits, and the lookup that finds
-    // nothing shows the note.
+    // The note shows for a press and never on its own for a later song.
+    data.set_full(false);
+    data.set_hint(false);
+    settle_in_frames(&scene);
     lyrics::show_for_snapshot(&scene.ctx, SnapshotLyrics::Loading);
     settle_in_frames(&scene);
     press(&scene, "Lyrics");

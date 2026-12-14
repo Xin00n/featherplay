@@ -19,6 +19,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -342,10 +343,7 @@ fn rested(ctx: &Rc<Ctx>, kind: ItemKind, id: &str) {
         return;
     }
     log!("read ahead: {}", key.what());
-    let request = ctx
-        .catalog
-        .runtime()
-        .spawn(read(ctx.catalog.source(), key.clone()));
+    let request = spawn(ctx, read(ctx.catalog.source(), key.clone()));
     KEPT_AHEAD.with(|k| k.borrow_mut().insert(key, request, now));
 }
 
@@ -358,9 +356,16 @@ fn take(ctx: &Ctx, key: Key) -> Option<Ahead> {
         && let Some(answer) = SHOWN.with(|s| s.borrow_mut().again(&key, now))
     {
         log!("{}: as it was left", key.what());
-        return Some(ctx.catalog.runtime().spawn(async move { answer }));
+        return Some(spawn(ctx, async move { answer }));
     }
     KEPT_AHEAD.with(|k| k.borrow_mut().take(&key, now))
+}
+
+/// `answer` on the runtime, boxed: one kind of task for the reads and the pages kept, so
+/// tokio's task code is compiled once for them.
+fn spawn(ctx: &Ctx, answer: impl Future<Output = Answer> + Send + 'static) -> Ahead {
+    let answer: Pin<Box<dyn Future<Output = Answer> + Send>> = Box::pin(answer);
+    ctx.catalog.runtime().spawn(answer)
 }
 
 /// The album read ahead, if it is: for `or_fetch` with `Answer::album`.

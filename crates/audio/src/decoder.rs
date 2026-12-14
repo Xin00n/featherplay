@@ -32,24 +32,87 @@ use std::time::Duration;
 use featherplay_core::sync::LockExt;
 use rodio::{ChannelCount, Sample, SampleRate};
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
-use symphonia::core::codecs::{CODEC_TYPE_NULL, CodecRegistry, Decoder as Codec, DecoderOptions};
+use symphonia::core::codecs::{
+    CODEC_TYPE_NULL, CODEC_TYPE_OPUS, CodecRegistry, Decoder as Codec, DecoderOptions,
+};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
+use symphonia::core::units::TimeBase;
 use symphonia::default::codecs::AacDecoder;
 
 use crate::media::Media;
-use crate::opus::OpusCodec;
+use crate::opus::OpusTrack;
 
-/// The decoders: symphonia's AAC one and ours for Opus, which symphonia 0.5 lacks.
+/// Symphonia's AAC decoder; Opus goes through `OpusTrack` directly without a planar copy.
 static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
     let mut codecs = CodecRegistry::new();
     codecs.register_all::<AacDecoder>();
-    codecs.register_all::<OpusCodec>();
     codecs
 });
+
+/// The active track decoder and its interleaved `f32` output buffer.
+enum TrackCodec {
+    Symphonia {
+        codec: Box<dyn Codec>,
+        buf: SampleBuffer<Sample>,
+    },
+    Opus(Box<OpusTrack>),
+}
+
+impl TrackCodec {
+    fn reset(&mut self) {
+        match self {
+            TrackCodec::Symphonia { codec, buf } => {
+                codec.reset();
+                buf.clear();
+            }
+            TrackCodec::Opus(opus) => opus.reset(),
+        }
+    }
+
+    fn time_base(&self) -> Option<TimeBase> {
+        match self {
+            TrackCodec::Symphonia { codec, .. } => codec.codec_params().time_base,
+            TrackCodec::Opus(opus) => opus.time_base(),
+        }
+    }
+
+    fn samples(&self) -> &[Sample] {
+        match self {
+            TrackCodec::Symphonia { buf, .. } => buf.samples(),
+            TrackCodec::Opus(opus) => opus.samples(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.samples().len()
+    }
+
+    /// Decodes `packet` into the interleaved buffer; returns decoded frames.
+    fn decode(&mut self, packet: &Packet) -> Result<usize, Error> {
+        match self {
+            TrackCodec::Symphonia { codec, buf } => {
+                let decoded = codec.decode(packet)?;
+                let frames = decoded.frames();
+                if frames == 0 {
+                    return Ok(0);
+                }
+                let spec = *decoded.spec();
+                if buf.capacity() < decoded.capacity() {
+                    *buf = SampleBuffer::new(decoded.capacity() as u64, spec);
+                }
+                if !interleave(buf, decoded) {
+                    return Err(Error::Unsupported("decoder: samples not in f32"));
+                }
+                Ok(frames)
+            }
+            TrackCodec::Opus(opus) => opus.decode(packet),
+        }
+    }
+}
 
 /// One reference of a `sidx`: where a fragment starts in the file and in time.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -171,23 +234,23 @@ pub(crate) struct Decoder {
     hint: Hint,
     layout: Layout,
     format: Box<dyn FormatReader>,
-    codec: Box<dyn Codec>,
+    codec: TrackCodec,
     track: u32,
-    buf: SampleBuffer<Sample>,
     idx: usize,
     channels: ChannelCount,
     rate: SampleRate,
     /// Samples still to drop after a seek, to land on the exact target.
     skip: u64,
-    /// Samples of `buf` to give: fewer than it holds in a WebM's last packet, whose end is
-    /// the encoder's padding.
+    /// Samples of the decoded buffer to give: fewer than it holds in a WebM's last packet,
+    /// whose end is the encoder's padding.
     stop: usize,
     /// Samples given since the start of the track (after `lead`), counting a seek's target.
     given: u64,
     /// The track's length in samples, when the file says (an MP4's edit list): the
     /// encoder's padding after it isn't given.
     length: Option<u64>,
-    /// A WebM's packet after the one in `buf`, read ahead: the last one ends with padding.
+    /// A WebM's packet after the one in the decoded buffer, read ahead: the last one ends
+    /// with padding.
     peeked: Option<Packet>,
     /// A seek went past the last packet: `next()` is `None` until the next seek.
     ended: bool,
@@ -242,33 +305,56 @@ impl Decoder {
             .ok_or("decoder: no supported audio track")?;
         let track_id = track.id;
         let pre_skip = crate::opus::pre_skip(&track.codec_params);
-        let mut codec = CODECS
-            .make(&track.codec_params, &DecoderOptions::default())
-            .map_err(|e| format!("decoder: {e}"))?;
-        // The first packet gives the real channel count and rate.
-        let buf = loop {
-            let packet = match format.next_packet() {
-                Ok(p) => p,
-                Err(e) => return Err(format!("decoder: no audio ({e})")),
-            };
-            if packet.track_id() != track_id {
-                continue;
-            }
-            match codec.decode(&packet) {
-                Ok(decoded) => {
-                    let spec = *decoded.spec();
-                    let mut buf = SampleBuffer::new(decoded.capacity() as u64, spec);
-                    if !interleave(&mut buf, decoded) {
-                        return Err("decoder: samples not in f32".into());
-                    }
-                    break buf;
+        let (codec, spec_channels, spec_rate) = if track.codec_params.codec == CODEC_TYPE_OPUS {
+            let mut opus =
+                OpusTrack::try_new(&track.codec_params).map_err(|e| format!("decoder: {e}"))?;
+            // Decode the first packet to verify the stream has audio and fill the buffer.
+            loop {
+                let packet = match format.next_packet() {
+                    Ok(p) => p,
+                    Err(e) => return Err(format!("decoder: no audio ({e})")),
+                };
+                if packet.track_id() != track_id {
+                    continue;
                 }
-                Err(Error::DecodeError(_)) => continue,
-                Err(e) => return Err(format!("decoder: {e}")),
+                match opus.decode(&packet) {
+                    Ok(_) => break,
+                    Err(Error::DecodeError(_)) => continue,
+                    Err(e) => return Err(format!("decoder: {e}")),
+                }
             }
+            let ch = opus.channels();
+            (TrackCodec::Opus(Box::new(opus)), ch, crate::opus::RATE)
+        } else {
+            let mut codec = CODECS
+                .make(&track.codec_params, &DecoderOptions::default())
+                .map_err(|e| format!("decoder: {e}"))?;
+            // The first packet gives the real channel count and rate.
+            let buf = loop {
+                let packet = match format.next_packet() {
+                    Ok(p) => p,
+                    Err(e) => return Err(format!("decoder: no audio ({e})")),
+                };
+                if packet.track_id() != track_id {
+                    continue;
+                }
+                match codec.decode(&packet) {
+                    Ok(decoded) => {
+                        let spec = *decoded.spec();
+                        let mut buf = SampleBuffer::new(decoded.capacity() as u64, spec);
+                        if !interleave(&mut buf, decoded) {
+                            return Err("decoder: samples not in f32".into());
+                        }
+                        break buf;
+                    }
+                    Err(Error::DecodeError(_)) => continue,
+                    Err(e) => return Err(format!("decoder: {e}")),
+                }
+            };
+            let ch = codec_channels(&*codec).unwrap_or(2);
+            let rate = codec.codec_params().sample_rate.unwrap_or(44_100);
+            (TrackCodec::Symphonia { codec, buf }, ch, rate)
         };
-        let spec_channels = codec_channels(&*codec).unwrap_or(2);
-        let spec_rate = codec.codec_params().sample_rate.unwrap_or(44_100);
         let channels = ChannelCount::new(spec_channels).ok_or("decoder: no channels")?;
         let rate = SampleRate::new(spec_rate).ok_or("decoder: no sample rate")?;
         let ch = u64::from(channels.get());
@@ -277,7 +363,7 @@ impl Decoder {
         let length = edit
             .and_then(|e| e.length())
             .map(|d| frames_in(d, spec_rate) * ch);
-        let stop = buf.len();
+        let stop = codec.len();
         Ok(Decoder {
             media,
             len,
@@ -286,7 +372,6 @@ impl Decoder {
             format,
             codec,
             track: track_id,
-            buf,
             idx: 0,
             channels,
             rate,
@@ -334,7 +419,6 @@ impl Decoder {
             None => to + lead,
         };
         self.codec.reset();
-        self.buf.clear();
         self.idx = 0;
         self.stop = 0;
         self.skip = 0;
@@ -358,7 +442,7 @@ impl Decoder {
             Err(e) => return Err(e.to_string()),
         };
         // The reader lands on the packet before the target; drop the samples up to it.
-        if let Some(tb) = self.codec.codec_params().time_base {
+        if let Some(tb) = self.codec.time_base() {
             let early =
                 Duration::from(tb.calc_time(seeked.required_ts.saturating_sub(seeked.actual_ts)));
             let frames = (early.as_secs_f64() * self.rate.get() as f64).round() as u64;
@@ -376,7 +460,6 @@ impl Decoder {
         self.format =
             reader(&self.media, &self.hint, 0, 0, self.len, false).map_err(|e| e.to_string())?;
         self.codec.reset();
-        self.buf.clear();
         self.idx = 0;
         self.stop = 0;
         self.peeked = None;
@@ -402,7 +485,7 @@ impl Decoder {
                     return Ok(());
                 }
             };
-            match self.codec.codec_params().time_base {
+            match self.codec.time_base() {
                 Some(tb) => frames_in(tb.calc_time(seeked.actual_ts).into(), rate),
                 None => from,
             }
@@ -432,23 +515,16 @@ impl Decoder {
         }
     }
 
-    /// Decodes the next packet into `buf`. `false` at the end or on an error.
+    /// Decodes the next packet into the codec's buffer. `false` at the end or on an error.
     fn refill(&mut self) -> bool {
         loop {
             let Some(packet) = self.next_packet() else {
                 return false;
             };
             match self.codec.decode(&packet) {
-                Ok(decoded) if decoded.frames() > 0 => {
-                    let spec = *decoded.spec();
-                    if self.buf.capacity() < decoded.capacity() {
-                        self.buf = SampleBuffer::new(decoded.capacity() as u64, spec);
-                    }
-                    if !interleave(&mut self.buf, decoded) {
-                        return false;
-                    }
+                Ok(frames) if frames > 0 => {
                     self.idx = 0;
-                    self.stop = self.buf.len();
+                    self.stop = self.codec.len();
                     if self.webm {
                         self.peeked = self.next_packet();
                         if self.peeked.is_none() {
@@ -493,7 +569,7 @@ impl Decoder {
             let from = self.idx;
             self.idx += n;
             self.given += n as u64;
-            return Some(&self.buf.samples()[from..from + n]);
+            return Some(&self.codec.samples()[from..from + n]);
         }
     }
 

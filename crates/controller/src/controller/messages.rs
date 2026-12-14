@@ -41,6 +41,8 @@ pub(super) enum Msg {
     Refreshed(Result<Option<String>, ApiError>),
     /// The link for the "may need an update" toast, and a newer release if one is out.
     Help(Option<updates::Help>, Option<updates::Release>),
+    /// Bringing the ListenBrainz listens in (`plays.rs`).
+    PastListens(super::PastListens),
     /// The Amuse endpoint started, or why not; the number is the start's (`start_amuse`).
     Amuse(
         u32,
@@ -51,6 +53,10 @@ pub(super) enum Msg {
 impl Controller {
     pub(super) fn message(&mut self, msg: Msg) {
         let input = match msg {
+            Msg::PastListens(p) => {
+                self.past_listens_news(p);
+                return;
+            }
             Msg::HelpersWait(id) => {
                 self.helpers_wait(&id);
                 return;
@@ -213,7 +219,9 @@ impl Controller {
                 return;
             }
             Msg::Scrobbled(sent) => {
-                self.scrobblers.sent(sent);
+                if let Some(refusal) = self.scrobblers.sent(sent) {
+                    self.key_refused(refusal);
+                }
                 return;
             }
             Msg::Radio(seed, result) => match result {
@@ -247,7 +255,7 @@ impl Controller {
                         // The queue's copy too, so a disliked track is passed over when it
                         // comes round, and the rating is saved with the session.
                         self.input(Input::SetLike(id.clone(), status));
-                        self.likes.insert(id, status);
+                        self.record_like(id, status);
                     }
                     Err(e) => {
                         log!("rate {} failed: {e}", id.0);

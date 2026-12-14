@@ -72,25 +72,60 @@ fn the_page_ends_at_the_panel_and_the_sidebar_folds_to_make_room() {
     );
     assert!(ui.get_page_width() >= theme.get_page_min_w());
 
-    // Closed, the sidebar is back at once, under the panel sliding away; opened again, it
-    // folds once the panel is in, with the page's one relayout.
+    // Closed, the sidebar unfolds and the page widens smoothly in lockstep with the panel
+    // sliding away; opened again, both fold/narrow smoothly without dipping below `page_min_w`.
     let full = 1100.0 - theme.get_sidebar_w();
+    let min_w = theme.get_page_min_w();
     let frame = ui.global::<Frame>();
     frame.set_queue_open(false);
-    let _ = frames(w, 1, |_| {});
-    assert_eq!(
-        ui.get_page_width(),
-        full,
-        "the sidebar didn't come back at once"
+    let mut closing = Vec::new();
+    let _ = frames(w, 120, |_| {
+        let pw = ui.get_page_width();
+        let gap = ui.get_panel_x() - (ui.get_page_x() + pw);
+        assert!(gap.abs() < 0.01, "gap/overlap while closing: {gap}");
+        assert!(
+            pw >= min_w - 0.01,
+            "page dipped below page-min-w while closing: {pw} < {min_w}"
+        );
+        closing.push(pw);
+    });
+    assert!(
+        closing.windows(2).all(|p| p[1] >= p[0] - 0.01),
+        "page didn't widen monotonically while closing at 1100 px: {closing:?}"
     );
-    let _ = frames(w, 120, |_| {});
+    assert!(
+        closing.iter().any(|&p| p > beside + 1.0 && p < full - 1.0),
+        "page snapped instead of widening smoothly at 1100 px: {closing:?}"
+    );
+    assert!(
+        (closing[closing.len() - 1] - full).abs() < 0.01,
+        "sidebar didn't return to full width after closing: got {}, expected {full}",
+        closing[closing.len() - 1]
+    );
+
     frame.set_queue_open(true);
-    let mut widths = Vec::new();
-    let _ = frames(w, 120, |_| widths.push(ui.get_page_width()));
-    widths.dedup();
-    assert_eq!(
-        widths,
-        [full, beside],
-        "the page didn't keep its width through the slide, then make room once"
+    let mut opening = Vec::new();
+    let _ = frames(w, 120, |_| {
+        let pw = ui.get_page_width();
+        let gap = ui.get_panel_x() - (ui.get_page_x() + pw);
+        assert!(gap.abs() < 0.01, "gap/overlap while opening: {gap}");
+        assert!(
+            pw >= min_w - 0.01,
+            "page dipped below page-min-w while opening: {pw} < {min_w}"
+        );
+        opening.push(pw);
+    });
+    assert!(
+        opening.windows(2).all(|p| p[1] <= p[0] + 0.01),
+        "page didn't narrow monotonically while opening at 1100 px: {opening:?}"
+    );
+    assert!(
+        opening.iter().any(|&p| p < full - 1.0 && p > beside + 1.0),
+        "page snapped instead of narrowing smoothly at 1100 px: {opening:?}"
+    );
+    assert!(
+        (opening[opening.len() - 1] - beside).abs() < 0.01,
+        "page didn't settle at beside width after opening: got {}, expected {beside}",
+        opening[opening.len() - 1]
     );
 }

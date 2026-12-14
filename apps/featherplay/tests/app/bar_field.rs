@@ -78,7 +78,7 @@ fn the_bar_sits_on_the_field_while_a_song_plays_and_is_flat_with_nothing_playing
         scene.theme(dark);
         support::settle_in_frames(&scene);
         idle(&scene, 30);
-        let library = strip(&support::frame(&scene), &scene);
+        let library = strip(&support::shown(&scene), &scene);
         let field = from_bank(&scene).expect("no bank while a song plays");
         assert!(
             apart(&library, &field) <= 3,
@@ -90,7 +90,7 @@ fn the_bar_sits_on_the_field_while_a_song_plays_and_is_flat_with_nothing_playing
             "dark={dark}: the field looks like the flat colour"
         );
         support::show(&scene, "now-playing");
-        let now_playing = strip(&support::frame(&scene), &scene);
+        let now_playing = strip(&support::shown(&scene), &scene);
         assert!(
             apart(&now_playing, &library) <= 2,
             "dark={dark}: the bar changed on Now playing, {} levels",
@@ -102,7 +102,7 @@ fn the_bar_sits_on_the_field_while_a_song_plays_and_is_flat_with_nothing_playing
     scene.play_track(true, 0).expect("nothing playing");
     support::settle_in_frames(&scene);
     idle(&scene, 120);
-    let s = strip(&support::frame(&scene), &scene);
+    let s = strip(&support::shown(&scene), &scene);
     assert!(
         apart(&s, &flat(&scene)) <= 1,
         "with nothing playing the bar isn't its flat colour"
@@ -120,7 +120,7 @@ fn the_bar_never_shows_its_flat_colour_for_a_frame() {
         for i in 0..40 {
             std::thread::sleep(std::time::Duration::from_millis(4));
             step(&scene);
-            let s = strip(&support::frame(&scene), &scene);
+            let s = strip(&support::shown(&scene), &scene);
             let field =
                 from_bank(&scene).unwrap_or_else(|| panic!("{name}: frame {i} has no bank"));
             assert!(
@@ -157,7 +157,7 @@ fn the_up_next_card_is_the_fields_mean_toned_as_the_bar_is() {
         scene.theme(dark);
         support::settle_in_frames(&scene);
         idle(&scene, 30);
-        let shown = image::imageops::crop_imm(&support::frame(&scene), x, top as u32 + 2, 200, 3)
+        let shown = image::imageops::crop_imm(&support::shown(&scene), x, top as u32 + 2, 200, 3)
             .to_image();
         let ground = scene.ui.global::<LyricsData>().get_ink().ground;
         let [r, g, b] = support::on_field(&scene, [ground.red(), ground.green(), ground.blue()]);
@@ -183,7 +183,7 @@ fn scroll(scene: &Scene, at: LogicalPosition) -> Vec<f64> {
                     wheel_run(ui.window(), at, 2, notches)
                         .into_iter()
                         .filter(|f| f.damaged > 0)
-                        .map(|f| f.cpu),
+                        .map(|f| f.cpu()),
                 );
             }
         }
@@ -213,7 +213,7 @@ fn ticks(scene: &Scene, n: u32) -> (Vec<f64>, Vec<u64>) {
     });
     let shown: Vec<_> = made.iter().step_by(2).collect();
     (
-        shown.iter().map(|f| f.cpu).collect(),
+        shown.iter().map(|f| f.cpu()).collect(),
         shown.iter().map(|f| f.damaged).collect(),
     )
 }
@@ -227,11 +227,10 @@ fn song_change(scene: &Scene, track: usize) -> Vec<f64> {
     })
     .into_iter()
     .filter(|f| f.damaged > 0)
-    .map(|f| f.cpu)
+    .map(|f| f.cpu())
     .collect()
 }
 
-#[allow(clippy::print_stdout)]
 fn measure(w: u32, h: u32, scale: f32) {
     let scene = scene_at(w, h, scale, "home", false);
     support::long_home(&scene.ui, 12, 12);

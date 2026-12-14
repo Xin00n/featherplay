@@ -1,13 +1,14 @@
 // Settings' Window section, by topic: Start and close (starting when the user signs in,
-// closing, the tray), Look and language (the appearance, the language, the accent and its
-// custom colour), Performance (what draws the window, Windows only), Notifications and hints (notifications, tooltips, the search's
+// closing, the tray), Look and language (the appearance, the title bar and the window's
+// background on Windows, the language, the accent and its custom colour), Performance (what draws the window, Windows only), Notifications and hints (notifications, tooltips, the search's
 // suggestions), Keyboard (the shortcuts, the global hotkeys and the quick search's key); and
 // the Home group after it.
-import { Theme, Appearance } from "../../theme.slint";
-import { Body, KeyReveal, TextLink } from "../../parts.slint";
+import { Theme, Appearance, Curves } from "../../theme.slint";
+import { Frame } from "../../nav.slint";
+import { Body, KeyReveal, TextLink, Pill } from "../../parts.slint";
 import { Chips } from "../content.slint";
-import { SettingId, SettingKey, SettingsData, SettingsDialog, SettingsSearch } from "data.slint";
-import { ExpanderBody, ExpandSwitch, Field, Group, DropdownRow, RowButton, Rows, SettingRow, Topic, ToggleRow } from "rows.slint";
+import { SettingId, SettingKey, SettingsData, SettingsDialog, SettingsSearch, ThemeCard } from "data.slint";
+import { ExpandRow, ExpanderBody, ExpandSwitch, Field, Group, DropdownRow, Rows, Segmented, SettingRow, Switch, Topic, ToggleRow } from "rows.slint";
 import { QuickKeyRows } from "quick_key.slint";
 
 // An accent: a dot of its colour, ringed in `text1` when it's the one picked.
@@ -35,10 +36,206 @@ component Swatch inherits Rectangle {
         height: 22px;
         border-radius: self.height / 2;
         background: root.colour;
+        border-width: 1px;
+        border-color: Theme.over(0.141, 0.094);
+        transform-scale: ta.pressed ? 0.9 : (ta.has-hover && Theme.moving ? 1.08 : 1.0);
+        animate transform-scale {
+            duration: ta.pressed ? Theme.t-press : (ta.has-hover ? Theme.t-hover : Theme.t-release);
+            easing: ta.pressed ? Curves.ease-out : (ta.has-hover ? Curves.ease-out : Curves.release);
+        }
+    }
+    // A tab stop: Enter picks it; the ring shows when Tab brought the keys, not after a click.
+    property <bool> ring;
+    key-reveal := KeyReveal { }
+    focus := FocusScope {
+        focus-gained(reason) => {
+            root.ring = reason == FocusReason.tab-navigation;
+            if root.ring {
+                key-reveal.show();
+            }
+        }
+        focus-lost => { root.ring = false; }
+        key-pressed(e) => {
+            if e.text == Key.Return {
+                root.ring = true;
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
     }
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            focus.focus();
+            root.ring = false;
+            root.clicked();
+        }
+    }
+    Rectangle {
+        visible: focus.has-focus && root.ring;
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: self.height / 2;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
+}
+
+// A small window in a theme's colours: the sidebar, the page, a card with two lines of text
+// and the accent. On the Theme row's head (small) and its gallery.
+component ThemeTile inherits Rectangle {
+    in property <ThemeCard> theme;
+    border-radius: Theme.r-m;
+    clip: true;
+    background: root.theme.ground;
+    Rectangle {
+        x: 0;
+        width: root.width * 0.22;
+        background: root.theme.sidebar;
+    }
+    Rectangle {
+        x: root.width * 0.29;
+        y: root.height * 0.16;
+        width: root.width * 0.64;
+        height: root.height * 0.68;
+        border-radius: Theme.r-s;
+        background: root.theme.card;
+        Rectangle {
+            x: parent.width * 0.11;
+            y: parent.height * 0.2;
+            width: parent.width * 0.6;
+            height: max(2px, parent.height * 0.09);
+            border-radius: self.height / 2;
+            background: root.theme.text;
+        }
+        Rectangle {
+            x: parent.width * 0.11;
+            y: parent.height * 0.42;
+            width: parent.width * 0.36;
+            height: max(2px, parent.height * 0.09);
+            border-radius: self.height / 2;
+            background: root.theme.text.transparentize(0.45);
+        }
+        Rectangle {
+            width: max(4px, parent.height * 0.23);
+            height: self.width;
+            x: parent.width - self.width * 1.8;
+            y: parent.height - self.height * 1.8;
+            border-radius: self.height / 2;
+            background: root.theme.accent;
+        }
+    }
+    Rectangle {
+        border-radius: Theme.r-m;
+        border-width: 1px;
+        border-color: Theme.card-edge;
+    }
+}
+
+// A colour theme in the Theme row's gallery: its tile and its short name on one line ("Mocha"),
+// ringed in `text1` when it's the one picked. A tab stop: Enter picks it, and the accent ring
+// shows when Tab brought the keys.
+component ThemeChoice inherits Rectangle {
+    in property <ThemeCard> theme;
+    in property <bool> selected;
+    callback clicked();
+    width: 104px;
+    height: 60px + 4px + 20px;
+    accessible-role: radio-button;
+    accessible-label: root.theme.name;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    property <bool> ring;
+    // First among its children: the keys reach it before anything nested.
+    key-reveal := KeyReveal { }
+    focus := FocusScope {
+        focus-gained(reason) => {
+            root.ring = reason == FocusReason.tab-navigation;
+            if root.ring {
+                key-reveal.show();
+            }
+        }
+        focus-lost => { root.ring = false; }
+        key-pressed(e) => {
+            if e.text == Key.Return {
+                root.ring = true;
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    tile := ThemeTile {
+        y: 0;
+        height: 60px;
+        theme: root.theme;
+    }
+    // The pick's ring, outside the tile, and the hover's.
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: tile.width + 6px;
+        height: tile.height + 6px;
+        border-radius: Theme.r-m + 3px;
+        border-width: root.selected || root.ring ? 2px : (ta.has-hover ? 1px : 0px);
+        border-color: root.ring ? Theme.accent : root.selected ? Theme.text1 : Theme.hairline;
+    }
+    Body {
+        y: tile.height + 4px;
+        width: root.width;
+        height: 20px;
+        text: root.theme.label;
+        font-size: Theme.t-meta;
+        font-weight: root.selected ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        color: root.selected ? Theme.text1 : Theme.text2;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus.focus();
+            root.ring = false;
+            root.clicked();
+        }
+    }
+}
+
+// The Theme row's gallery, as many to a line as the row has room for. Opened, it scrolls
+// into view once it has unfolded (`reveal`), above the floating player bar: Tab skips a
+// tile the bar hides, so the keys reach every tile from the row's button.
+component ThemeChoices inherits Rectangle {
+    public function reveal() {
+        later.running = true;
+    }
+    key-reveal := KeyReveal { }
+    later := Timer {
+        interval: Theme.t-expand + 20ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            key-reveal.show();
+        }
+    }
+    property <length> step-x: 104px + Theme.s3;
+    property <length> step-y: 84px + Theme.s3;
+    property <int> per-line: max(1, floor((root.width + Theme.s3) / root.step-x));
+    property <int> lines: ceil(SettingsData.colour-themes.length / root.per-line);
+    preferred-width: SettingsData.colour-themes.length * root.step-x - Theme.s3;
+    min-width: 104px;
+    preferred-height: root.lines * root.step-y - Theme.s3;
+    min-height: self.preferred-height;
+    for theme[i] in SettingsData.colour-themes: ThemeChoice {
+        x: mod(i, root.per-line) * root.step-x;
+        y: floor(i / root.per-line) * root.step-y;
+        theme: theme;
+        selected: SettingsData.colour-theme == i;
+        clicked => { SettingsData.pick-colour-theme(i); }
     }
 }
 
@@ -125,6 +322,11 @@ component HueSlider inherits Rectangle {
         background: oklch(0.65, 0.16, root.hue);
         border-width: 2px;
         border-color: Theme.text1;
+        transform-scale: ta.pressed ? 1.12 : (ta.has-hover && Theme.moving ? 1.06 : 1.0);
+        animate transform-scale {
+            duration: ta.pressed ? Theme.t-press : Theme.t-hover;
+            easing: Curves.ease-out;
+        }
     }
     Rectangle {
         visible: focus.has-focus;
@@ -138,7 +340,8 @@ component HueSlider inherits Rectangle {
     }
 }
 
-// The Accent row's choices: "From the cover", the colours, and the custom colour. In a row
+// The Accent row's choices: "From the theme" while a colour theme is on, "From the cover",
+// the colours, and the custom colour. In a row
 // too narrow for them on one line (a narrow window), the colours go on a line of their own
 // under the chip. Worked out when the width changes, not bound to it, so the row's height
 // feeds nothing back into its width.
@@ -159,13 +362,16 @@ component AccentChoices inherits Rectangle {
     max-width: root.line-w;
     preferred-height: root.two-lines ? 36px + Theme.s2 + 32px : 36px;
     min-height: self.preferred-height;
+    // "From the theme" (`Accent::Theme`, after the custom colour in `Accent::ALL`) comes first
+    // while a colour theme is on, which has an accent of its own.
+    property <int> from-theme: SettingsData.accents.length + 2;
     chip := Chips {
         x: 0;
         y: 0;
         width: min(self.preferred-width, root.width);
-        labels: [@tr("From the cover")];
-        active: SettingsData.accent == 0 ? 0 : -1;
-        selected => { SettingsData.pick-accent(0); }
+        labels: Theme.themed ? [@tr("From the theme"), @tr("From the cover")] : [@tr("From the cover")];
+        active: Theme.themed ? (SettingsData.accent == root.from-theme ? 0 : (SettingsData.accent == 0 ? 1 : -1)) : (SettingsData.accent == 0 ? 0 : -1);
+        selected(i) => { SettingsData.pick-accent(Theme.themed && i == 0 ? root.from-theme : 0); }
     }
     property <length> swatches-x: root.two-lines ? 0px : chip.preferred-width + Theme.s2;
     property <length> swatches-y: root.two-lines ? 36px + Theme.s2 : 2px;
@@ -217,19 +423,16 @@ component CustomPicker inherits VerticalLayout {
             text <=> SettingsData.custom-hex;
             label: @tr("Colour code");
             placeholder: "#4390EE";
+            edited => { SettingsData.custom-error = ""; }
             committed(t) => { SettingsData.custom-hex-entered(t); }
         }
     }
-    if SettingsData.custom-error != "": Body {
-        text: SettingsData.custom-error;
+    // The refusal, or else the note: one line, so one `if` (each is a component of its own in
+    // the exe).
+    if SettingsData.custom-error != "" || root.note != "": Body {
+        text: SettingsData.custom-error != "" ? SettingsData.custom-error : root.note;
         font-size: Theme.t-meta;
-        color: Theme.text1;
-        wrap: word-wrap;
-    }
-    if SettingsData.custom-error == "" && root.note != "": Body {
-        text: root.note;
-        font-size: Theme.t-meta;
-        color: Theme.text2;
+        color: SettingsData.custom-error != "" ? Theme.error : Theme.text2;
         wrap: word-wrap;
     }
 }
@@ -255,6 +458,7 @@ component HotkeyRow inherits Rectangle {
         text <=> root.text;
         placeholder: root.placeholder;
         label: @tr("{} hotkey", root.label);
+        edited => { SettingsData.hotkeys-error = ""; }
         committed(t) => { SettingsData.hotkey-edited(root.index, t); }
     }
 }
@@ -264,56 +468,59 @@ export global HomeRows {
     out property <int> found: (SettingsSearch.hit(SettingId.home-shortcuts).hidden ? 0 : 1) + (SettingsSearch.hit(SettingId.shortcut-suggestions).hidden ? 0 : 1) + (SettingsSearch.hit(SettingId.forget-suggestions).hidden ? 0 : 1);
 }
 
-// Draw with's status line: a dot and what draws the window now, in the detail's style;
-// the dot is green while it draws as chosen; after a fallback it takes the error tone (the
-// theme has no amber) and "Why?" follows.
-component DrawingStatus inherits Rectangle {
-    property <bool> fell-back: SettingsData.drawing-fallback && !SettingsData.processor-draws;
-    height: max(line.preferred-height, root.fell-back ? 24px : 0px);
+// A status line under a row's detail (Draw with's, Background's): a dot, then the line in the
+// detail's style, and a link after it when there is one. The dot is green while all is well
+// and takes the error tone (the theme has no amber) when something fell back or is off.
+component LinkStatus inherits Rectangle {
+    in property <string> text;
+    in property <bool> error;
+    // The link's text, "" for none; `expands` when it opens and closes a detail.
+    in property <string> link;
+    in property <bool> expands;
+    in property <bool> expanded;
+    callback link-clicked();
+    height: max(line.preferred-height, root.link != "" ? 24px : 0px);
+    property <length> dot-y: (root.height - 6px) / 2 + 1px;
+    Rectangle {
+        x: -2px;
+        y: root.dot-y - 2px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: (root.error ? Theme.error : Theme.ok).transparentize(0.74);
+    }
     Rectangle {
         x: 0;
         // On the middle of the lower-case letters, a little under the line's middle.
-        y: (root.height - self.height) / 2 + 1px;
+        y: root.dot-y;
         width: 6px;
         height: 6px;
         border-radius: 3px;
-        background: root.fell-back ? Theme.error : Theme.ok;
+        background: root.error ? Theme.error : Theme.ok;
     }
     HorizontalLayout {
-        x: 12px;
-        width: root.width - 12px;
+        x: 13px;
+        width: root.width - 13px;
         spacing: Theme.s2;
         alignment: start;
         line := Text {
             horizontal-stretch: 1;
             max-width: self.preferred-width;
             vertical-alignment: center;
-            text: root.fell-back
-                // Status under Draw with: the graphics card couldn't start.
-                ? @tr("Drawing with the processor for now: the graphics card couldn't be used.")
-                : !SettingsData.gpu-drawing && SettingsData.drawing-adapter == ""
-                // Status under Draw with: the processor draws the window, name unknown.
-                ? @tr("Drawing with the processor")
-                : !SettingsData.gpu-drawing
-                // Status under Draw with: {} is the processor's name.
-                ? @tr("Drawing with the processor · {}", SettingsData.drawing-adapter)
-                : SettingsData.drawing-adapter == ""
-                // Status under Draw with: the graphics card, name unknown.
-                ? @tr("Drawing with the graphics card")
-                // Status under Draw with: {} is the graphics card's name.
-                : @tr("Drawing with the graphics card · {}", SettingsData.drawing-adapter);
+            text: root.text;
             font-size: Theme.t-meta;
             color: Rows.detail;
+            wrap: no-wrap;
             overflow: elide;
         }
-        if root.fell-back: TextLink {
+        if root.link != "": TextLink {
             reveal: true;
-            text: @tr("Why?");
+            text: root.link;
             font-size: Theme.t-meta;
             font-weight: 400;
-            expands: true;
-            expanded: SettingsData.drawing-why;
-            clicked => { SettingsData.drawing-why = !SettingsData.drawing-why; }
+            expands: root.expands;
+            expanded: root.expanded;
+            clicked => { root.link-clicked(); }
         }
     }
 }
@@ -324,11 +531,14 @@ export component WindowSection inherits Group {
     title: @tr("Window");
     section: 6;
     found: !SettingsSearch.active || SettingsSearch.counts[6] > HomeRows.found;
+    // The colour theme picked, for the Theme row's head and Appearance's line.
+    property <ThemeCard> theme-card: SettingsData.colour-themes[SettingsData.colour-theme];
+    property <string> theme-name: root.theme-card.name;
     if root.made >= 4: VerticalLayout {
         // What happens when the app starts, then what happens when it's closed.
         Topic {
             heading: @tr("Start and close");
-            topic: 16;
+            topic: 17;
             SettingRow {
                 divider: false;
                 label: SettingsData.on-windows ? @tr("Start when you sign in to Windows") : @tr("Start when you log in");
@@ -382,13 +592,21 @@ export component WindowSection inherits Group {
         // Appearance: the desktop draws the title bar elsewhere.
         Topic {
             heading: @tr("Look and language");
-            topic: 17;
+            topic: 18;
+            // Under a colour theme, Appearance says what it applies to instead of showing a
+            // control that does nothing; its choice is kept for the Default theme.
             SettingRow {
                 divider: false;
                 label: @tr("Appearance");
                 search: SettingId.appearance;
-                detail: SettingsData.on-windows ? @tr("System follows Windows' light or dark mode.") : @tr("System follows your desktop's light or dark mode.");
-                Chips {
+                detail: Theme.themed
+                    ? (Theme.dark
+                        // {} is the colour theme's name, as "Catppuccin Mocha".
+                        ? @tr("{} is a dark theme. Appearance applies to the Default theme.", root.theme-name)
+                        // {} is the colour theme's name, as "Catppuccin Latte".
+                        : @tr("{} is a light theme. Appearance applies to the Default theme.", root.theme-name))
+                    : SettingsData.on-windows ? @tr("System follows Windows' light or dark mode.") : @tr("System follows your desktop's light or dark mode.");
+                if !Theme.themed: Segmented {
                     labels: [@tr("appearance" => "Dark"), @tr("appearance" => "Light"), @tr("appearance" => "System")];
                     active: SettingsData.appearance == Appearance.dark ? 0 : (SettingsData.appearance == Appearance.light ? 1 : 2);
                     selected(i) => {
@@ -396,31 +614,200 @@ export component WindowSection inherits Group {
                     }
                 }
             }
+            // The colour theme: an expander, the whole row opening and closing the gallery,
+            // with the current theme's tile and name on the right.
+            ExpandRow {
+                label: @tr("Theme");
+                // The button's name for a screen reader: the row's, and what's picked.
+                accessible-name: @tr("Theme: {}", root.theme-name);
+                search: SettingId.colour-theme;
+                detail: @tr("Every colour in the window. Default follows Appearance; the others bring their own light or dark.");
+                open: themes.open;
+                clicked => {
+                    themes.flip();
+                    if themes.open {
+                        gallery.reveal();
+                    }
+                }
+                key-focused => {
+                    if themes.open {
+                        gallery.reveal();
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ThemeTile {
+                        width: 40px;
+                        height: 24px;
+                        theme: root.theme-card;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Body {
+                        text: root.theme-name;
+                        font-weight: 500;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+            }
+            themes := ExpanderBody {
+                search: SettingId.colour-theme;
+                VerticalLayout {
+                    padding-top: Theme.s1;
+                    padding-bottom: Theme.s2;
+                    spacing: Theme.s2;
+                    gallery := ThemeChoices { }
+                    // Your own themes: one quiet line. A TOML file each in the themes folder,
+                    // read again when Settings opens, the window comes back, or on Reload
+                    // (offered once a file is there).
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        alignment: LayoutAlignment.start;
+                        Body {
+                            text: @tr("Your own themes are files in a folder.");
+                            font-size: Theme.t-meta;
+                            color: Theme.text2;
+                            vertical-alignment: center;
+                        }
+                        TextLink {
+                            reveal: true;
+                            text: @tr("Open themes folder");
+                            font-size: Theme.t-meta;
+                            clicked => { SettingsData.open-themes-folder(); }
+                        }
+                        if SettingsData.theme-files: TextLink {
+                            reveal: true;
+                            text: @tr("Reload");
+                            font-size: Theme.t-meta;
+                            clicked => { SettingsData.reload-themes(); }
+                        }
+                    }
+                    // A theme file's problem as one line; Why? shows the whole list.
+                    if SettingsData.theme-note != "": HorizontalLayout {
+                        spacing: Theme.s2;
+                        alignment: LayoutAlignment.start;
+                        Body {
+                            text: SettingsData.theme-note;
+                            font-size: Theme.t-meta;
+                            color: SettingsData.theme-note-error ? Theme.error : Theme.text2;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if SettingsData.theme-why != "": TextLink {
+                            reveal: true;
+                            text: @tr("Why?");
+                            font-size: Theme.t-meta;
+                            expands: true;
+                            expanded: SettingsData.theme-why-open;
+                            clicked => { SettingsData.theme-why-open = !SettingsData.theme-why-open; }
+                        }
+                    }
+                    if SettingsData.theme-note != "" && SettingsData.theme-why != "" && SettingsData.theme-why-open: Body {
+                        text: SettingsData.theme-why;
+                        font-size: Theme.t-meta;
+                        color: Theme.text2;
+                        wrap: word-wrap;
+                    }
+                }
+            }
             if SettingsData.on-windows: SettingRow {
                 label: @tr("Title bar");
                 search: SettingId.title-bar;
                 detail: @tr("Integrated puts search, Back and the window buttons in one row. System is the plain bar Windows draws.");
-                Chips {
+                Segmented {
                     labels: [@tr("title bar" => "Integrated"), @tr("title bar" => "System")];
                     active: SettingsData.system-title-bar ? 1 : 0;
                     selected(i) => { SettingsData.toggled(SettingKey.system-title-bar, i == 1); }
                 }
             }
-            if SettingsData.offer-languages: SettingRow {
+            // The window's background: Solid, or a system backdrop under the window's frame
+            // and the page's layer (`Theme.page-layer`), switched live. Windows 11 22H2 and
+            // later only.
+            if SettingsData.offer-backdrop: Rectangle {
+                min-height: backdrop-row.min-height;
+                preferred-height: backdrop-row.preferred-height;
+                backdrop-row := SettingRow {
+                    width: parent.width;
+                    height: parent.height;
+                    label: @tr("Background");
+                    search: SettingId.backdrop;
+                    detail: Theme.themed ? @tr("Mica tints the window with your wallpaper, Mica Alt more strongly. Off while a theme is on: themes draw their own colours.")
+                        : @tr("Mica tints the window with your wallpaper, Mica Alt more strongly.");
+                    under-h: SettingsData.transparency-off ? off.gap + off.height : 0px;
+                    Segmented {
+                        labels: [@tr("background" => "Solid"), @tr("background" => "Mica"), @tr("background" => "Mica Alt")];
+                        active: SettingsData.backdrop;
+                        enabled: !Theme.themed;
+                        selected(i) => { SettingsData.pick-backdrop(i); }
+                    }
+                }
+                // Picked, while Windows' Transparency effects are off: what shows instead, and
+                // the link to Windows' Colors page, where the setting is.
+                off := LinkStatus {
+                    property <length> gap: 7px;
+                    x: 0;
+                    y: backdrop-row.under-y + self.gap;
+                    width: backdrop-row.label-w;
+                    visible: SettingsData.transparency-off && !backdrop-row.hidden;
+                    error: true;
+                    // Status under Background: Windows draws no backdrop while its Transparency
+                    // effects are off.
+                    text: @tr("Solid for now: transparency effects are off in Windows.");
+                    link: @tr("Open Windows settings");
+                    link-clicked => { SettingsData.open-colour-settings(); }
+                }
+            }
+            if SettingsData.on-windows: ToggleRow {
+                label: @tr("Frosted glass");
+                search: SettingId.frosted-glass;
+                detail: Frame.contrast && SettingsData.frosted-glass
+                    ? @tr("Solid for now: a contrast theme is on in Windows.")
+                    : !SettingsData.gpu-drawing && SettingsData.frosted-glass
+                        ? @tr("Solid for now: needs graphics card drawing.")
+                        : @tr("Translucent blur on the player bar, menus, toasts, mini player and quick search.");
+                detail-error: (Frame.contrast || !SettingsData.gpu-drawing) && SettingsData.frosted-glass;
+                key: SettingKey.frosted-glass;
+                checked: SettingsData.frosted-glass;
+            }
+            // On every system: draws only with the desktop's animation effects on
+            // (`Theme.motion`); the choice is kept while they're off.
+            SettingRow {
+                label: @tr("Player bar visualizer");
+                search: SettingId.bar-visualizer;
+                detail: Theme.motion ? @tr("Moves along the foot of the player bar while music plays.")
+                    : SettingsData.on-windows ? @tr("Off while Windows' animation effects are off; your choice comes back with them.")
+                    : @tr("Off while your desktop's animations are off; your choice comes back with them.");
+                Segmented {
+                    labels: [@tr("visualizer" => "Off"), @tr("visualizer" => "Bars"), @tr("visualizer" => "Line")];
+                    active: SettingsData.bar-visualizer;
+                    selected(i) => { SettingsData.pick-bar-visualizer(i); }
+                }
+            }
+            SettingRow {
+                label: @tr("Card size");
+                search: SettingId.card-size;
+                detail: @tr("How large cards are in Library, Search and discographies.");
+                Segmented {
+                    labels: [@tr("card size" => "Compact"), @tr("card size" => "Standard"), @tr("card size" => "Large")];
+                    active: SettingsData.card-size;
+                    selected(i) => { SettingsData.pick-card-size(i); }
+                }
+            }
+            if SettingsData.offer-languages: DropdownRow {
                 label: @tr("Language");
                 search: SettingId.language;
                 detail: SettingsData.on-windows ? @tr("System follows Windows' display language when featherplay has it, and English otherwise.")
                     : @tr("System follows your system's language when featherplay has it, and English otherwise.");
-                Chips {
-                    labels: SettingsData.language-names;
-                    active: SettingsData.language;
-                    selected(i) => { SettingsData.pick-language(i); }
-                }
+                choices: SettingsData.language-names;
+                selected: SettingsData.language;
             }
             SettingRow {
                 label: @tr("Accent");
                 search: SettingId.accent;
-                detail: @tr("From the cover takes the colour of the song that's playing, and a plain grey when the art has none.");
+                detail: Theme.themed ? @tr("From the theme takes the colour theme's own. From the cover takes the colour of the song that's playing, and a plain grey when the art has none.")
+                    : @tr("From the cover takes the colour of the song that's playing, and a plain grey when the art has none.");
                 AccentChoices { }
             }
             if SettingsData.accent == SettingsData.accents.length + 1 && !SettingsSearch.hit(SettingId.accent).hidden: CustomPicker { }
@@ -429,7 +816,7 @@ export component WindowSection inherits Group {
         // live. Windows only: the Linux build draws with the processor.
         if SettingsData.on-windows: Topic {
             heading: @tr("Performance");
-            topic: 18;
+            topic: 19;
             Rectangle {
                 min-height: draw-with.min-height;
                 preferred-height: draw-with.preferred-height;
@@ -441,7 +828,7 @@ export component WindowSection inherits Group {
                     search: SettingId.draw-with;
                     detail: @tr("Graphics card scrolls and animates most smoothly. Processor uses less memory.");
                     under-h: status.gap + status.height;
-                    Chips {
+                    Segmented {
                         labels: [@tr("draw with" => "Graphics card"), @tr("draw with" => "Processor")];
                         active: SettingsData.processor-draws ? 1 : 0;
                         selected(i) => { SettingsData.toggled(SettingKey.drawing, i == 1); }
@@ -449,12 +836,32 @@ export component WindowSection inherits Group {
                 }
                 // What draws the window now, as its last surface was made (kept while the
                 // window is hidden), under the row's detail.
-                status := DrawingStatus {
+                status := LinkStatus {
                     property <length> gap: 7px;
+                    property <bool> fell-back: SettingsData.drawing-fallback && !SettingsData.processor-draws;
                     x: 0;
                     y: draw-with.under-y + self.gap;
                     width: draw-with.label-w;
                     visible: !draw-with.hidden;
+                    error: self.fell-back;
+                    text: self.fell-back
+                        // Status under Draw with: the graphics card couldn't start.
+                        ? @tr("Drawing with the processor for now: the graphics card couldn't be used.")
+                        : !SettingsData.gpu-drawing && SettingsData.drawing-adapter == ""
+                        // Status under Draw with: the processor draws the window, name unknown.
+                        ? @tr("Drawing with the processor")
+                        : !SettingsData.gpu-drawing
+                        // Status under Draw with: {} is the processor's name.
+                        ? @tr("Drawing with the processor · {}", SettingsData.drawing-adapter)
+                        : SettingsData.drawing-adapter == ""
+                        // Status under Draw with: the graphics card, name unknown.
+                        ? @tr("Drawing with the graphics card")
+                        // Status under Draw with: {} is the graphics card's name.
+                        : @tr("Drawing with the graphics card · {}", SettingsData.drawing-adapter);
+                    link: self.fell-back ? @tr("Why?") : "";
+                    expands: true;
+                    expanded: SettingsData.drawing-why;
+                    link-clicked => { SettingsData.drawing-why = !SettingsData.drawing-why; }
                 }
             }
             // The fallback's "Why?": the detail on a card as wide as the row's text.
@@ -466,7 +873,7 @@ export component WindowSection inherits Group {
                     width: draw-with.label-w;
                     height: parent.height - Theme.s4;
                     border-radius: Theme.r-m;
-                    background: Theme.card;
+                    background: Theme.page-card;
                     border-width: 1px;
                     border-color: Theme.card-edge;
                     why := Body {
@@ -485,7 +892,7 @@ export component WindowSection inherits Group {
         }
         Topic {
             heading: @tr("Notifications and hints");
-            topic: 19;
+            topic: 20;
             if SettingsData.has-notifications: ToggleRow {
                 divider: false;
                 label: @tr("Track notifications");
@@ -512,13 +919,14 @@ export component WindowSection inherits Group {
         }
         Topic {
             heading: @tr("Keyboard");
-            topic: 20;
+            topic: 21;
             SettingRow {
                 divider: false;
                 label: @tr("Keyboard shortcuts");
                 search: SettingId.shortcuts;
                 detail: @tr("Play, skip, search and move around without the mouse.");
-                RowButton {
+                Pill {
+                    height: 32px;
                     label: @tr("Show shortcuts");
                     clicked => { SettingsData.open-dialog(SettingsDialog.shortcuts); }
                 }
@@ -565,7 +973,7 @@ export component WindowSection inherits Group {
                         if SettingsData.hotkeys-error != "": Body {
                             text: SettingsData.hotkeys-error;
                             font-size: Theme.t-meta;
-                            color: Theme.text1;
+                            color: Theme.error;
                             overflow: clip;
                             wrap: word-wrap;
                         }
@@ -586,7 +994,7 @@ export component HomeSection inherits Group {
     section: 6;
     found: !SettingsSearch.active || HomeRows.found > 0;
     if root.made >= 4: Topic {
-        topic: 21;
+        topic: 22;
         ToggleRow {
             divider: false;
             label: @tr("Shortcuts");
@@ -606,7 +1014,8 @@ export component HomeSection inherits Group {
             label: @tr("Forget suggestions");
             search: SettingId.forget-suggestions;
             detail: @tr("Clears what Shortcuts learned from your plays. Your pins stay.");
-            RowButton {
+            Pill {
+                height: 32px;
                 label: @tr("Forget");
                 clicked => { SettingsData.forget-suggestions(); }
             }

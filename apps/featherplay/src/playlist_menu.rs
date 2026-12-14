@@ -79,12 +79,6 @@ pub fn kind(id: &str, owned: bool) -> PlaylistKind {
     }
 }
 
-/// The playlist's link on music.youtube.com, as Share gives it there.
-pub fn link(id: &str) -> String {
-    let bare = featherplay_ytm::convert::bare_playlist_id(id);
-    format!("https://music.youtube.com/playlist?list={bare}")
-}
-
 /// What a toast says when a write didn't go through: what failed (`failed`, a sentence:
 /// "Couldn't delete “Mix”."), then what to do.
 pub fn failure_text(failed: &str, e: &ApiError) -> String {
@@ -135,7 +129,9 @@ pub fn init(ctx: &Rc<Ctx>) {
             Kind::Playlist => kind(&id, owned),
         });
         menu.set_pinned(sidebar::is_pinned(entry, &id));
-        menu.set_link(link(&id).into());
+        // Each kind its own: an album's or an artist's page isn't a playlist.
+        let to = crate::share::item(menu.get_item().kind, &id);
+        menu.set_link(featherplay_controller::link::share_link(&to).into());
     });
     let c = ctx.clone();
     menu.on_open_item(move |id| {
@@ -467,17 +463,32 @@ enum Change {
     Gone(PlaylistId),
 }
 
-/// After a write: the sidebar's list again, and the page if it shows a playlist (a renamed
-/// one shows its new name; a deleted or removed one is gone, so Home instead).
+/// After a write: the sidebar's list again, Library › Playlists if it shows, and the page if
+/// it shows a playlist (a renamed one shows its new name). A deleted or removed one is gone:
+/// its page leaves Back and Forward, and if it shows, the window goes back to the page
+/// before it (Library › Playlists when it was opened from there, so the next one can go
+/// too), or Home with none. Any other page stays.
 fn changed(ctx: &Rc<Ctx>, change: Change) {
     if let Change::Gone(gone) = &change {
         sidebar::forget_made(&gone.0);
+        crate::saves::removed_elsewhere(&gone.0);
     }
     sidebar::load_playlists(ctx);
-    match (ctx.current_page(), change) {
-        (Page::Playlist { id }, Change::Gone(gone)) if id == gone => ctx.navigate(Page::Home),
-        (Page::Playlist { .. }, Change::Renamed) => ctx.show_current(),
-        _ => {}
+    crate::pages::library::changed(ctx, crate::router::LibraryTab::Playlists);
+    match change {
+        Change::Gone(gone) => {
+            // Pages name a playlist with or without the `VL` of its browse id.
+            let bare = featherplay_ytm::convert::bare_playlist_id(&gone.0);
+            let browse = featherplay_ytm::convert::browse_playlist_id(bare);
+            for id in [bare.to_string(), browse] {
+                ctx.drop_page(&Page::Playlist { id: PlaylistId(id) });
+            }
+        }
+        Change::Renamed => {
+            if matches!(ctx.current_page(), Page::Playlist { .. }) {
+                ctx.show_current();
+            }
+        }
     }
 }
 
@@ -535,15 +546,6 @@ mod tests {
         for (id, owned, want) in cases {
             assert_eq!(kind(id, owned), want, "{id}, owned: {owned}");
         }
-    }
-
-    #[test]
-    fn the_link_is_the_bare_id_on_music_youtube_com() {
-        assert_eq!(
-            link("VLPLabc"),
-            "https://music.youtube.com/playlist?list=PLabc"
-        );
-        assert_eq!(link("LM"), "https://music.youtube.com/playlist?list=LM");
     }
 
     #[test]

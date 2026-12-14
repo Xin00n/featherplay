@@ -149,6 +149,42 @@ function bindReplica(root: HTMLElement, player: Player) {
     else delete root.dataset.sheet;
     setAll(root, '[data-act="queue"]', (el) => el.setAttribute("aria-pressed", String(open)));
   };
+  // The sidebar's toggle (sidebar_toggle.slint) folds the sidebar to its icon rail and back, the
+  // page gliding with its edge while data-side-slide is set (replica.css); at once with reduced
+  // motion. Under wide-min (1100 px), where the rail is the window's, it opens the full sidebar
+  // over the page instead (data-side-over), which a page picked or a click elsewhere closes.
+  const forcedRail = () => root.clientWidth > 0 && root.clientWidth < 1100;
+  let slideEnd = 0;
+  const slide = () => {
+    clearTimeout(slideEnd);
+    if (reduced()) delete root.dataset.sideSlide;
+    else {
+      root.dataset.sideSlide = "";
+      slideEnd = window.setTimeout(() => delete root.dataset.sideSlide, 320);
+    }
+  };
+  const labelToggle = () => {
+    const folded = forcedRail() ? root.dataset.sideOver !== "true" : root.dataset.rail === "true";
+    setAll(root, '[data-act="sidebar"]', (el) => el.setAttribute("aria-label", folded ? "Expand sidebar" : "Collapse sidebar"));
+  };
+  const toggleSidebar = () => {
+    slide();
+    if (forcedRail()) root.dataset.sideOver = String(root.dataset.sideOver !== "true");
+    else root.dataset.rail = String(root.dataset.rail !== "true");
+    labelToggle();
+  };
+  const closeOver = () => {
+    if (root.dataset.sideOver !== "true") return;
+    slide();
+    delete root.dataset.sideOver;
+    labelToggle();
+  };
+  if ("ResizeObserver" in window) {
+    new ResizeObserver(() => {
+      if (!forcedRail()) delete root.dataset.sideOver;
+      labelToggle();
+    }).observe(root);
+  }
   const lines = $<HTMLOListElement>(root, "[data-lines]")!;
   // The side panel's Lyrics tab: the same lines on a card, following the song on their own.
   const sideLines = $<HTMLOListElement>(root, "[data-side-lines]");
@@ -285,6 +321,7 @@ function bindReplica(root: HTMLElement, player: Player) {
   // --- What the visitor does ---------------------------------------------------------
   root.addEventListener("click", (e) => {
     const target = (e.target as Element).closest<HTMLElement>("[data-play], [data-act], [data-page], [data-tab], [data-chip], .line");
+    if (!(e.target as Element).closest('.sidebar, [data-act="sidebar"]')) closeOver();
     if (!target || !root.contains(target)) return;
     // A click on a control with a tooltip hides the tooltip until the pointer leaves.
     const tipped = target.closest<HTMLElement>(".fp-tipped");
@@ -300,6 +337,7 @@ function bindReplica(root: HTMLElement, player: Player) {
       return;
     }
     if (target.dataset.page) {
+      closeOver();
       player.show(target.dataset.page as View);
       return;
     }
@@ -326,6 +364,9 @@ function bindReplica(root: HTMLElement, player: Player) {
         break;
       case "back":
         player.back();
+        break;
+      case "sidebar":
+        toggleSidebar();
         break;
       case "nowplaying":
         if (isNowView(s.view)) player.back();

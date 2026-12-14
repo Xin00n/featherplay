@@ -2,10 +2,13 @@
 // Generic building blocks stay in parts.slint; these are the page-level ones.
 // The skeletons are in `content/skeletons.slint` and the card grid in `content/grid.slint`.
 import { Theme, Curves, Icons } from "../theme.slint";
-import { TrackRow, CardItem, ItemKind, Icon, Display, Body, Cover, CoverPlay, IconButton, Pill, HoverIntent, Bands, Refused } from "../parts.slint";
+import { TrackRow, CardItem, ItemKind, Icon, Display, Body, Cover, CoverPlay, IconButton, Pill, HoverIntent, Bands, Refused, RowsShown, ShownRows, SongList } from "../parts.slint";
+import { ListView } from "../list_view.slint";
+import { SongMenu } from "../song_menu.slint";
 import { Nav, PageKind } from "../nav.slint";
+import { BarTip } from "../bar_tip.slint";
 
-export { CardLine, Grid, CardGrid } from "content/grid.slint";
+export { CardLine, Grid, CardGrid, CardList } from "content/grid.slint";
 import { HeaderSizes } from "content/header_sizes.slint";
 import { KeyRing } from "content/key_ring.slint";
 export { KeyRing } from "content/key_ring.slint";
@@ -40,7 +43,7 @@ export global StateIcons {
 // alpha there cost a 4K playlist frame ~1.3 ms (an `opacity` would also draw it through a layer).
 export component TopScrim inherits Rectangle {
     in property <length> scrolled;
-    property <color> ink: Theme.ground.transparentize(1 - clamp(root.scrolled / Theme.top-bar-h, 0, 1));
+    property <color> ink: Theme.solid-ground.transparentize(1 - clamp(root.scrolled / Theme.top-bar-h, 0, 1));
     y: 0;
     height: Theme.top-bar-h + Theme.s4;
     Rectangle {
@@ -136,12 +139,17 @@ export component EmptyState inherits Rectangle {
             color: Theme.text2;
             wrap: word-wrap;
         }
-        if root.action != "": Rectangle { height: Theme.s2; }
-        if root.action != "": HorizontalLayout {
-            alignment: start;
-            Pill {
-                label: root.action;
-                clicked => { root.action-clicked(); }
+        // The gap and the button under one `if`: one sub-component, not two. Its own spacing
+        // is the column's, so they sit where two siblings would.
+        if root.action != "": VerticalLayout {
+            spacing: Theme.s2;
+            Rectangle { height: Theme.s2; }
+            HorizontalLayout {
+                alignment: start;
+                Pill {
+                    label: root.action;
+                    clicked => { root.action-clicked(); }
+                }
             }
         }
     }
@@ -149,7 +157,7 @@ export component EmptyState inherits Rectangle {
 
 // A faint, still row of what a gated page will list: a cover and two lines, at `fade` of
 // the skeleton's ink (through the colours, not `opacity`, which would draw it in a layer).
-component GhostRow inherits Rectangle {
+export component GhostRow inherits Rectangle {
     in property <length> title-w;
     in property <length> line-w;
     in property <float> fade: 1.0;
@@ -197,24 +205,27 @@ export component AccountGate inherits Rectangle {
     height: lay.preferred-height;
     lay := VerticalLayout {
         alignment: start;
-        if root.glyph != "": HorizontalLayout {
-            alignment: start;
-            Rectangle {
-                width: 56px;
-                height: 56px;
-                border-radius: Theme.r-l;
-                background: Theme.panel;
-                border-width: 1px;
-                border-color: Theme.card-edge;
-                Icon {
-                    width: 26px;
-                    height: 26px;
-                    commands: root.glyph;
-                    stroke: Theme.text2;
+        // The tile and the gap under it, under one `if`.
+        if root.glyph != "": VerticalLayout {
+            HorizontalLayout {
+                alignment: start;
+                Rectangle {
+                    width: 56px;
+                    height: 56px;
+                    border-radius: Theme.r-l;
+                    background: Theme.page-card;
+                    border-width: 1px;
+                    border-color: Theme.card-edge;
+                    Icon {
+                        width: 26px;
+                        height: 26px;
+                        commands: root.glyph;
+                        stroke: Theme.text2;
+                    }
                 }
             }
+            Rectangle { height: Theme.s4; }
         }
-        if root.glyph != "": Rectangle { height: Theme.s4; }
         Display {
             text: root.title;
             font-size: Theme.t-display-xs;
@@ -240,11 +251,13 @@ export component AccountGate inherits Rectangle {
                 clicked => { Nav.go(PageKind.explore); }
             }
         }
-        if root.ghost: Rectangle { height: Theme.s6; }
-        // Each row a step fainter, down into the ground.
-        if root.ghost: GhostRow { title-w: 220px; line-w: 140px; fade: 0.85; }
-        if root.ghost: GhostRow { title-w: 180px; line-w: 140px; fade: 0.5; }
-        if root.ghost: GhostRow { title-w: 250px; line-w: 100px; fade: 0.3; }
+        // The gap, then each row a step fainter, down into the ground: under one `if`.
+        if root.ghost: VerticalLayout {
+            Rectangle { height: Theme.s6; }
+            GhostRow { title-w: 220px; line-w: 140px; fade: 0.85; }
+            GhostRow { title-w: 180px; line-w: 140px; fade: 0.5; }
+            GhostRow { title-w: 250px; line-w: 100px; fade: 0.3; }
+        }
     }
 }
 
@@ -283,7 +296,14 @@ export component SongListRow inherits Rectangle {
     // on hover in the duration's place, the ⋯ beside it, and the title takes the room.
     property <bool> narrow: root.width < 520px;
     property <length> right-w: root.narrow ? 100px : 156px;
-    property <bool> heart-shown: root.hovered || (root.track.liked && root.show-liked && !root.narrow);
+    property <bool> heart-kept: root.track.liked && root.show-liked && !root.narrow;
+    property <bool> heart-shown: root.hovered || root.heart-kept;
+    // The heart and the ⋯ fade in and out with the hover, as the row's tile and the album rows'
+    // buttons do. They're made only while they show or fade, and only the hover eases: a liked
+    // row's heart is there at once, also in a row the list reuses for another song as it scrolls.
+    property <float> tools: root.hovered ? 1 : 0;
+    animate tools { duration: Theme.t-hover; easing: Curves.ease-hover; }
+    property <float> heart: root.heart-kept ? 1 : root.tools;
     property <length> text-x: 8px + Theme.row-cover + 12px;
     // The album column starts where it does in every list. A row without a duration (an
     // artist's top songs) moves the heart into the duration's slot and gives the room it
@@ -297,7 +317,6 @@ export component SongListRow inherits Rectangle {
     property <bool> refused: Refused.changes >= 0 && Refused.has(root.track.id);
     property <float> alpha: root.refused ? 0.45 : 1.0;
     height: Theme.row-h;
-    border-radius: Theme.r-m;
     HoverIntent {
         hovered: root.hovered && !root.track.playing;
         pressed: ta.pressed || cover-play.pressed;
@@ -306,140 +325,188 @@ export component SongListRow inherits Rectangle {
     // The playing row rests on a light tile; hover and press show over it.
     // Animated as a private property: a root animating a public one is copied into each use.
     property <brush> ground: root.lifted || root.copy ? transparent : root.track.selected ? Theme.state-on(true, ta.pressed, root.hovered) : root.track.playing && !ta.pressed && !root.hovered ? Theme.playing-row : Theme.state(ta.pressed, root.hovered);
-    animate ground { duration: Theme.t-hover; }
-    background: root.ground;
-    opacity: root.lifted ? 0.35 : 1;
+    animate ground { duration: Theme.t-hover; easing: Curves.ease-hover; }
     accessible-role: list-item;
     accessible-label: root.track.title + ", " + root.track.artist;
     accessible-item-selectable: root.pickable;
     accessible-item-selected: root.pickable && root.track.selected;
     accessible-description: root.refused ? @tr("YouTube won't play this song in featherplay right now") : "";
-    // Under the touch area, so the play button inside it draws over the art.
-    Cover {
-        x: 8px;
-        y: (parent.height - self.height) / 2;
-        width: Theme.row-cover;
-        height: Theme.row-cover;
-        radius: Theme.r-s;
-        source: root.track.cover;
-    }
-    ta := TouchArea {
-        mouse-cursor: root.drag-active ? MouseCursor.grabbing : MouseCursor.pointer;
-        double-clicked => { root.activated(); }
-        // As Up next's rows (`QueueRow`): the pointer moved 4 px from the press drags. The
-        // pointer goes in window coordinates: the list may scroll under it, and reuse this
-        // row for another song meanwhile.
-        moved => {
-            if root.pickable && self.pressed && (root.dragged || abs(self.mouse-y - self.pressed-y) > Theme.s1) {
-                root.dragged = true;
-                root.drag(self.absolute-position.y + self.mouse-y, self.pressed-y);
-            }
-        }
-        pointer-event(e) => {
-            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
-                root.menu-requested(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y, root.absolute-position.y + self.mouse-y);
-            }
-            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
-                if root.dragged {
-                    root.dragged = false;
-                    root.drop();
-                } else if root.pickable && self.has-hover {
-                    root.picked(e.modifiers.control, e.modifiers.shift);
-                }
-            }
-            if e.kind == PointerEventKind.cancel && root.dragged {
-                root.dragged = false;
-                root.drag-cancelled();
-            }
-        }
-        // Inside the touch area, so hovering the buttons keeps the row hovered. The current
-        // track's cover rests under a deep veil with the playing mark; hovering a cover
-        // shows play (pause on the current track), and clicking it plays as a double-click.
-        cover-play := CoverPlay {
+    // The tile and all on it, dimmed while the row is lifted in a drag. The opacity sits here,
+    // not on the root: Slint copies a component whose root has one into each place it's used,
+    // and this row is used in seven.
+    Rectangle {
+        border-radius: Theme.r-m;
+        background: root.ground;
+        opacity: root.lifted ? 0.35 : 1;
+        // Under the touch area, so the play button inside it draws over the art.
+        Cover {
             x: 8px;
             y: (parent.height - self.height) / 2;
             width: Theme.row-cover;
             height: Theme.row-cover;
-            current: root.track.playing;
-            title: root.track.title;
-            play => { root.activated(); }
-            right-clicked(x, y) => { root.menu-requested(x, y, y); }
+            radius: Theme.r-s;
+            source: root.track.cover;
         }
-        if root.heart-shown: IconButton {
-            x: root.narrow ? parent.width - 90px : parent.width - 140px + root.duration-w;
-            y: (parent.height - self.height) / 2;
-            icon: Icons.heart;
-            label: root.track.liked ? @tr("Remove like") : @tr("Like");
-            filled: root.track.liked;
-            tint: root.track.liked ? Theme.text1 : Theme.text2;
-            clicked => { root.like-clicked(); }
-        }
-        if root.hovered: IconButton {
-            x: parent.width - 44px;
-            y: (parent.height - self.height) / 2;
-            icon: Icons.more;
-            label: @tr("More");
-            filled: true;
-            clicked => {
-                root.menu-requested(self.absolute-position.x + self.width - 4px, self.absolute-position.y + self.height, root.absolute-position.y);
+        ta := TouchArea {
+            mouse-cursor: root.drag-active ? MouseCursor.grabbing : MouseCursor.pointer;
+            double-clicked => { root.activated(); }
+            // As Up next's rows (`QueueRow`): the pointer moved 4 px from the press drags. The
+            // pointer goes in window coordinates: the list may scroll under it, and reuse this
+            // row for another song meanwhile.
+            moved => {
+                if root.pickable && self.pressed && (root.dragged || abs(self.mouse-y - self.pressed-y) > Theme.s1) {
+                    root.dragged = true;
+                    root.drag(self.absolute-position.y + self.mouse-y, self.pressed-y);
+                }
+            }
+            pointer-event(e) => {
+                if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                    root.menu-requested(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y, root.absolute-position.y + self.mouse-y);
+                }
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                    if root.dragged {
+                        root.dragged = false;
+                        root.drop();
+                    } else if root.pickable && self.has-hover {
+                        root.picked(e.modifiers.control, e.modifiers.shift);
+                    }
+                }
+                if e.kind == PointerEventKind.cancel && root.dragged {
+                    root.dragged = false;
+                    root.drag-cancelled();
+                }
+            }
+            // Inside the touch area, so hovering the buttons keeps the row hovered. The current
+            // track's cover rests under a deep veil with the playing mark; hovering a cover
+            // shows play (pause on the current track), and clicking it plays as a double-click.
+            cover-play := CoverPlay {
+                x: 8px;
+                y: (parent.height - self.height) / 2;
+                width: Theme.row-cover;
+                height: Theme.row-cover;
+                current: root.track.playing;
+                title: root.track.title;
+                play => { root.activated(); }
+                right-clicked(x, y) => { root.menu-requested(x, y, y); }
+            }
+            if root.heart > 0: IconButton {
+                x: root.narrow ? parent.width - 90px : parent.width - 140px + root.duration-w;
+                y: (parent.height - self.height) / 2;
+                icon: Icons.heart;
+                label: root.track.liked ? @tr("Remove like") : @tr("Like");
+                filled: root.track.liked;
+                tint: root.track.liked ? Theme.text1 : Theme.text2;
+                enabled: root.heart-shown;
+                fade: root.heart;
+                clicked => { root.like-clicked(); }
+            }
+            if root.tools > 0: IconButton {
+                x: parent.width - 44px;
+                y: (parent.height - self.height) / 2;
+                icon: Icons.more;
+                label: @tr("More");
+                filled: true;
+                enabled: root.hovered;
+                fade: root.tools;
+                clicked => {
+                    root.menu-requested(self.absolute-position.x + self.width - 4px, self.absolute-position.y + self.height, root.absolute-position.y);
+                }
             }
         }
-    }
-    VerticalLayout {
-        x: root.text-x;
-        width: parent.width - self.x - root.right-w - root.album-col - (root.album-col > 0 ? 16px : 0px);
-        alignment: center;
-        spacing: 1px;
-        Body {
-            text: root.track.title;
-            font-weight: 600;
-            color: Theme.text1.transparentize(1 - root.alpha);
+        VerticalLayout {
+            x: root.text-x;
+            width: parent.width - self.x - root.right-w - root.album-col - (root.album-col > 0 ? 16px : 0px);
+            alignment: center;
+            spacing: 1px;
+            Body {
+                text: root.track.title;
+                font-weight: 600;
+                color: Theme.text1.transparentize(1 - root.alpha);
+            }
+            Body {
+                property <bool> why: root.refused && root.hovered;
+                text: self.why ? @tr("YouTube won't play this song in featherplay right now") : root.track.artist;
+                font-size: Theme.t-meta;
+                color: self.why ? Theme.text2 : Theme.text2.transparentize(1 - root.alpha);
+            }
         }
-        Body {
-            property <bool> why: root.refused && root.hovered;
-            text: self.why ? @tr("YouTube won't play this song in featherplay right now") : root.track.artist;
-            font-size: Theme.t-meta;
-            color: self.why ? Theme.text2 : Theme.text2.transparentize(1 - root.alpha);
-        }
-    }
-    if root.album-w > 0: Rectangle {
-        x: root.album-x;
-        width: root.album-w;
-        height: parent.height;
-        // The link's width, a property read twice on purpose (the touch area's width and
-        // `enabled`, first there, so a constant after it can't fold the read away). Read once,
-        // Slint 1.19's compiler inlines it into the row's item geometry, which the renderer asks
-        // for on every frame: the album would be measured each frame of a scroll, and its drawn
-        // line broken and its "…" shaped again after each measure.
-        property <length> link-w: min(self.width, album.preferred-width);
-        album := Body {
-            x: 0;
-            width: parent.width;
+        if root.album-w > 0: Rectangle {
+            x: root.album-x;
+            width: root.album-w;
             height: parent.height;
-            text: root.track.album;
-            color: (album-ta.has-hover ? Theme.text1 : Theme.text2).transparentize(1 - root.alpha);
+            // The link's width, a property read twice on purpose (the touch area's width and
+            // `enabled`, first there, so a constant after it can't fold the read away). Read once,
+            // Slint 1.19's compiler inlines it into the row's item geometry, which the renderer asks
+            // for on every frame: the album would be measured each frame of a scroll, and its drawn
+            // line broken and its "…" shaped again after each measure.
+            property <length> link-w: min(self.width, album.preferred-width);
+            album := Body {
+                x: 0;
+                width: parent.width;
+                height: parent.height;
+                text: root.track.album;
+                color: (album-ta.has-hover ? Theme.text1 : Theme.text2).transparentize(1 - root.alpha);
+                vertical-alignment: center;
+            }
+            // Only the text itself is a link.
+            album-ta := TouchArea {
+                x: 0;
+                width: parent.link-w;
+                height: 24px;
+                enabled: parent.link-w > 0 && root.track.album-id != "";
+                mouse-cursor: self.enabled ? pointer : default;
+                clicked => { Nav.open-album(root.track.album-id); }
+            }
+        }
+        Body {
+            x: parent.width - 92px;
+            width: 44px;
+            height: parent.height;
+            // Narrow, the heart takes its place while it shows.
+            visible: !(root.narrow && root.heart-shown) && !root.badged;
+            text: root.track.duration;
+            color: Theme.text2.transparentize(1 - root.alpha);
+            horizontal-alignment: right;
             vertical-alignment: center;
         }
-        // Only the text itself is a link.
-        album-ta := TouchArea {
-            x: 0;
-            width: parent.link-w;
-            height: 24px;
-            enabled: parent.link-w > 0 && root.track.album-id != "";
-            mouse-cursor: self.enabled ? pointer : default;
-            clicked => { Nav.open-album(root.track.album-id); }
-        }
     }
-    Body {
-        x: parent.width - 92px;
-        width: 44px;
-        height: parent.height;
-        // Narrow, the heart takes its place while it shows.
-        visible: !(root.narrow && root.heart-shown) && !root.badged;
-        text: root.track.duration;
-        color: Theme.text2.transparentize(1 - root.alpha);
-        horizontal-alignment: right;
-        vertical-alignment: center;
+}
+
+// A page's song rows (Library's Liked and Songs, Search's songs), in a list that fills its
+// parent: `top` above the first row, room after the last to scroll past the floating bar,
+// the rows on screen told to `ShownRows` as `list`. A row's click plays from it, its heart
+// likes it, its menu is the song menu. One component for every such page, not a copy each.
+export component SongRows inherits Rectangle {
+    in property <[TrackRow]> rows;
+    in property <SongList> list;
+    in property <length> top;
+    in property <bool> show-liked: true;
+    property <length> pad: Theme.pad-for(root.width);
+    // Plays the rows from `i`.
+    callback play(int);
+    callback like(int);
+    // Row `i` was made (Library asks for its cover then).
+    callback made(int);
+    RowsShown {
+        list: root.list;
+        first: ShownRows.first(-songs.content-y, root.top, Theme.row-h);
+        last: ShownRows.last(-songs.content-y, root.top, Theme.row-h, songs.visible-height - Theme.bar-clear, root.rows.length);
+    }
+    songs := ListView {
+        for t[i] in root.rows: Rectangle {
+            height: Theme.row-h + (i == 0 ? root.top : 0px) + (i == root.rows.length - 1 ? Theme.page-end : 0px);
+            init => { root.made(i); }
+            SongListRow {
+                x: root.pad - 8px;
+                y: i == 0 ? root.top : 0px;
+                width: parent.width - 2 * root.pad + 16px;
+                track: t;
+                show-liked: root.show-liked;
+                activated => { root.play(i); }
+                like-clicked => { root.like(i); }
+                menu-requested(x, y, top) => { SongMenu.show(t, x, y, top); }
+            }
+        }
     }
 }
 
@@ -466,6 +533,9 @@ export component Chips inherits Rectangle {
     property <length> natural: full.preferred-width;
     property <length> pad: Theme.s4 + 2px;
     property <float> scale: 1;
+    // The least width that shows every label whole: their padding at its narrowest, `s2` a
+    // side. What sits beside the chips can make way below it (Library's card size).
+    out property <length> whole-width: root.natural - root.n * 2 * (Theme.s4 + 2px - Theme.s2);
     function fit() {
         let labels = root.natural - root.gaps - root.n * 2 * (Theme.s4 + 2px);
         if root.n == 0 || root.natural <= root.width {
@@ -530,11 +600,74 @@ export component Chips inherits Rectangle {
                 width: parent.width - 2 * root.pad;
                 text: label;
                 font-weight: 600;
+                // With its fill, not before it.
                 color: parent.on ? Theme.on-solid : Theme.text2;
+                animate color { duration: Theme.t-hover; }
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
         }
+    }
+}
+
+// Save to library, in an album's or someone else's playlist's header: a 40 px round
+// bookmark that fills once saved, with the bar's tip above it saying what a click does.
+export component SaveButton inherits Rectangle {
+    in property <bool> saved;
+    callback clicked();
+    width: 40px;
+    height: 40px;
+    btn := IconButton {
+        width: 40px;
+        height: 40px;
+        icon: root.saved ? Icons.bookmark-filled : Icons.bookmark;
+        filled: root.saved;
+        label: root.saved ? @tr("Remove from library") : @tr("Save to library");
+        tint: Theme.text1;
+        clicked => {
+            tip.dismiss();
+            root.clicked();
+        }
+    }
+    tip := BarTip {
+        over: btn.hovered;
+        name: btn.label;
+    }
+}
+
+// Subscribe, after an artist's Radio: tonal; subscribed, a hairline ring with a tick and no
+// fill, as wide as Subscribe so nothing beside it moves. Its tip then says a click
+// unsubscribes.
+export component SubscribePill inherits Rectangle {
+    in property <bool> subscribed;
+    callback clicked();
+    width: pill.width;
+    height: 40px;
+    // Only measured: the pill is as wide as the wider of its two looks.
+    on-text := Body {
+        visible: false;
+        text: @tr("Subscribed");
+        font-weight: 600;
+    }
+    off-text := Body {
+        visible: false;
+        text: @tr("Subscribe");
+        font-weight: 600;
+    }
+    pill := Pill {
+        width: max(16px + 18px + 8px + on-text.preferred-width, 20px + off-text.preferred-width) + 20px;
+        label: root.subscribed ? on-text.text : off-text.text;
+        icon: root.subscribed ? Icons.tick : "";
+        icon-filled: false;
+        ring: root.subscribed;
+        clicked => {
+            tip.dismiss();
+            root.clicked();
+        }
+    }
+    tip := BarTip {
+        over: pill.hovered && root.subscribed;
+        name: @tr("Unsubscribe");
     }
 }
 
@@ -572,6 +705,14 @@ export component CollectionHeader inherits Rectangle {
     in property <bool> more-enabled: true;
     // Changing this opens the ⋯'s menu as a click does (`--snapshot`, tests).
     in property <int> more-asked;
+    // Save to library before the ⋯ (`SaveButton`), and whether it's saved.
+    in property <bool> save: false;
+    in property <bool> saved: false;
+    // Subscribe after the secondary button (`SubscribePill`), and whether it's on.
+    in property <bool> subscribe: false;
+    in property <bool> subscribed: false;
+    callback save-clicked();
+    callback subscribe-clicked();
     callback byline-clicked();
     callback primary-clicked();
     callback secondary-clicked();
@@ -642,7 +783,8 @@ export component CollectionHeader inherits Rectangle {
         drop-shadow-offset-y: 8px;
         drop-shadow-color: Theme.cover-shadow;
     }
-    if root.liked-tile: Rectangle {
+    Rectangle {
+        visible: root.liked-tile;
         x: root.pad;
         y: root.top;
         width: root.cover-size;
@@ -660,7 +802,8 @@ export component CollectionHeader inherits Rectangle {
             stroke: transparent;
         }
     }
-    if root.kind != "": Body {
+    Body {
+        visible: root.kind != "";
         x: root.text-x;
         y: root.title-y - 20px;
         width: root.text-w;
@@ -683,7 +826,8 @@ export component CollectionHeader inherits Rectangle {
         max-lines: 2;
         vertical-alignment: center;
     }
-    if root.byline != "": Rectangle {
+    Rectangle {
+        visible: root.byline != "";
         x: root.text-x;
         y: root.byline-y;
         width: root.text-w;
@@ -726,19 +870,32 @@ export component CollectionHeader inherits Rectangle {
         height: 40px;
         spacing: Theme.s2;
         alignment: start;
-        if root.actions && root.plays: Pill {
-            label: root.primary;
-            icon: Icons.play;
-            solid: true;
-            enabled: root.enabled;
-            clicked => { root.primary-clicked(); }
+        // Play and the secondary button under one `if`, with the row's spacing between them.
+        if root.actions && root.plays: HorizontalLayout {
+            spacing: Theme.s2;
+            Pill {
+                label: root.primary;
+                icon: Icons.play;
+                solid: true;
+                enabled: root.enabled;
+                clicked => { root.primary-clicked(); }
+            }
+            // No secondary button where it's empty (a podcast's page has no radio).
+            if root.secondary != "": Pill {
+                label: root.secondary;
+                icon: root.secondary-icon;
+                icon-filled: false;
+                enabled: root.enabled;
+                clicked => { root.secondary-clicked(); }
+            }
         }
-        if root.actions && root.plays && root.secondary != "": Pill {
-            label: root.secondary;
-            icon: root.secondary-icon;
-            icon-filled: false;
-            enabled: root.enabled;
-            clicked => { root.secondary-clicked(); }
+        if root.actions && root.subscribe: SubscribePill {
+            subscribed: root.subscribed;
+            clicked => { root.subscribe-clicked(); }
+        }
+        if root.actions && root.save: SaveButton {
+            saved: root.saved;
+            clicked => { root.save-clicked(); }
         }
         more-btn := IconButton {
             visible: root.more && root.actions;

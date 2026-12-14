@@ -310,3 +310,111 @@ pub fn account_changed(_ctx: &Rc<Ctx>, _signed_in: bool) {}
 fn text(s: &str) -> String {
     s.trim().replace("\r\n", "\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release() -> Release {
+        Release {
+            version: "9.2.0".into(),
+            url: "https://github.com/candygoogy/featherplay/releases/tag/v9.2.0".into(),
+            assets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_version_row_says_what_the_last_check_found() {
+        let now = updates::now_unix();
+        // (case, the updater's state, the row's line, its pill)
+        type Case = (
+            &'static str,
+            fn(&mut Status, u64),
+            &'static str,
+            &'static str,
+        );
+        let cases: [Case; 9] = [
+            ("never checked", |_, _| {}, "", "Check for updates"),
+            (
+                "checked 20 s ago",
+                |s, now| s.stamp.answered = now - 20,
+                "Up to date. Checked just now.",
+                "Check for updates",
+            ),
+            (
+                "checked 60 s ago",
+                |s, now| s.stamp.answered = now - 60,
+                "Up to date. Checked 1 minute ago.",
+                "Check for updates",
+            ),
+            (
+                "checked 2 h 5 min ago",
+                |s, now| s.stamp.answered = now - (2 * 3600 + 300),
+                "Up to date. Checked 2 hours ago.",
+                "Check for updates",
+            ),
+            (
+                "checked 3 days ago",
+                |s, now| s.stamp.answered = now - 3 * 86_400,
+                "Up to date. Checked 3 days ago.",
+                "Check for updates",
+            ),
+            // The banner's button is the action, so the pill goes.
+            (
+                "a newer release",
+                |s, now| {
+                    s.stamp.answered = now - 20;
+                    s.stamp.latest = Some(release());
+                },
+                "featherplay 9.2.0 is out.",
+                "",
+            ),
+            (
+                "offline",
+                |s, now| {
+                    s.stamp.checked = now;
+                    s.stamp.error = Some(CheckError::Offline);
+                },
+                "Couldn't check: no connection.",
+                "Try again",
+            ),
+            (
+                "GitHub answered 502",
+                |s, now| {
+                    s.stamp.checked = now;
+                    s.stamp.error = Some(CheckError::Http(502));
+                },
+                "Couldn't check: GitHub answered 502.",
+                "Try again",
+            ),
+            // While a check runs, the pill says so and a click does nothing more.
+            (
+                "checking",
+                |s, _| {
+                    s.running = true;
+                    s.checking = true;
+                },
+                "Checking for updates…",
+                "Checking…",
+            ),
+        ];
+        for (case, state, line, pill) in cases {
+            let mut status = Status::default();
+            state(&mut status, now);
+            let (got_line, got_pill) = version_row(&status, now);
+            assert_eq!(got_line, line, "{case}: the line");
+            assert_eq!(got_pill, pill, "{case}: the pill");
+        }
+
+        // Rate limited: no pill until GitHub's reset.
+        let mut limited = Status::default();
+        limited.stamp.checked = now;
+        limited.stamp.error = Some(CheckError::Limited { until: now + 600 });
+        let (line, pill) = version_row(&limited, now);
+        assert!(
+            line.starts_with("GitHub is busy. Try again after "),
+            "rate limited: {line}"
+        );
+        assert_eq!(pill, "", "rate limited: the pill");
+    }
+}

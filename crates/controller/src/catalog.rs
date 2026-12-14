@@ -5,7 +5,7 @@
 //! Every call goes out once; nothing here retries or loops.
 
 use std::ops::ControlFlow;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use featherplay_core::model::{AlbumId, ArtistId, LikeStatus, PlaylistId, Track, TrackId};
 use featherplay_core::sync::RwLockExt;
@@ -149,12 +149,23 @@ impl Source {
         }
     }
 
+    /// The library's artists: the ones the account subscribes to.
     pub async fn library_artists(&self) -> Result<Vec<ArtistSummary>, ApiError> {
         match self {
             Source::SignedOut(_) => Err(ApiError::SignInRequired),
             Source::Unreachable => Err(unreachable()),
-            Source::Live(api) => api.library_artists().await,
+            Source::Live(api) => api.library_subscriptions().await,
             Source::Fixtures(f) => f.library_artists(),
+        }
+    }
+
+    /// The songs saved to the library (its Songs list).
+    pub async fn library_songs(&self) -> Result<Vec<Track>, ApiError> {
+        match self {
+            Source::SignedOut(_) => Err(ApiError::SignInRequired),
+            Source::Unreachable => Err(unreachable()),
+            Source::Live(api) => api.library_songs().await,
+            Source::Fixtures(f) => f.library_songs(),
         }
     }
 
@@ -340,7 +351,41 @@ impl Source {
         }
     }
 
-    /// A live write. Fixtures accept it and change nothing.
+    /// Saves someone else's playlist, or an album by its audio playlist, to the library: a
+    /// live write. Fixtures accept it and change nothing.
+    pub async fn save_to_library(&self, id: &PlaylistId) -> Result<(), ApiError> {
+        match self {
+            Source::SignedOut(_) => Err(ApiError::SignInRequired),
+            Source::Unreachable => Err(unreachable()),
+            Source::Live(api) => api.save_playlist_to_library(id).await,
+            Source::Fixtures(_) => Ok(()),
+        }
+    }
+
+    /// Saves a song to the library or removes it, with the token its row gave for that: a
+    /// live write. Fixtures accept it and change nothing.
+    pub async fn song_library(&self, token: &str) -> Result<(), ApiError> {
+        match self {
+            Source::SignedOut(_) => Err(ApiError::SignInRequired),
+            Source::Unreachable => Err(unreachable()),
+            Source::Live(api) => api.song_library(token).await,
+            Source::Fixtures(_) => Ok(()),
+        }
+    }
+
+    /// Subscribes to an artist's channel, or unsubscribes: a live write. Fixtures accept it
+    /// and change nothing.
+    pub async fn subscribe(&self, channel: &ArtistId, on: bool) -> Result<(), ApiError> {
+        match self {
+            Source::SignedOut(_) => Err(ApiError::SignInRequired),
+            Source::Unreachable => Err(unreachable()),
+            Source::Live(api) => api.subscribe(channel, on).await,
+            Source::Fixtures(_) => Ok(()),
+        }
+    }
+
+    /// Removes someone else's playlist, or an album by its audio playlist, from the library:
+    /// a live write. Fixtures accept it and change nothing.
     pub async fn remove_playlist_from_library(&self, id: &PlaylistId) -> Result<(), ApiError> {
         match self {
             Source::SignedOut(_) => Err(ApiError::SignInRequired),
@@ -362,37 +407,55 @@ fn unreachable() -> ApiError {
 /// The shared source plus the tokio runtime its calls run on.
 #[derive(Clone)]
 pub struct Catalog {
-    source: Arc<RwLock<Source>>,
-    /// The visitor client, kept for every sign-out.
-    guest: YtMusic,
+    /// `None` means signed out (the visitor client is constructed lazily on first read).
+    source: Arc<RwLock<Option<Source>>>,
+    /// The visitor client, built on demand so signed-in sessions never hold an unused one.
+    guest: Arc<OnceLock<Option<YtMusic>>>,
     rt: Handle,
 }
 
 impl Catalog {
-    /// Signed out until the controller sets the session. An HTTP client that can't be
-    /// built doesn't fail it: the app is offline then (`YtMusic::guest`).
+    /// Signed out until the controller sets the session. The visitor client is built lazily
+    /// only if a caller actually reads `source()` while signed out.
     pub fn new(rt: Handle) -> Result<Catalog, ApiError> {
-        let guest = YtMusic::guest()?;
         Ok(Catalog {
-            source: Arc::new(RwLock::new(Source::SignedOut(guest.clone()))),
-            guest,
+            source: Arc::new(RwLock::new(None)),
+            guest: Arc::new(OnceLock::new()),
             rt,
         })
     }
 
+    fn guest(&self) -> Option<YtMusic> {
+        self.guest
+            .get_or_init(|| match YtMusic::guest() {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    log!("catalog: couldn't build visitor client: {e}");
+                    None
+                }
+            })
+            .clone()
+    }
+
     /// Back to the visitor client: a sign-out, or a session that ended.
     pub fn sign_out(&self) {
-        self.set(Source::SignedOut(self.guest.clone()));
+        *self.source.write_or_recover() = None;
     }
 
     /// The source is replaced whole, so a panic elsewhere never leaves it half-set: a
     /// poisoned lock still holds the last source, rather than signing the app out.
     pub fn source(&self) -> Source {
-        self.source.read_or_recover().clone()
+        if let Some(source) = self.source.read_or_recover().as_ref() {
+            return source.clone();
+        }
+        match self.guest() {
+            Some(guest) => Source::SignedOut(guest),
+            None => Source::Unreachable,
+        }
     }
 
     pub fn set(&self, source: Source) {
-        *self.source.write_or_recover() = source;
+        *self.source.write_or_recover() = Some(source);
     }
 
     pub fn runtime(&self) -> &Handle {
@@ -400,8 +463,8 @@ impl Catalog {
     }
 
     pub fn fixtures(&self) -> Option<Arc<Fixtures>> {
-        match self.source() {
-            Source::Fixtures(f) => Some(f),
+        match self.source.read_or_recover().as_ref() {
+            Some(Source::Fixtures(f)) => Some(f.clone()),
             _ => None,
         }
     }

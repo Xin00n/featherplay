@@ -4,14 +4,15 @@
 // under the dropdown and lined up with it, or above it where the player bar is in the way. A check marks the choice picked;
 // a click or Enter picks one, which goes to the setting's own callback (`pick`). Up, Down, Home
 // and End move the keyboard's row; Escape, Tab and a click outside close it, and the keys go
-// back to the dropdown.
-import { Theme } from "theme.slint";
+// back to the dropdown. The sort pill that opens it with sort orders (`SortPill`) is here too.
+import { Theme, Icons } from "theme.slint";
 import { Body, Icon } from "parts.slint";
 import { MenuPanel } from "menu_panel.slint";
 import { ListKeys } from "account_menu.slint";
 import { Nav, PageKind } from "nav.slint";
 import { SettingId, SettingsData } from "pages/settings/data.slint";
 import { DiscographyData } from "pages/discography/data.slint";
+import { LyricsData } from "pages/lyrics.slint";
 
 export global ChoiceMenu {
     out property <bool> open;
@@ -19,6 +20,9 @@ export global ChoiceMenu {
     out property <SettingId> setting;
     // The discography's sort orders rather than a setting's choices (`show-sort`).
     out property <bool> sort;
+    // The library's sort orders, picked by the library page's Rust callback.
+    out property <bool> library-sort;
+    callback library-sort-picked(int);
     out property <string> label;
     // Each choice's name, and a quieter second line under it ("" for none).
     out property <[string]> choices;
@@ -37,6 +41,7 @@ export global ChoiceMenu {
 
     public function show(setting: SettingId, label: string, choices: [string], details: [string], selected: int, x: length, y: length, w: length, h: length, by-key: bool) {
         self.sort = false;
+        self.library-sort = false;
         self.setting = setting;
         self.label = label;
         self.choices = choices;
@@ -50,10 +55,11 @@ export global ChoiceMenu {
         self.by-key = by-key;
         self.open = true;
     }
-    // The discography's sort orders, under its pill.
-    public function show-sort(label: string, choices: [string], selected: int, x: length, y: length, w: length, h: length, by-key: bool) {
-        self.show(SettingId.none, label, choices, [], selected, x, y, w, h, by-key);
-        self.sort = true;
+    // Sort orders under their pill (`SortPill`): the library's (`library`) or the discography's.
+    public function show-sort(library: bool, choices: [string], selected: int, x: length, y: length, w: length, h: length, by-key: bool) {
+        self.show(SettingId.none, @tr("Sort by"), choices, [], selected, x, y, w, h, by-key);
+        self.sort = !library;
+        self.library-sort = library;
     }
     public function close(by-key: bool) {
         self.by-key = by-key;
@@ -65,7 +71,9 @@ export global ChoiceMenu {
         if i == self.selected {
             return;
         }
-        if self.sort {
+        if self.library-sort {
+            self.library-sort-picked(i);
+        } else if self.sort {
             DiscographyData.pick-sort(i);
         } else if self.setting == SettingId.output-device {
             SettingsData.pick-device(i);
@@ -75,6 +83,10 @@ export global ChoiceMenu {
             SettingsData.discord-pick-time(i);
         } else if self.setting == SettingId.discord-status-text {
             SettingsData.discord-pick-status-text(i);
+        } else if self.setting == SettingId.language {
+            SettingsData.pick-language(i);
+        } else if self.setting == SettingId.lyrics-translation-target {
+            LyricsData.pick-translation-target(i);
         }
     }
 }
@@ -92,7 +104,7 @@ component ChoiceItem inherits Rectangle {
     in property <bool> enabled;
     callback clicked();
     min-height: root.detail == "" ? 40px : 52px;
-    border-radius: Theme.r-s;
+    border-radius: 8px;
     // Animated as a private property: a root animating a public one is copied into each use.
     property <brush> ground: Theme.state-on(root.keyed, ta.pressed, ta.has-hover);
     animate ground { duration: Theme.t-hover; }
@@ -158,11 +170,11 @@ export component ChoiceMenuLayer inherits Rectangle {
 
     // The panel stays instantiated so it can fold away (`MenuPanel`).
     property <bool> open: ChoiceMenu.open;
-    // Closed by a key: keyboard actions don't animate.
-    property <bool> snap: false;
+    // Closed by Escape or Tab: it folds quicker (`MenuPanel.quick`).
+    property <bool> quick: false;
     changed open => {
         if root.open {
-            root.snap = false;
+            root.quick = false;
             scroller.content-y = 0;
             keys.focus();
         }
@@ -173,7 +185,7 @@ export component ChoiceMenuLayer inherits Rectangle {
         ChoiceMenu.close(false);
     }
     function close-by-key() {
-        root.snap = true;
+        root.quick = true;
         ChoiceMenu.close(true);
     }
     // The keyboard's row in view, its top `y` and its height `h` in the list.
@@ -202,7 +214,7 @@ export component ChoiceMenuLayer inherits Rectangle {
     panel := MenuPanel {
         open: root.open;
         up: root.up;
-        snap: root.snap;
+        quick: root.quick;
         full-h: root.h;
         x: root.left ? max(8px, min(ChoiceMenu.anchor-x, root.width - root.w - 8px)) : max(8px, ChoiceMenu.anchor-x + ChoiceMenu.anchor-w - root.w);
         y: root.up ? ChoiceMenu.anchor-y - root.gap - self.height : ChoiceMenu.anchor-y + ChoiceMenu.anchor-h + root.gap;
@@ -221,8 +233,8 @@ export component ChoiceMenuLayer inherits Rectangle {
                     return accept;
                 }
                 if e.text == Key.Return {
+                    // A pick folds it as a click's does.
                     if ChoiceMenu.focused >= 0 {
-                        root.snap = true;
                         ChoiceMenu.pick(ChoiceMenu.focused, true);
                     } else {
                         root.close-by-key();
@@ -267,5 +279,105 @@ export component ChoiceMenuLayer inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+// The sort pill (an artist's discography, Library): its glyph, the order in use and a
+// chevron. A click or Enter opens the orders (`ChoiceMenu`, drawn over everything by
+// app.slint) under it, lined up with its right edge. `compact`: the glyph alone, in a narrow
+// row; the order stays its accessible value.
+export component SortPill inherits Rectangle {
+    in property <[string]> sorts;
+    in property <int> sort;
+    // Library's orders, whose pick goes to `ChoiceMenu.library-sort-picked`.
+    in property <bool> library;
+    in property <bool> compact;
+    property <bool> open: ChoiceMenu.open && (root.library ? ChoiceMenu.library-sort : ChoiceMenu.sort);
+    property <bool> ring;
+    // Its width with the order's name, whether it shows it or not.
+    out property <length> whole-width: lay.preferred-width;
+    function show(by-key: bool) {
+        ChoiceMenu.show-sort(root.library, root.sorts, root.sort, self.absolute-position.x, self.absolute-position.y, self.width, self.height, by-key);
+    }
+    // Its menu closed: the keys come back.
+    changed open => {
+        if !root.open {
+            fs.focus();
+            root.ring = ChoiceMenu.by-key;
+        }
+    }
+    width: root.compact ? self.height : lay.preferred-width;
+    height: 36px;
+    border-radius: self.height / 2;
+    // Animated as a private property: a root animating `background` is copied into each use.
+    property <brush> ground: root.open ? Theme.selected : Theme.tonal(ta.pressed, ta.has-hover);
+    animate ground { duration: Theme.t-hover; }
+    background: root.ground;
+    accessible-role: combobox;
+    accessible-label: @tr("Sort by");
+    accessible-value: root.sorts[root.sort];
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-default => { root.show(false); }
+    accessible-action-expand => { root.show(false); }
+    fs := FocusScope {
+        focus-gained(reason) => { root.ring = reason == FocusReason.tab-navigation; }
+        focus-lost => { root.ring = false; }
+        key-pressed(e) => {
+            if e.text == Key.Return || (e.modifiers.alt && e.text == Key.DownArrow) {
+                root.show(true);
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            fs.focus();
+            root.ring = false;
+            root.show(false);
+        }
+    }
+    // The glyph: alone in the middle when compact, else in its place at the row's start
+    // (`lay` keeps its room). One element, not an `if`: each is code of its own.
+    Icon {
+        x: root.compact ? (parent.width - self.width) / 2 : Theme.s3;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        commands: Icons.sort;
+        stroke: Theme.text1;
+    }
+    lay := HorizontalLayout {
+        visible: !root.compact;
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s2;
+        alignment: center;
+        Rectangle { width: 18px; }
+        Body {
+            text: root.sorts[root.sort];
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Icon {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            commands: Icons.chevron-down;
+            stroke: Theme.text1;
+        }
+    }
+    Rectangle {
+        visible: fs.has-focus && root.ring;
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: self.height / 2;
+        border-width: 2px;
+        border-color: Theme.accent;
     }
 }

@@ -38,6 +38,8 @@ pub enum SecretKey {
     ListenbrainzToken,
     /// The local API's bearer token.
     LocalApiToken,
+    /// Custom proxy credentials (`user:pass`, percent-encoded as in a URL).
+    ProxyAuth,
 }
 
 impl SecretKey {
@@ -49,6 +51,7 @@ impl SecretKey {
             SecretKey::LastfmApiSecret => "lastfm-api-secret",
             SecretKey::ListenbrainzToken => "listenbrainz-token",
             SecretKey::LocalApiToken => "local-api-token",
+            SecretKey::ProxyAuth => "proxy-auth",
         }
     }
 }
@@ -194,6 +197,7 @@ mod tests {
             SecretKey::LastfmApiSecret,
             SecretKey::ListenbrainzToken,
             SecretKey::LocalApiToken,
+            SecretKey::ProxyAuth,
         ];
         for k in all {
             match k {
@@ -202,7 +206,8 @@ mod tests {
                 | SecretKey::LastfmApiKey
                 | SecretKey::LastfmApiSecret
                 | SecretKey::ListenbrainzToken
-                | SecretKey::LocalApiToken => {}
+                | SecretKey::LocalApiToken
+                | SecretKey::ProxyAuth => {}
             }
             assert!(
                 names.contains(&k.name()),

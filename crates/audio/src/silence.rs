@@ -176,7 +176,9 @@ pub(crate) struct Trimmer {
     gate: Gate,
     /// The block being filled.
     block: Vec<Sample>,
-    /// Silent blocks past the run's `KEEP`, not sent on yet: `gate.held` frames.
+    /// Silent blocks past the run's `KEEP`, not sent on yet: `gate.held` frames. Up to
+    /// 1.5 s (a 1 MB buffer at 48 kHz stereo); its room goes once the run ends (`let_go`), as
+    /// a quiet passage is rare and the decoder thread may allocate.
     hold: VecDeque<Sample>,
 }
 
@@ -209,7 +211,7 @@ impl Trimmer {
     /// isn't the track's start, unless the target is 0 (Previous restarts a track so).
     pub fn seeked(&mut self, frame: u64) {
         self.block.clear();
-        self.hold.clear();
+        self.let_go();
         self.gate = Gate {
             at_start: frame == 0,
             ..Gate::new(self.gate.sizes)
@@ -241,6 +243,7 @@ impl Trimmer {
                 });
             }
             out.extend(self.hold.drain(..));
+            self.let_go();
             out.extend_from_slice(input);
             return skip;
         }
@@ -271,9 +274,23 @@ impl Trimmer {
         if mode == SkipSilence::Off {
             out.extend(self.hold.drain(..));
         }
-        self.hold.clear();
+        self.let_go();
         self.gate.finish();
         skip
+    }
+
+    /// Nothing is held any more: the hold's room goes with it, unless it's a few blocks'.
+    fn let_go(&mut self) {
+        self.hold.clear();
+        if self.hold.capacity() > 4 * self.block_len {
+            self.hold = VecDeque::new();
+        }
+    }
+
+    /// The hold's room, in samples. For tests.
+    #[cfg(test)]
+    pub fn hold_capacity(&self) -> usize {
+        self.hold.capacity()
     }
 
     fn on_block(
@@ -295,6 +312,7 @@ impl Trimmer {
                     });
                 }
                 out.extend(self.hold.drain(..));
+                self.let_go();
                 out.extend_from_slice(&block);
             }
             Act::Pass => out.extend_from_slice(&block),
@@ -303,7 +321,7 @@ impl Trimmer {
                 self.hold.extend(&block);
                 out.extend(self.hold.drain(..release as usize * self.channels));
             }
-            Act::DropHeld => self.hold.clear(),
+            Act::DropHeld => self.let_go(),
         }
         self.block = block;
         self.block.clear();
@@ -353,6 +371,21 @@ impl Silences {
             .into_iter()
             .map(|r| time(r.start)..time(r.end))
             .collect()
+    }
+
+    /// Where the track's music ends (before any trailing silence, capped to the last
+    /// `tail::TAIL` as `tail::music_end` finds it). `None` unless `is_plausible` and non-empty.
+    pub fn music_end(&self) -> Option<Duration> {
+        if !self.is_plausible() || self.frames == 0 {
+            return None;
+        }
+        let end_frame = match self.runs.last() {
+            Some(&(start, len)) if start.saturating_add(len) == self.frames => start,
+            _ => self.frames,
+        };
+        let total = Duration::from_secs_f64(self.frames as f64 / f64::from(self.rate));
+        let end = Duration::from_secs_f64(end_frame as f64 / f64::from(self.rate));
+        Some(end.max(total.saturating_sub(crate::tail::TAIL)))
     }
 
     /// What `mode` drops from the track played from its start, in frames: the gate's
@@ -587,6 +620,28 @@ mod tests {
         let (out, skips) = run(&mut t, SkipSilence::StartAndEnd, &input);
         same(&out, &input);
         assert!(skips.is_empty());
+    }
+
+    /// A silence held back gives its room back once sound returns: 1 MB a voice before
+    /// (2026-12-04), kept to the track's end.
+    #[test]
+    fn a_held_silence_lets_go_of_its_room_once_sound_returns() {
+        let mut t = trimmer();
+        let mut out = Vec::new();
+        for batch in [tone(1.0), silence(1.9)].concat().chunks(4096) {
+            t.feed(SkipSilence::StartAndEnd, true, batch, &mut out);
+        }
+        let held = t.hold_capacity() * size_of::<Sample>();
+        assert!(held > 512 << 10, "the run holds {held} bytes");
+        for batch in tone(0.1).chunks(4096) {
+            t.feed(SkipSilence::StartAndEnd, true, batch, &mut out);
+        }
+        assert_eq!(
+            t.hold_capacity(),
+            0,
+            "held {held} bytes, kept after the run"
+        );
+        same(&out, &[tone(1.0), silence(1.9), tone(0.1)].concat());
     }
 
     #[test]

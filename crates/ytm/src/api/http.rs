@@ -34,6 +34,8 @@ pub(super) fn http_client_with(
     featherplay_proxy::client()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(timeout)
+        .pool_max_idle_per_host(2)
+        .pool_idle_timeout(Duration::from_secs(30))
         .http1_only()
         .default_headers(identity_headers(identity))
         .redirect(redirect_policy())
@@ -100,14 +102,17 @@ pub(super) fn guest_error(e: ApiError) -> ApiError {
     }
 }
 
+/// Error answers are small; a normal page isn't parsed as JSON just to check for one.
+const MAX_ERROR_BYTES: usize = 4096;
+
 /// A guest's answer as the parsers get it, unless it's a refusal: ytmapi-rs hands back the
 /// body whatever the HTTP status, and the parsers would read its `error.code` 401/403 as an
 /// ended session.
 pub(super) fn guest_reply(raw: String) -> Result<String, ApiError> {
-    match error_code(&raw) {
-        Some(401 | 403) => Err(ApiError::SignInRequired),
-        _ => Ok(raw),
+    if raw.len() <= MAX_ERROR_BYTES && matches!(error_code(&raw), Some(401 | 403)) {
+        return Err(ApiError::SignInRequired);
     }
+    Ok(raw)
 }
 
 /// The `error.code` of an answer, if it's an error.
@@ -129,8 +134,7 @@ fn error_code(raw: &str) -> Option<u64> {
 /// An error answer to a signed-in request that a fresh client version might fix: any but a
 /// refused session (401/403). Error answers are small; a page isn't parsed for it.
 pub(super) fn refused(raw: &str) -> bool {
-    const MOST: usize = 4096;
-    raw.len() <= MOST && error_code(raw).is_some_and(|c| c != 401 && c != 403)
+    raw.len() <= MAX_ERROR_BYTES && error_code(raw).is_some_and(|c| c != 401 && c != 403)
 }
 
 /// The ytmapi-rs client for a signed-in identity with `token`, over that identity's

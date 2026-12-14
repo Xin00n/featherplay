@@ -89,6 +89,22 @@ export component ExploreShelf inherits Rectangle {
     property <int> per-row: Shapes.per-row(root.shape, root.width);
     property <length> tile-w: Shapes.tile-w(root.shape, root.width);
     height: Shapes.height(root.shape, root.width, root.shelf.items.length);
+    // Cards made as `Shelf` makes them: those the shelf's width shows (tiles stop growing at
+    // `Shapes.tile-max`, so a wide one shows more than `per-row`) and the one a glide brings in
+    // at once, the rest two a tick; never fewer but for a new shelf (a list row taking another's).
+    property <int> need: rail.first + ceil((root.width + Theme.card-gap) / (root.tile-w + Theme.card-gap)) + 1;
+    property <int> made: root.need;
+    changed need => {
+        if self.need > self.made {
+            self.made = self.need;
+        }
+    }
+    changed shelf => { self.made = self.need; }
+    Timer {
+        interval: 8ms;
+        running: root.made < root.shelf.items.length;
+        triggered => { root.made = min(root.shelf.items.length, root.made + 2); }
+    }
     function open(it: CardItem) {
         if it.kind == ItemKind.song {
             root.play-song(it.id);
@@ -121,20 +137,24 @@ export component ExploreShelf inherits Rectangle {
             y: Shapes.head-h;
             height: parent.height - Shapes.head-h;
             clip: true;
-            for it[i] in root.shelf.items: Card {
+            for it[i] in root.shelf.items: Rectangle {
                 x: (i - rail.at) * (root.tile-w + Theme.card-gap);
                 y: 0;
-                size: root.tile-w;
-                art-h: Shapes.art-h(root.shape, root.width);
-                subtitle: root.shape != ShelfShape.artists;
-                item: it;
-                playable: true;
-                // Only the cards shown (or partly shown while paging) take a cover layer: Slint
-                // makes a layer even where it's clipped away, and a shelf's other pages made
-                // ~60 % of the layers drawn in the frame Explore showed again (`Cover.layered`).
-                on-page: i + 1 > rail.at && i < rail.at + root.per-row;
-                clicked => { root.open(it); }
-                play => { root.play(it); }
+                width: root.tile-w;
+                if i < max(root.made, root.need): Card {
+                    size: root.tile-w;
+                    art-h: Shapes.art-h(root.shape, root.width);
+                    subtitle: root.shape != ShelfShape.artists;
+                    item: it;
+                    playable: true;
+                    // Only the cards shown (or partly shown while paging) take a cover layer:
+                    // Slint makes a layer even where it's clipped away, and a shelf's other pages
+                    // made ~60 % of the layers drawn in the frame Explore showed again
+                    // (`Cover.layered`).
+                    on-page: i + 1 > rail.at && i < rail.at + root.per-row;
+                    clicked => { root.open(it); }
+                    play => { root.play(it); }
+                }
             }
         }
     }
@@ -337,12 +357,16 @@ component ChartArtistItem inherits Rectangle {
         x: 72px + Theme.row-cover + 12px;
         width: parent.width - self.x - 8px;
         alignment: center;
-        spacing: 1px;
+        // No second line: hidden at no height, and no spacing over it, so the title sits as it
+        // would alone; not an `if` (a component of its own in the exe).
+        spacing: root.entry.subscribers != "" ? 1px : 0px;
         Body {
             text: root.entry.item.title;
             font-weight: 600;
         }
-        if root.entry.subscribers != "": Body {
+        Body {
+            visible: root.entry.subscribers != "";
+            height: self.visible ? self.preferred-height : 0px;
             text: root.entry.subscribers;
             font-size: Theme.t-meta;
             color: Theme.text2;
@@ -374,7 +398,8 @@ component ChartsHead inherits Rectangle {
         play-song(id) => { ExploreData.play-song(id); }
         play-card(it) => { ExploreData.play-card(it); }
     }
-    if ExploreData.artists.length > 0: Display {
+    Display {
+        visible: ExploreData.artists.length > 0;
         x: root.pad;
         y: root.height - Shapes.head-h;
         width: root.width - 2 * root.pad;
@@ -390,7 +415,7 @@ component MoodButton inherits Rectangle {
     in property <MoodTile> mood;
     height: 56px;
     border-radius: Theme.r-m;
-    background: Theme.card;
+    background: Theme.page-card;
     clip: true;
     accessible-role: button;
     accessible-label: root.mood.title;

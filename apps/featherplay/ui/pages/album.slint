@@ -1,5 +1,6 @@
 // Album page: a tall header (large cover, the title in the display face, the
-// artist, a meta line, Play, Shuffle and a ⋯ for the album menu, album_menu.slint), then the
+// artist, a meta line, Play, Shuffle, Save to library and a ⋯ for the album menu,
+// album_menu.slint), then the
 // numbered track list without a plays column; an artist column only on compilations. Data
 // comes from `src/pages/album.rs`.
 //
@@ -30,32 +31,49 @@ export global AlbumData {
     // Tracks by several artists: shows the artist column.
     in property <bool> compilation;
     in property <[TrackRow]> tracks;
+    // Save to library is offered (the album has a playlist to save by), and it's saved.
+    in property <bool> can-save;
+    in property <bool> saved;
     // Plays the album from track `i`.
     callback play(int);
     callback shuffle();
+    // Save to library, or Remove from library.
+    callback save();
     // Likes or unlikes track `i`.
     callback like(int);
     // Loads the album again after an error.
     callback retry();
 }
 
-component Header inherits CollectionHeader {
-    cover: AlbumData.cover;
-    wash-dark: AlbumData.wash-dark;
-    wash-light: AlbumData.wash-light;
-    kind: AlbumData.kind;
-    title: AlbumData.title;
-    byline: AlbumData.artist;
-    byline-link: AlbumData.artist-id != "";
-    meta: AlbumData.meta;
-    enabled: AlbumData.tracks.length > 0;
-    more: true;
-    more-enabled: !AlbumMenu.busy;
-    more-asked: AlbumMenu.open-asked;
-    more-clicked(x, y, top) => { AlbumMenu.show(x, y, top); }
-    byline-clicked => { Nav.open-artist(AlbumData.artist-id); }
-    primary-clicked => { AlbumData.play(0); }
-    secondary-clicked => { AlbumData.shuffle(); }
+// `CollectionHeader` filled from the page's data, held rather than inherited: a component that
+// inherits another is compiled as a whole copy of it, and the album's header and the
+// playlist's were two copies besides the artist page's own.
+component Header inherits Rectangle {
+    height: h.height;
+    h := CollectionHeader {
+        x: 0;
+        y: 0;
+        width: root.width;
+        cover: AlbumData.cover;
+        wash-dark: AlbumData.wash-dark;
+        wash-light: AlbumData.wash-light;
+        kind: AlbumData.kind;
+        title: AlbumData.title;
+        byline: AlbumData.artist;
+        byline-link: AlbumData.artist-id != "";
+        meta: AlbumData.meta;
+        enabled: AlbumData.tracks.length > 0;
+        save: AlbumData.can-save;
+        saved: AlbumData.saved;
+        save-clicked => { AlbumData.save(); }
+        more: true;
+        more-enabled: !AlbumMenu.busy;
+        more-asked: AlbumMenu.open-asked;
+        more-clicked(x, y, top) => { AlbumMenu.show(x, y, top); }
+        byline-clicked => { Nav.open-artist(AlbumData.artist-id); }
+        primary-clicked => { AlbumData.play(0); }
+        secondary-clicked => { AlbumData.shuffle(); }
+    }
 }
 
 export component AlbumPage inherits Rectangle {

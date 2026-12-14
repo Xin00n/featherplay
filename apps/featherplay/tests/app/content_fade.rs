@@ -30,12 +30,13 @@ fn enter(scene: &featherplay::snapshot::Scene) -> (f64, Vec<f64>) {
     let mut after = Vec::new();
     for _ in 0..200 {
         let f = step(scene);
-        if std::env::var_os("FADE_FRAMES").is_some() && f.cpu > 3.0 {
-            println!("  frame: {:.2} ms, {} px", f.cpu, f.damaged);
+        let ms = f.cpu();
+        if std::env::var_os("FADE_FRAMES").is_some() && ms > 3.0 {
+            println!("  frame: {ms:.2} ms, {} px", f.damaged);
         }
         match arrived {
-            None if data.get_shelves().row_count() > 0 => arrived = Some(f.cpu),
-            Some(_) if after.len() < 120 => after.push(f.cpu),
+            None if data.get_shelves().row_count() > 0 => arrived = Some(ms),
+            Some(_) if after.len() < 120 => after.push(ms),
             _ => {}
         }
     }
@@ -43,6 +44,7 @@ fn enter(scene: &featherplay::snapshot::Scene) -> (f64, Vec<f64>) {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a release-build ceiling")]
 fn explores_cards_fade_their_art_in_without_long_frames() {
     let scene = playing_4k();
     // The first visit, so Explore has its shelves.

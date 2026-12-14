@@ -4,13 +4,11 @@ import { Theme, Icons } from "theme.slint";
 import { MenuPanel } from "menu_panel.slint";
 import { Icon, Body, Cover } from "parts.slint";
 import { MenuItem, Divider, MenuIcons } from "song_menu.slint";
-import { Dialog, DialogField } from "pages/settings.slint";
+import { Dialog } from "pages/settings.slint";
 import { PlaylistMenu, PlaylistKind, PlaylistDialog } from "playlist_menu.slint";
 
 // Glyphs only this menu uses, on the same 24 px grid as `Icons`.
 global PlaylistIcons {
-    // A chain link.
-    out property <string> link: "M10.2 13.8 a3.6 3.6 0 0 0 5.1 0 L18.4 10.7 a3.6 3.6 0 0 0 -5.1 -5.1 L11.8 7.1 M13.8 10.2 a3.6 3.6 0 0 0 -5.1 0 L5.6 13.3 a3.6 3.6 0 0 0 5.1 5.1 L12.2 16.9";
     // A pencil.
     out property <string> rename: "M4.5 19.5 L5.4 15.6 L15.3 5.7 a1.9 1.9 0 0 1 2.7 0 L18.3 6 a1.9 1.9 0 0 1 0 2.7 L8.4 18.6 Z M13.5 7.5 L16.5 10.5";
     // A bin.
@@ -36,13 +34,13 @@ export component PlaylistMenuLayer inherits Rectangle {
 
     // The panel stays instantiated so it can fold away (`MenuPanel`).
     property <bool> open: PlaylistMenu.open;
-    // Closed by Escape: keyboard actions don't animate.
-    property <bool> snap: false;
+    // Closed by Escape: it folds quicker (`MenuPanel.quick`).
+    property <bool> quick: false;
     property <bool> left: PlaylistMenu.anchor-x + root.w + 8px > root.width;
     property <bool> up: PlaylistMenu.anchor-y + root.h + 8px > root.bottom-limit;
     changed open => {
         if root.open {
-            root.snap = false;
+            root.quick = false;
             keys.focus();
         }
     }
@@ -90,7 +88,7 @@ export component PlaylistMenuLayer inherits Rectangle {
     panel := MenuPanel {
         open: root.open;
         up: root.up;
-        snap: root.snap;
+        quick: root.quick;
         full-h: root.h;
         x: root.left ? max(8px, PlaylistMenu.anchor-x - root.w) : PlaylistMenu.anchor-x;
         y: root.up ? max(8px, PlaylistMenu.anchor-top - self.height) : PlaylistMenu.anchor-y;
@@ -104,7 +102,7 @@ export component PlaylistMenuLayer inherits Rectangle {
             enabled: root.open;
             key-pressed(e) => {
                 if e.text == Key.Escape {
-                    root.snap = true;
+                    root.quick = true;
                     root.close();
                     return accept;
                 }
@@ -142,12 +140,15 @@ export component PlaylistMenuLayer inherits Rectangle {
             width: parent.width - self.x - Theme.s4;
             height: root.head-h;
             alignment: center;
-            spacing: 1px;
+            // No line, no gap: the title alone in the middle. Not an `if`: each is code of its own.
+            spacing: PlaylistMenu.item.subtitle != "" ? 1px : 0px;
             Body {
                 text: PlaylistMenu.item.title;
                 font-weight: 600;
             }
-            if PlaylistMenu.item.subtitle != "": Body {
+            Body {
+                visible: PlaylistMenu.item.subtitle != "";
+                height: PlaylistMenu.item.subtitle != "" ? self.preferred-height : 0px;
                 text: PlaylistMenu.item.subtitle;
                 font-size: Theme.t-meta;
                 color: Theme.text2;
@@ -236,7 +237,7 @@ export component PlaylistMenuLayer inherits Rectangle {
                 visible: root.playlist;
                 height: self.visible ? 36px : 0px;
                 enabled: root.open;
-                icon: PlaylistIcons.link;
+                icon: MenuIcons.link;
                 label: @tr("Copy link");
                 clicked => { root.copy-link(); }
             }
@@ -322,16 +323,10 @@ export component PlaylistDialogLayer inherits Rectangle {
             PlaylistMenu.close-dialog();
             root.closed();
         }
-        DialogField {
-            init => {
-                self.grab-focus();
-                self.select-all();
-            }
-            label: @tr("Name");
-            placeholder: @tr("Playlist name");
-            text <=> PlaylistMenu.draft;
-            accepted => { root.save(); }
-        }
+        field-label: @tr("Name");
+        field-placeholder: @tr("Playlist name");
+        field-select-all: true;
+        field-text <=> PlaylistMenu.draft;
     }
 
     // Rename's dialog, empty, for a new playlist; from the song menu it says which song goes
@@ -348,13 +343,9 @@ export component PlaylistDialogLayer inherits Rectangle {
             PlaylistMenu.close-dialog();
             root.closed();
         }
-        DialogField {
-            init => { self.grab-focus(); }
-            label: @tr("Name");
-            placeholder: @tr("Playlist name");
-            text <=> PlaylistMenu.draft;
-            accepted => { root.create(); }
-        }
+        field-label: @tr("Name");
+        field-placeholder: @tr("Playlist name");
+        field-text <=> PlaylistMenu.draft;
     }
 
     if PlaylistMenu.dialog == PlaylistDialog.delete: Dialog {

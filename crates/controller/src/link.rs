@@ -73,7 +73,7 @@ pub fn parse(text: &str) -> Option<Link> {
         (_, ["shorts", id]) => video(id),
         (_, ["playlist"]) => playlist(&param("list")?),
         (Site::Music, ["channel", id]) => artist(id),
-        (Site::Music, ["browse", id]) => album(id),
+        (Site::Music, ["browse", id]) => album(id).or_else(|| show(id)),
         _ => None,
     }
 }
@@ -111,13 +111,42 @@ fn album(id: &str) -> Option<Link> {
         .then(|| Link::Album(AlbumId(id.into())))
 }
 
+/// A podcast show's browse id: `MPSP` and its playlist's id. It opens as a playlist.
+fn show(id: &str) -> Option<Link> {
+    match playlist(id.strip_prefix("MPSP")?)? {
+        Link::Playlist(_) => Some(Link::Playlist(PlaylistId(id.into()))),
+        _ => None,
+    }
+}
+
 /// The song's link as the Search page shows it: just the id.
 pub fn track_link(id: &TrackId) -> String {
     format!("https://music.youtube.com/watch?v={}", id.0)
 }
 
+/// What Copy link puts on the clipboard for `to`, on the music site, the way `parse` reads
+/// it back: a song's `watch?v=`, a playlist's `playlist?list=` with the bare id (an album's
+/// audio playlist too, `OLAK5uy_…`, as YouTube Music's own Share gives it), an album's
+/// `browse/` page where its playlist isn't known (a podcast show's too), an artist's `channel/`.
+pub fn share_link(to: &Link) -> String {
+    match to {
+        Link::Track(id) => track_link(id),
+        Link::Playlist(id) if id.0.starts_with("MPSP") => {
+            format!("https://music.youtube.com/browse/{}", id.0)
+        }
+        Link::Playlist(id) => format!(
+            "https://music.youtube.com/playlist?list={}",
+            featherplay_ytm::convert::bare_playlist_id(&id.0)
+        ),
+        Link::Album(id) => format!("https://music.youtube.com/browse/{}", id.0),
+        Link::Artist(id) => format!("https://music.youtube.com/channel/{}", id.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use proptest::strategy::Strategy;
+
     use super::*;
 
     const ID: &str = "UjiL0RxrDAI";
@@ -223,6 +252,16 @@ mod tests {
             parse("music.youtube.com/browse/MPREb_dMHztPsrDgN"),
             Some(Link::Album(AlbumId("MPREb_dMHztPsrDgN".into())))
         );
+        // A podcast show opens as a playlist, and is shared as it was pasted.
+        let show = Link::Playlist(PlaylistId("MPSPPLLIpuogIsAZQ".into()));
+        assert_eq!(
+            parse("https://music.youtube.com/browse/MPSPPLLIpuogIsAZQ"),
+            Some(show.clone())
+        );
+        assert_eq!(
+            share_link(&show),
+            "https://music.youtube.com/browse/MPSPPLLIpuogIsAZQ"
+        );
     }
 
     #[test]
@@ -291,5 +330,50 @@ mod tests {
     fn a_very_long_text_is_no_link() {
         let long = format!("https://youtu.be/{ID}?si={}", "a".repeat(5000));
         assert_eq!(parse(&long), None);
+    }
+
+    #[test]
+    fn each_kind_shares_its_own_link() {
+        let cases = [
+            (
+                Link::Track(TrackId(ID.into())),
+                "https://music.youtube.com/watch?v=UjiL0RxrDAI",
+            ),
+            (
+                Link::Playlist(PlaylistId("VLPLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG".into())),
+                "https://music.youtube.com/playlist?list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG",
+            ),
+            (
+                Link::Album(AlbumId("MPREb_dMHztPsrDgN".into())),
+                "https://music.youtube.com/browse/MPREb_dMHztPsrDgN",
+            ),
+            (
+                Link::Artist(ArtistId("UC_kRDKYrUlrbtrSiyu5Tflg".into())),
+                "https://music.youtube.com/channel/UC_kRDKYrUlrbtrSiyu5Tflg",
+            ),
+        ];
+        for (to, want) in cases {
+            assert_eq!(share_link(&to), want, "{to:?}");
+        }
+    }
+
+    fn id(len: usize) -> impl proptest::strategy::Strategy<Value = String> {
+        proptest::string::string_regex(&format!("[A-Za-z0-9_-]{{{len}}}")).expect("regex")
+    }
+
+    proptest::proptest! {
+        /// A shared link pastes back as what it was shared for.
+        #[test]
+        fn a_shared_link_reads_back(
+            to in proptest::prop_oneof![
+                id(11).prop_map(|v| Link::Track(TrackId(v))),
+                id(32).prop_map(|v| Link::Playlist(PlaylistId(format!("PL{v}")))),
+                id(33).prop_map(|v| Link::Playlist(PlaylistId(format!("OLAK5uy_{v}")))),
+                id(11).prop_map(|v| Link::Album(AlbumId(format!("MPREb_{v}")))),
+                id(22).prop_map(|v| Link::Artist(ArtistId(format!("UC{v}")))),
+            ],
+        ) {
+            proptest::prop_assert_eq!(parse(&share_link(&to)), Some(to));
+        }
     }
 }

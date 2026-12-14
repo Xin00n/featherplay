@@ -3,8 +3,9 @@
 // song's lines half a second sooner or later, for that song, with Reset (the store keeps it,
 // so the window's lyrics follow it too); Desktop lyrics shows the line being sung and the next
 // in a strip over the card's edge (desktop_lyrics.slint), with its A−, A+ and ×; Show lyrics
-// off (Settings) takes the lyrics away everywhere and shows the cover instead. Nothing here
-// starts a song.
+// off (Settings) takes the lyrics away everywhere and shows the cover instead; Lyrics glow and
+// depth off makes every lyric view on the page plain (data-plain-lyrics on the root). Nothing
+// here starts a song.
 
 import type { Song } from "../data/songs";
 import { MAX_NUDGE_MS, lineNow, lyricsSource, nudgeOf, type Player, type PlayerState } from "./player";
@@ -46,6 +47,7 @@ export function bindLyricOptions(root: HTMLElement, player: Player): void {
   const moved = $("[data-lo-moved]");
   const desk = $("[data-lo-desk]");
   const show = $("[data-lo-show]");
+  const glow = $("[data-lo-glow]");
   const credit = card.querySelector("[data-lc-source]");
   const now = $("[data-st-now]", strip);
   const was = $("[data-st-was]", strip);
@@ -77,6 +79,11 @@ export function bindLyricOptions(root: HTMLElement, player: Player): void {
       steps[0]?.focus();
     } else if (t.closest("[data-lo-desk]")) setDesk(!deskOn);
     else if (t.closest("[data-lo-show]")) player.setLyrics(!player.state.lyricsOn);
+    else if (t.closest("[data-lo-glow]")) {
+      const on = glow.getAttribute("aria-checked") !== "true";
+      glow.setAttribute("aria-checked", String(on));
+      document.documentElement.toggleAttribute("data-plain-lyrics", !on);
+    }
   });
   strip.addEventListener("click", (e) => {
     const t = e.target as Element;

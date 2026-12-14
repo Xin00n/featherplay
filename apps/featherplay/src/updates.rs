@@ -243,7 +243,7 @@ pub fn restart(ctx: &Rc<Ctx>) {
     log!("update: starting the setup for {}", ready.version);
     ctx.load(
         move |_| async move {
-            tokio::task::spawn_blocking(move || {
+            featherplay_controller::task::blocking(move || {
                 let _running = running;
                 let path = stamp_path(&cache);
                 let mut stamp = Stamp::load(&path);

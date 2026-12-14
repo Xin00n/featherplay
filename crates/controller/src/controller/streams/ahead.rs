@@ -49,6 +49,16 @@ const PAGE_PER_MINUTE: usize = 2 * PAGE_ROWS;
 const HEADS_ASKED: usize = 64;
 const MINUTE: Duration = Duration::from_secs(60);
 
+/// A stream URL as `Streams::heads_asked` keeps it: a 64-bit hash (8 bytes) rather than the
+/// URL (~1 KB). Two URLs with one hash would leave a start unfetched, once in 2^58 with 64
+/// kept.
+fn url_hash(url: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    url.hash(&mut h);
+    h.finish()
+}
+
 /// What a resolve ahead that stopped short of yt-dlp (`ResolveError::Deferred`) leaves
 /// (`Streams::deferred`).
 #[derive(Debug, PartialEq, Eq)]
@@ -187,11 +197,12 @@ impl Streams {
     /// rows again and again fetches nothing more.
     pub fn head_wanted(&mut self, id: &TrackId, now: SystemTime) -> Option<ResolvedStream> {
         let stream = self.fresh(id, now)?;
-        if self.heads_asked.contains(&stream.url) {
+        let url = url_hash(&stream.url);
+        if self.heads_asked.contains(&url) {
             return None;
         }
         let stream = stream.clone();
-        self.heads_asked.push_back(stream.url.clone());
+        self.heads_asked.push_back(url);
         if self.heads_asked.len() > HEADS_ASKED {
             self.heads_asked.pop_front();
         }

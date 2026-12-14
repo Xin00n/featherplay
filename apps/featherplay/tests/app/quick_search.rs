@@ -129,6 +129,37 @@ fn results_come_first_and_enter_plays_the_pick_and_closes_the_box() {
     quick_search::close(false);
 }
 
+/// The recent picks' file is read once, off the UI thread, and each pick is saved off it, in
+/// order with the app's other saves: the box shows the picks it keeps, whatever the file
+/// says after.
+#[test]
+fn the_recent_picks_are_read_once_and_saved_off_the_ui_thread() {
+    let scene = scene();
+    let quick = open(&scene);
+    typed(&scene, &quick, "daft");
+    let song = first(&quick, SuggestionKind::Song);
+    down_to(&scene, &quick, song);
+    press(&scene, &quick, Key::Return, false, false);
+    let (saved, done) = std::sync::mpsc::channel();
+    featherplay_controller::task::write_in_order(move || saved.send(()).expect("send"));
+    done.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the saves ran");
+    assert_eq!(
+        quick_search::load_recent().len(),
+        1,
+        "the pick wasn't saved"
+    );
+
+    // Spoiled on the disk, the pick still leads the box: the file isn't read again.
+    let file = Paths::resolve().cache.join("quick-search.json");
+    std::fs::write(&file, b"{ not the picks").expect("write");
+    let quick = open(&scene);
+    let data = quick.global::<QuickData>();
+    assert_eq!(data.get_state(), QuickState::Recent);
+    assert_eq!(data.get_rows().row_count(), 1);
+    quick_search::close(false);
+}
+
 #[test]
 fn shift_enter_plays_songs_next_in_the_order_picked_and_keeps_the_box_open() {
     let scene = scene();

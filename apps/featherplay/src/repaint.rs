@@ -15,7 +15,7 @@ use i_slint_core::window::WindowInner;
 pub fn all(window: &slint::Window) {
     let size = window.size().to_logical(window.scale_factor());
     let rect = LogicalRect::from_size(LogicalSize::new(size.width, size.height));
-    // Slint has no public call for this; the renderer's own is pinned with slint (=1.18.1).
+    // Slint has no public call for this; the renderer's own is pinned with slint (=1.19.1).
     WindowInner::from_pub(window)
         .window_adapter()
         .renderer()

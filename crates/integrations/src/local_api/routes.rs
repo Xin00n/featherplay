@@ -11,8 +11,6 @@ use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, WWW_AUTHENTICATE};
 use hyper::{Method, Request, Response, StatusCode};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::gate::{self, Refusal};
@@ -134,8 +132,8 @@ async fn answer(route: Route, req: Request<Incoming>, shared: &Shared) -> Respon
         Route::Previous => UiCommand::Previous,
         Route::ToggleShuffle => UiCommand::ToggleShuffle,
         Route::SeekTo | Route::GoBack | Route::GoForward => {
-            let Seconds { seconds } = match body(req).await {
-                Ok(b) => b,
+            let seconds = match body_number(req, "seconds").await {
+                Ok(v) => v,
                 Err(bad) => return bad.reply(),
             };
             if !(0.0..=MAX_SECONDS).contains(&seconds) {
@@ -149,8 +147,8 @@ async fn answer(route: Route, req: Request<Incoming>, shared: &Shared) -> Respon
             }
         }
         Route::SetVolume => {
-            let VolumeBody { volume } = match body(req).await {
-                Ok(b) => b,
+            let volume = match body_number(req, "volume").await {
+                Ok(v) => v,
                 Err(bad) => return bad.reply(),
             };
             if !(0.0..=100.0).contains(&volume) {
@@ -159,8 +157,8 @@ async fn answer(route: Route, req: Request<Incoming>, shared: &Shared) -> Respon
             UiCommand::SetVolume(volume.round() as u8)
         }
         Route::SwitchRepeat => {
-            let Iteration { iteration } = match body(req).await {
-                Ok(b) => b,
+            let iteration = match body_number(req, "iteration").await {
+                Ok(v) => v,
                 Err(bad) => return bad.reply(),
             };
             if !(0.0..=1000.0).contains(&iteration) || iteration.fract() != 0.0 {
@@ -178,21 +176,6 @@ async fn answer(route: Route, req: Request<Incoming>, shared: &Shared) -> Respon
             "featherplay is closing.",
         ),
     }
-}
-
-#[derive(Deserialize)]
-struct Seconds {
-    seconds: f64,
-}
-
-#[derive(Deserialize)]
-struct VolumeBody {
-    volume: f64,
-}
-
-#[derive(Deserialize)]
-struct Iteration {
-    iteration: f64,
 }
 
 /// Why a body was refused.
@@ -231,8 +214,8 @@ impl BadBody {
     }
 }
 
-/// The request's JSON body, small and in time.
-async fn body<T: DeserializeOwned>(req: Request<Incoming>) -> Result<T, BadBody> {
+/// Reads a small JSON object body in time and extracts one numeric `field`.
+async fn body_number(req: Request<Incoming>, field: &str) -> Result<f64, BadBody> {
     let declared = req
         .headers()
         .get(CONTENT_LENGTH)
@@ -249,7 +232,12 @@ async fn body<T: DeserializeOwned>(req: Request<Incoming>) -> Result<T, BadBody>
         Ok(Err(_)) => return Err(BadBody::Unreadable),
         Ok(Ok(collected)) => collected.to_bytes(),
     };
-    serde_json::from_slice(&bytes).map_err(|_| BadBody::NotJson)
+    let Value::Object(map) = serde_json::from_slice(&bytes).map_err(|_| BadBody::NotJson)? else {
+        return Err(BadBody::NotJson);
+    };
+    map.get(field)
+        .and_then(Value::as_f64)
+        .ok_or(BadBody::NotJson)
 }
 
 fn refused(why: Refusal) -> Response<Full<Bytes>> {

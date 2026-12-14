@@ -2,6 +2,7 @@
 //! track) and where the queue came from ("Playing from …", and the page that shows it).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use featherplay_core::model::{LikeStatus, Track, TrackId};
@@ -20,6 +21,8 @@ pub enum QueueAction {
         to: usize,
     },
     Remove(usize),
+    /// Play next on an Up next row: moved to the top, no longer an autoplay track.
+    PlayNextUpcoming(usize),
     Clear,
     PlayNext(Track),
     /// A whole list after the current track, in order (the sidebar menu's Play next).
@@ -176,14 +179,21 @@ pub(super) fn liked(t: &Track, likes: &HashMap<TrackId, LikeStatus>) -> Track {
     t
 }
 
-/// `upcoming` as the window shows it (each track `liked`): `last` itself, shared and not
-/// copied, when it's that already, or the end of it after a song change (Next, a song's end,
-/// a skip ahead in Up next); else a new copy.
+/// The queue's upcoming tracks (`Queue::shared`: its entries, and where up next starts) as
+/// the window shows them (each track `liked`). The queue usually has the likes given this
+/// session already (`Input::SetLike`): then they're the queue's own entries, shared, so a long
+/// queue is held once. Else `last` itself when it's that already, or the end of it after a
+/// song change (Next, a song's end, a skip ahead in Up next); else a new copy.
 pub(super) fn shown_upcoming(
     last: &SharedTracks,
-    upcoming: &[Track],
+    (all, from): (Arc<Vec<Track>>, usize),
     likes: &HashMap<TrackId, LikeStatus>,
 ) -> SharedTracks {
+    let upcoming = all.get(from..).unwrap_or(&[]);
+    let liked_since = |t: &Track| likes.get(&t.id).is_some_and(|&like| like != t.like);
+    if !upcoming.is_empty() && !upcoming.iter().any(liked_since) {
+        return SharedTracks::of(all, from);
+    }
     let shows = |shown: &[Track]| {
         shown.len() == upcoming.len()
             && shown
@@ -273,6 +283,7 @@ impl Controller {
         match action {
             QueueAction::Move { from, to } => self.input(Input::MoveUpcoming { from, to }),
             QueueAction::Remove(i) => self.input(Input::RemoveUpcoming(i)),
+            QueueAction::PlayNextUpcoming(i) => self.input(Input::PlayNextUpcoming(i)),
             QueueAction::Clear => self.input(Input::ClearUpcoming),
             edit @ (QueueAction::PlayNext(_)
             | QueueAction::PlayNextAll(_)
@@ -357,6 +368,7 @@ pub fn queue_info(queue: &Queue, from: &PlayingFrom) -> QueueInfo {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     use featherplay_core::model::{LikeStatus, Track, TrackId, VideoType};
 
@@ -373,49 +385,59 @@ mod tests {
             thumbnail: None,
             like: LikeStatus::Indifferent,
             counterpart: None,
+            library: None,
         }
     }
 
-    /// The window's copy of Up next is shared while it stays the same; a change (here a
-    /// like given this session) makes a new one with it, and the copy held before keeps
-    /// what it showed.
+    /// Up next shares the queue's own entries while they're as the window shows them; a like
+    /// given this session the queue doesn't have yet makes a copy with it, kept while it
+    /// stays the same, and the copy held before keeps what it showed.
     #[test]
-    fn up_next_is_shared_until_it_changes() {
-        let queue = [track("a"), track("b")];
+    fn up_next_shares_the_queues_entries_until_a_like_differs() {
+        let queue = Arc::new(vec![track("a"), track("b")]);
         let mut likes = HashMap::new();
-        let shown = shown_upcoming(&SharedTracks::default(), &queue, &likes);
+        let shown = shown_upcoming(&SharedTracks::default(), (queue.clone(), 0), &likes);
         assert_eq!(&shown[..], &queue[..]);
-        let again = shown_upcoming(&shown, &queue, &likes);
-        assert!(std::ptr::eq(shown.as_ptr(), again.as_ptr()), "not copied");
+        assert!(std::ptr::eq(shown.as_ptr(), queue.as_ptr()), "not copied");
 
         likes.insert(TrackId("b".into()), LikeStatus::Like);
-        let liked = shown_upcoming(&again, &queue, &likes);
+        let liked = shown_upcoming(&shown, (queue.clone(), 0), &likes);
         assert_eq!(liked[1].like, LikeStatus::Like);
         assert_eq!(&shown[..], &queue[..]);
-        let after = shown_upcoming(&liked, &queue, &likes);
+        let after = shown_upcoming(&liked, (queue.clone(), 0), &likes);
         assert!(
             std::ptr::eq(liked.as_ptr(), after.as_ptr()),
             "the like is seen as shown"
         );
+
+        // The queue took the like: its own entries again.
+        let mut taken = (*queue).clone();
+        taken[1].like = LikeStatus::Like;
+        let taken = Arc::new(taken);
+        let shared = shown_upcoming(&after, (taken.clone(), 0), &likes);
+        assert!(std::ptr::eq(shared.as_ptr(), taken.as_ptr()));
     }
 
-    /// After a song change Up next is what's left of the copy shown, still shared, and equal
-    /// to a copy of its own; tracks added after it make a new one.
+    /// After a song change Up next is the rest of the queue's entries, still shared, and
+    /// equal to a copy of its own; a like the queue lacks there shares the rest of the
+    /// copy shown; nothing left, nothing shown.
     #[test]
-    fn up_next_after_a_song_change_shares_the_rest_of_the_last() {
-        let queue = [track("a"), track("b"), track("c")];
-        let likes = HashMap::new();
-        let shown = shown_upcoming(&SharedTracks::default(), &queue, &likes);
-        let next = shown_upcoming(&shown, &queue[1..], &likes);
+    fn up_next_after_a_song_change_shares_the_rest() {
+        let queue = Arc::new(vec![track("a"), track("b"), track("c")]);
+        let mut likes = HashMap::new();
+        let shown = shown_upcoming(&SharedTracks::default(), (queue.clone(), 0), &likes);
+        let next = shown_upcoming(&shown, (queue.clone(), 1), &likes);
         assert_eq!(&next[..], &queue[1..]);
         assert!(std::ptr::eq(&shown[1], &next[0]), "not copied");
         assert_eq!(next, SharedTracks::from(&queue[1..]));
-        let again = shown_upcoming(&next, &queue[1..], &likes);
-        assert!(std::ptr::eq(next.as_ptr(), again.as_ptr()));
 
-        let more = [track("b"), track("c"), track("d")];
-        let grown = shown_upcoming(&next, &more, &likes);
-        assert_eq!(&grown[..], &more[..]);
-        assert!(shown_upcoming(&grown, &[], &likes).is_empty());
+        likes.insert(TrackId("c".into()), LikeStatus::Like);
+        let liked = shown_upcoming(&next, (queue.clone(), 1), &likes);
+        let rest = shown_upcoming(&liked, (queue.clone(), 2), &likes);
+        assert!(
+            std::ptr::eq(&liked[1], &rest[0]),
+            "the copy's rest, not copied"
+        );
+        assert!(shown_upcoming(&rest, (queue.clone(), 3), &likes).is_empty());
     }
 }

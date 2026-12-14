@@ -27,7 +27,8 @@
 //! when other work loads the machine, so each page gets up to 3 tries.
 
 use crate::support::{
-    self, TABS_H, TABS_Y, click_tab, frames, home_at, long_rows, panel, quantile, wheel_run,
+    self, TABS_H, TABS_Y, click_tab, frames, home_at, long_rows, panel, quantile, scene_at,
+    wheel_run,
 };
 use featherplay::snapshot::Scene;
 use featherplay::ui::{AppWindow, Frame, HomeData, NowPlayingData, PlaylistData, TrackRow};
@@ -58,7 +59,7 @@ fn scroll(ui: &AppWindow, at: LogicalPosition) -> Vec<f64> {
                 wheel_run(w, at, 30, notches)
                     .into_iter()
                     .filter(|f| f.damaged > 0)
-                    .map(|f| f.cpu),
+                    .map(|f| f.cpu()),
             );
         }
         ui.global::<Frame>().set_scrolling(false);
@@ -193,10 +194,10 @@ fn a_4k_home_scroll_frame_is_cheap() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "Windows only: it counts the thread's cycles")]
+#[cfg_attr(all(windows, debug_assertions), ignore = "a release-build ceiling")]
 fn a_4k_playlist_scroll_frame_is_cheap() {
-    let scene = home_at(W, H, SCALE);
-    scene.open("playlist").expect("playlist");
-    settle(&scene);
+    let scene = scene_at(W, H, SCALE, "playlist", false);
     let d = scene.ui.global::<PlaylistData>();
     let rows: Vec<TrackRow> = d.get_tracks().iter().collect();
     assert!(!rows.is_empty(), "no playlist rows");

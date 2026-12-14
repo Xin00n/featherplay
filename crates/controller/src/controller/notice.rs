@@ -36,6 +36,9 @@ pub(super) fn failure(e: &ResolveError) -> Failure {
     let kind = match e {
         e @ ResolveError::Unavailable(_) if e.is_refusal() => FailKind::Refused,
         ResolveError::Unavailable(_) | ResolveError::AgeRestricted { .. } => FailKind::Unavailable,
+        ResolveError::BotCheck { signed_in, .. } => FailKind::BotCheck {
+            signed_in: *signed_in,
+        },
         ResolveError::ToolFailed { .. } => FailKind::Broken,
         ResolveError::Sidecar(e) => FailKind::Setup(e.fault),
         // Only a resolve ahead of a click ends so, and the player never gets it (`streams.rs`).
@@ -62,7 +65,7 @@ pub(super) fn refused_toast(redirected: bool, told: &mut bool) -> UiEvent {
 fn describe(e: &ResolveError) -> String {
     match e {
         ResolveError::Unavailable(m) => format!("unavailable: {m}"),
-        e @ ResolveError::AgeRestricted { .. } => e.to_string(),
+        e @ (ResolveError::AgeRestricted { .. } | ResolveError::BotCheck { .. }) => e.to_string(),
         ResolveError::ToolMissing => "yt-dlp or deno is missing".into(),
         ResolveError::ToolFailed { code, stderr_tail } => {
             format!("yt-dlp failed ({code}): {stderr_tail}")
@@ -100,7 +103,9 @@ impl Controller {
                     });
                 }
             },
-            Notice::Unavailable | Notice::CouldNotPlay => self.tell(said, None),
+            Notice::Unavailable | Notice::CouldNotPlay | Notice::BotCheck { .. } => {
+                self.tell(said, None)
+            }
             // With Copy diagnostics, for a report: the cause is on the user's side, and
             // differs from one PC to the next.
             Notice::HelpersFailed(_) => (self.ui.events)(UiEvent::HelpersFailed(said.text())),
@@ -231,6 +236,26 @@ mod tests {
                 tool_failed("ERROR: boom"),
                 FailKind::Broken,
                 Some("yt-dlp failed (1): ERROR: boom"),
+            ),
+            (
+                "bot check while signed out",
+                ResolveError::BotCheck {
+                    signed_in: false,
+                    message: "LOGIN_REQUIRED: Sign in to confirm you're not a bot".into(),
+                },
+                FailKind::BotCheck { signed_in: false },
+                Some(
+                    "bot check (signed out; sign in or change VPN/proxy): LOGIN_REQUIRED: Sign in to confirm you're not a bot",
+                ),
+            ),
+            (
+                "bot check while signed in",
+                ResolveError::BotCheck {
+                    signed_in: true,
+                    message: "LOGIN_REQUIRED: Sign in to confirm you're not a bot".into(),
+                },
+                FailKind::BotCheck { signed_in: true },
+                None,
             ),
         ];
         for (label, error, kind, detail) in cases {

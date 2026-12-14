@@ -234,6 +234,7 @@ pub fn open(
     room: Room,
     profile: PathBuf,
     page: Page,
+    proxy: Option<String>,
     events: impl Fn(Event) + Send + 'static,
     done: impl FnOnce(Outcome) + Send + 'static,
 ) -> Result<Remote, String> {
@@ -242,7 +243,7 @@ pub fn open(
         .name("featherplay-signin".into())
         .spawn(move || {
             EVENTS.with(|e| *e.borrow_mut() = Some(Box::new(events)));
-            if let Some(outcome) = run(parent.hwnd(), room, &profile, page, &ready) {
+            if let Some(outcome) = run(parent.hwnd(), room, &profile, page, proxy, &ready) {
                 done(outcome);
             }
         })
@@ -260,6 +261,7 @@ fn run(
     room: Room,
     profile: &Path,
     page: Page,
+    proxy: Option<String>,
     ready: &SyncSender<Result<isize, String>>,
 ) -> Option<Outcome> {
     let control = match create_control() {
@@ -280,7 +282,7 @@ fn run(
     let _ = ready.send(Ok(control.0 as isize));
     Some(
         run_with(profile, |profile| {
-            attach_and_pump(control, parent, profile, &page)
+            attach_and_pump(control, parent, profile, &page, proxy.as_deref())
         })
         .0,
     )
@@ -324,8 +326,14 @@ fn run_with(profile: &Path, pump: impl FnOnce(&Path) -> Result<(), String>) -> (
 }
 
 /// Creates the webview in `parent` at `page.start` and runs the loop until `control` is gone.
-fn attach_and_pump(control: HWND, parent: HWND, profile: &Path, page: &Page) -> Result<(), String> {
-    let made = create_webview(parent, profile, page);
+fn attach_and_pump(
+    control: HWND,
+    parent: HWND,
+    profile: &Path,
+    page: &Page,
+    proxy: Option<&str>,
+) -> Result<(), String> {
+    let made = create_webview(parent, profile, page, proxy);
     if let Err(e) = made {
         // Closed while WebView2 was starting: the message window is already gone and the
         // wait inside `create_webview` took its WM_QUIT. Never pump again then: WebView2's
@@ -431,18 +439,28 @@ fn emit(event: Event) {
     });
 }
 
-fn create_webview(parent: HWND, profile: &Path, page: &Page) -> Result<(), String> {
+fn create_webview(
+    parent: HWND,
+    profile: &Path,
+    page: &Page,
+    proxy: Option<&str>,
+) -> Result<(), String> {
     let (ends_at, opens_here) = (page.ends_at, page.opens_here);
     let folder = HSTRING::from(profile.as_os_str());
+    let browser_args = proxy.map(|p| format!("--proxy-server={p}"));
     let env = {
         let (tx, rx) = std::sync::mpsc::channel();
         CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
             // SAFETY: a null browser folder picks the installed runtime. `folder` is moved
-            // into this closure, so the string its pointer reads outlives the call; `options`
-            // and `handler` are live COM objects borrowed for the call.
+            // into this closure, so the string its pointer reads outlives the call;
+            // `raw_options` is uniquely owned when setting additional browser arguments;
+            // `options` and `handler` are live COM objects borrowed for the call.
             Box::new(move |handler| unsafe {
-                let options: ICoreWebView2EnvironmentOptions =
-                    CoreWebView2EnvironmentOptions::default().into();
+                let raw_options = CoreWebView2EnvironmentOptions::default();
+                if let Some(args) = browser_args {
+                    raw_options.set_additional_browser_arguments(args);
+                }
+                let options: ICoreWebView2EnvironmentOptions = raw_options.into();
                 CreateCoreWebView2EnvironmentWithOptions(
                     PCWSTR::null(),
                     PCWSTR(folder.as_ptr()),

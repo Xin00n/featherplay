@@ -64,7 +64,11 @@ log = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["rt", "time", "fs", "io-util", "sync", "macros", "signal"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+# Null output and first-sound inspection for the cross-crate live timing tests (`tests/it/timing.rs`).
+featherplay-audio = { path = "../audio", features = ["test-support"] }
+# Multi-threaded runtime for the live probe / timing tests (`tests/it/{live,play_probe,resolve_steps,timing}.rs`).
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+proptest = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,5 +1,5 @@
 // The song menu: Play next, Add to queue, Like or Dislike, Add to
-// playlist, Start radio. Any track row opens it with `SongMenu.show(row, x, y, top)` (window
+// playlist, Start radio, then Save to library (or Remove from library) and Copy link. Any track row opens it with `SongMenu.show(row, x, y, top)` (window
 // coordinates); `SongMenuLayer` in app.slint draws it over everything. `src/song_menu.rs`
 // connects the actions.
 import { ListView } from "list_view.slint";
@@ -15,12 +15,23 @@ export global SongMenu {
     out property <length> anchor-y;
     // Where a menu that opens upward ends: the top of the row or button it was opened from.
     out property <length> anchor-top;
+    // Queue row index when opened from Up next; Play next moves that row instead of adding a copy.
+    out property <int> queue-index: -1;
     // The playlist list replaces the actions ("Add to playlist").
     in-out property <bool> choosing;
     // The user's playlists, set by Rust when the menu opens.
     in property <[CardItem]> playlists;
     // Signed out, Add to playlist asks to sign in (`add-signed-out`) instead of listing.
     in property <bool> signed-in: true;
+    // The song's plays on this PC, the menu's quiet last line ("Played 31 times · first on
+    // 1 November"); "" for none.
+    in property <string> stats-line;
+    // A listen brought in by name only (no video id): the actions that need one are
+    // hidden, and "Search for this song" stands in their place.
+    in property <bool> named;
+    // The song's place in the library, set by Rust when the menu opens: 0 unknown (its row
+    // gave no library tokens: Save to library is hidden), 1 not saved, 2 saved.
+    in property <int> library;
 
     callback opened(string);
     callback play-next(string);
@@ -31,17 +42,26 @@ export global SongMenu {
     callback add-to-playlist(string, string);
     callback add-signed-out();
     callback start-radio(string);
+    callback search-named(string);
+    // Save to library (true) or Remove from library (false).
+    callback save(string, bool);
+    callback copy-link(string);
 
     // Opens down from (`x`, `y`), or up ending at `top` when there's no room below, so it
     // doesn't cover its own row. For a right-click, `top` is `y`.
     public function show(t: TrackRow, x: length, y: length, top: length) {
         self.track = t;
+        self.queue-index = -1;
         self.anchor-x = x;
         self.anchor-y = y;
         self.anchor-top = top;
         self.choosing = false;
         self.open = true;
         self.opened(t.id);
+    }
+    public function show-queue-item(t: TrackRow, index: int, x: length, y: length, top: length) {
+        self.show(t, x, y, top);
+        self.queue-index = index;
     }
     public function close() {
         self.open = false;
@@ -57,6 +77,8 @@ export global MenuIcons {
     // A pushpin, as the sidebar marks a pinned entry; and struck through.
     out property <string> pin: "M9 4.5 H15 M10.2 4.5 V10 L7.5 13.5 H16.5 L13.8 10 V4.5 M12 13.5 V19.5";
     out property <string> unpin: MenuIcons.pin + " M4.5 4.5 L19.5 19.5";
+    // A chain link: Copy link.
+    out property <string> link: "M10.2 13.8 a3.6 3.6 0 0 0 5.1 0 L18.4 10.7 a3.6 3.6 0 0 0 -5.1 -5.1 L11.8 7.1 M13.8 10.2 a3.6 3.6 0 0 0 -5.1 0 L5.6 13.3 a3.6 3.6 0 0 0 5.1 5.1 L12.2 16.9";
 }
 
 // A menu row (this menu and the playlist menu's).
@@ -126,22 +148,23 @@ export component SongMenuLayer inherits Rectangle {
     in property <length> bottom-limit: root.height;
     property <length> w: 256px;
     property <length> head-h: 56px;
-    property <length> actions-h: 6 * 36px + 2 * 9px;
+    property <length> actions-h: SongMenu.named ? 36px : (7 + (SongMenu.library > 0 ? 1 : 0)) * 36px + 3 * 9px;
     property <length> list-h: min(8, max(1, SongMenu.playlists.length)) * 40px;
     // The playlist list's head: Back, then New playlist… over a hairline.
     property <length> list-head: 36px + 40px + 9px;
-    property <length> h: 2 * Theme.s2 + root.head-h + 9px + (SongMenu.choosing ? root.list-head + root.list-h : root.actions-h);
+    property <length> foot-h: SongMenu.stats-line != "" && !SongMenu.choosing ? 9px + 28px : 0px;
+    property <length> h: 2 * Theme.s2 + root.head-h + 9px + (SongMenu.choosing ? root.list-head + root.list-h : root.actions-h) + root.foot-h;
 
     // The panel stays instantiated so it can fold away (`MenuPanel`): it unfolds from the
     // anchor, down or (with no room below) up.
     property <bool> open: SongMenu.open;
-    // Closed by Escape: keyboard actions don't animate.
-    property <bool> snap: false;
+    // Closed by Escape: it folds quicker (`MenuPanel.quick`).
+    property <bool> quick: false;
     property <bool> left: SongMenu.anchor-x + root.w + 8px > root.width;
     property <bool> up: SongMenu.anchor-y + root.h + 8px > root.bottom-limit;
     changed open => {
         if root.open {
-            root.snap = false;
+            root.quick = false;
             keys.focus();
         }
     }
@@ -177,7 +200,7 @@ export component SongMenuLayer inherits Rectangle {
         // ends at the anchor's top).
         open: root.open;
         up: root.up;
-        snap: root.snap;
+        quick: root.quick;
         full-h: root.h;
         x: root.left ? max(8px, SongMenu.anchor-x - root.w) : SongMenu.anchor-x;
         y: root.up ? max(8px, SongMenu.anchor-top - self.height) : SongMenu.anchor-y;
@@ -194,7 +217,7 @@ export component SongMenuLayer inherits Rectangle {
                     if SongMenu.choosing {
                         SongMenu.choosing = false;
                     } else {
-                        root.snap = true;
+                        root.quick = true;
                         root.close();
                     }
                     return accept;
@@ -236,7 +259,21 @@ export component SongMenuLayer inherits Rectangle {
             width: parent.width;
         }
 
-        if !SongMenu.choosing: VerticalLayout {
+        // A listen known by name only: the one action in the others' place.
+        MenuItem {
+            visible: SongMenu.named && !SongMenu.choosing;
+            enabled: root.open;
+            x: Theme.s2;
+            y: Theme.s2 + root.head-h + 9px;
+            width: parent.width - 2 * Theme.s2;
+            icon: Icons.search;
+            label: @tr("Search for this song");
+            clicked => {
+                SongMenu.search-named(SongMenu.track.id);
+                root.close();
+            }
+        }
+        if !SongMenu.named && !SongMenu.choosing: VerticalLayout {
             // Back from the playlist list: slides in from the left.
             property <bool> in: false;
             init => { self.in = true; }
@@ -308,6 +345,47 @@ export component SongMenuLayer inherits Rectangle {
                     root.close();
                 }
             }
+            Divider { }
+            MenuItem {
+                visible: SongMenu.library > 0;
+                height: self.visible ? 36px : 0px;
+                enabled: root.open;
+                icon: SongMenu.library == 2 ? Icons.bookmark-filled : Icons.bookmark;
+                icon-filled: SongMenu.library == 2;
+                label: SongMenu.library == 2 ? @tr("Remove from library") : @tr("Save to library");
+                clicked => {
+                    SongMenu.save(SongMenu.track.id, SongMenu.library != 2);
+                    root.close();
+                }
+            }
+            MenuItem {
+                enabled: root.open;
+                icon: MenuIcons.link;
+                label: @tr("Copy link");
+                clicked => {
+                    SongMenu.copy-link(SongMenu.track.id);
+                    root.close();
+                }
+            }
+        }
+
+        // The song's plays on this PC, under the actions.
+        Divider {
+            visible: root.foot-h > 0;
+            x: 0;
+            y: Theme.s2 + root.head-h + 9px + root.actions-h;
+            width: parent.width;
+        }
+        Body {
+            visible: root.foot-h > 0;
+            x: Theme.s2 + 8px;
+            y: Theme.s2 + root.head-h + 9px + root.actions-h + 9px;
+            width: parent.width - 2 * Theme.s2 - 16px;
+            height: 28px;
+            vertical-alignment: center;
+            text: SongMenu.stats-line;
+            font-size: Theme.t-meta;
+            color: Theme.text2;
         }
 
         if SongMenu.choosing: Rectangle {

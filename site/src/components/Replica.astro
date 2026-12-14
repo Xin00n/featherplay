@@ -11,6 +11,7 @@ import Icon from "./Icon.astro";
 import Mark from "./Mark.astro";
 import { demoStart, songs, type Song } from "../data/songs";
 import { albumLine, currentLineIndex, formatTime, lyricsSource, type View } from "../demo/player";
+import { lineDistance } from "../demo/lyric-lines";
 
 interface Props {
   songId?: string;
@@ -74,11 +75,12 @@ const shortcuts = [
   ...playlists.map(([name, s]) => ({ id: s.id, title: name, line: "Playlist · made for the demo", cover: s.cover })),
   ...songs.slice(0, 5).map((s) => ({ id: s.id, title: s.album?.title ?? s.title, line: s.album ? `Album · ${s.artist}` : `Single · ${s.artist}`, cover: s.cover })),
 ];
-const pages: { page: View; icon: "home" | "library" | "explore" | "history"; label: string }[] = [
+const pages: { page: View; icon: "home" | "library" | "explore" | "history" | "stats"; label: string }[] = [
   { page: "home", icon: "home", label: "Home" },
   { page: "library", icon: "library", label: "Library" },
   { page: "explore", icon: "explore", label: "Explore" },
   { page: "history", icon: "history", label: "History" },
+  { page: "stats", icon: "stats", label: "Stats" },
 ];
 ---
 
@@ -95,6 +97,7 @@ const pages: { page: View; icon: "home" | "library" | "explore" | "history"; lab
   data-has-lyrics={String(hasLyrics)}
   data-queue-open="false"
   data-side-open="true"
+  data-rail="false"
   data-queue-tab="next"
   data-lyrics-tab={String(lyricsTab)}
   data-song={song.id}
@@ -107,7 +110,7 @@ const pages: { page: View; icon: "home" | "library" | "explore" | "history"; lab
   <p class="visually-hidden" id={summaryId}>
     A working demo of featherplay's window, playing short clips of six songs under free licences. You can play and pause, skip, like a
     song or mark it not for you, open the lyrics and click a line to jump to it, scroll the lyrics, search, browse the
-    sidebar's pages, open Up next, Related and the lyrics beside the song, clear Up next, and minimise the window to the tray.
+    sidebar's pages, fold the sidebar to its icons and back, open Up next, Related and the lyrics beside the song, clear Up next, and minimise the window to the tray.
   </p>
 
   <!-- featherplay's own title bar (top_bar.slint): one 48 px row over the sidebar and the page.
@@ -127,6 +130,14 @@ const pages: { page: View; icon: "home" | "library" | "explore" | "history"; lab
     <span class="tb-nav" data-chrome="browse" hidden={isNow}>
       <button class="tb-b tb-menu" type="button" aria-label="Menu" aria-disabled="true" tabindex="-1">
         <Icon name="menu" size={20} />
+      </button>
+      <!-- The sidebar's toggle (sidebar_toggle.slint): text2 at rest, a frame whose divider
+           stands where the sidebar's edge is (10 of 24 beside the full sidebar, 7.5 on the rail). -->
+      <button class="tb-b tb-side" type="button" data-act="sidebar" aria-label="Collapse sidebar">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+          ><path d="M5.5 5 H18.5 A1.5 1.5 0 0 1 20 6.5 V17.5 A1.5 1.5 0 0 1 18.5 19 H5.5 A1.5 1.5 0 0 1 4 17.5 V6.5 A1.5 1.5 0 0 1 5.5 5 Z"
+          ></path><path class="tb-side-edge" d="M10 5 V19"></path></svg
+        >
       </button>
       <button class="tb-b" type="button" data-act="back" aria-label="Back"><Icon name="back" size={20} /></button>
       <button class="tb-b tb-fwd" type="button" aria-label="Forward" aria-disabled="true" tabindex="-1"><Icon name="forward" size={20} /></button>
@@ -410,6 +421,12 @@ const pages: { page: View; icon: "home" | "library" | "explore" | "history"; lab
         <div class="songs" data-history-list></div>
       </section>
 
+      <!-- Stats: what's played here makes it (pages/stats.slint); the demo keeps none -->
+      <section class="page stats" data-pane="stats" aria-label="Stats" hidden={view !== "stats"}>
+        <h3 class="page-title">Stats</h3>
+        <p class="empty">Your stats are made from what you play here and kept on this PC. Nothing is sent.</p>
+      </section>
+
       <!-- Search -->
       <section class="page search" data-pane="search" aria-label="Search results" hidden={view !== "search"}>
         <h3 class="page-h" data-search-heading>Songs</h3>
@@ -425,10 +442,11 @@ const pages: { page: View; icon: "home" | "library" | "explore" | "history"; lab
         <button class="fp-ib back" type="button" data-act="back" aria-label="Back">
           <Icon name="back" size={20} />
         </button>
-        <!-- Where the queue comes from, centred in the header row; it opens Up next. -->
+        <!-- Where the queue comes from, centred in the header row; it opens Up next. It elides
+             in the room the lyrics' buttons and the pill leave it, and goes under 96 px. -->
         <button class="np-source" type="button" data-act="source">
           <span class="src-l">Playing from</span>
-          <span class="src-t">Made for the demo<Icon name="chevronRight" size={16} /></span>
+          <span class="src-t"><span class="src-n">Made for the demo</span><Icon name="chevronRight" size={16} /></span>
         </button>
         <!-- Translate and the lyrics menu's ⋯, left of the pill while the lyrics show (the demo's
              lyrics are in English and have no other matches: only drawn). -->
@@ -479,6 +497,7 @@ const pages: { page: View; icon: "home" | "library" | "explore" | "history"; lab
                     type="button"
                     data-at={l.atMs}
                     data-state={lineState(i)}
+                    data-d={lineDistance(i, current)}
                     aria-current={i === current ? "true" : undefined}
                   >
                     {l.line}
@@ -556,7 +575,7 @@ const pages: { page: View; icon: "home" | "library" | "explore" | "history"; lab
               {
                 !lite && song.lyrics.map((l, i) => (
                   <li>
-                    <button class="line" type="button" data-at={l.atMs} data-state={lineState(i)}>
+                    <button class="line" type="button" data-at={l.atMs} data-state={lineState(i)} data-d={lineDistance(i, current)}>
                       {l.line}
                     </button>
                   </li>

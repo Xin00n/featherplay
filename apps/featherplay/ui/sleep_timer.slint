@@ -118,9 +118,27 @@ export component SleepLayer inherits Rectangle {
     in property <length> anchor;
     callback closed();
     property <bool> open: Sleep.open;
+    property <bool> entered: false;
     changed open => {
         if self.open {
+            root.entered = false;
             keys.focus();
+            if Theme.fading {
+                enter.running = true;
+            } else {
+                root.entered = true;
+            }
+        } else {
+            enter.running = false;
+            root.entered = false;
+        }
+    }
+    enter := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.entered = true;
         }
     }
     function close() {
@@ -139,19 +157,34 @@ export component SleepLayer inherits Rectangle {
         }
     }
     Rectangle {
+        property <length> dy: root.entered ? 0px : Theme.nudge;
         width: max(times.preferred-width, ends.preferred-width, Sleep.running ? line.preferred-width : 0px) + 2 * Theme.s4;
         height: lay.preferred-height;
         x: max(8px, min(root.anchor - self.width / 2, root.width - self.width - 8px));
-        y: root.bottom - Theme.s2 - self.height;
+        y: root.bottom - Theme.s2 - self.height + self.dy;
         border-radius: Theme.r-l;
-        background: Theme.panel;
+        backdrop-blur: Theme.glass-blur;
+        background: Theme.frosted ? Theme.glass-popover : Theme.panel;
         border-width: 1px;
-        border-color: Theme.card-edge;
+        border-color: Theme.frosted ? Theme.glass-edge : Theme.card-edge;
+        opacity: root.entered ? 1 : 0;
+        transform-scale: root.entered ? 1 : (Theme.moving ? 0.98 : 1);
+        animate opacity, transform-scale, dy { duration: root.entered ? Theme.t-menu : 0ms; easing: Curves.ease-out; }
         drop-shadow-blur: 24px;
         drop-shadow-offset-y: 8px;
         drop-shadow-color: Theme.cover-shadow;
         accessible-role: list;
         accessible-label: @tr("Sleep timer");
+        Rectangle {
+            visible: Theme.frosted;
+            x: 1px;
+            y: 1px;
+            width: max(0px, parent.width - 2px);
+            height: max(0px, parent.height - 2px);
+            border-radius: max(0px, parent.border-radius - 1px);
+            border-width: 1px;
+            border-color: Theme.glass-rim;
+        }
         // Swallows clicks on the panel's padding.
         TouchArea { }
         keys := FocusScope {
@@ -173,8 +206,11 @@ export component SleepLayer inherits Rectangle {
                 color: Theme.text1;
                 vertical-alignment: center;
             }
-            if Sleep.running: Rectangle {
-                height: 18px;
+            // In a layout with no spacing, a hidden line of no height leaves nothing: no `if`
+            // (a component of its own in the exe) needed.
+            Rectangle {
+                visible: Sleep.running;
+                height: Sleep.running ? 18px : 0px;
                 Body {
                     x: 0;
                     y: 2px;

@@ -4,7 +4,7 @@ name: Play probe
 # playable stream at all? For a few public Creative Commons songs it tries every resolver
 # step on its own (the native request, yt-dlp as the app runs it, yt-dlp's defaults and
 # single yt-dlp clients) without sign-in, fetches the first 1 MiB of each URL, and records
-# works / blocked / broken (crates/audio/tests/it/play_probe.rs). It never fails on a
+# works / blocked / broken (crates/controller/tests/it/play_probe.rs). It never fails on a
 # blocked or broken step: the table in the job summary and the artifact is the result.
 
 on:
@@ -38,8 +38,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Build the audio crate's tests
-        run: cargo test -p featherplay-audio --no-run
+      - name: Build the controller crate's tests
+        run: cargo test -p featherplay-controller --no-run
 
       - name: Probe every resolver step
         shell: bash
@@ -48,7 +48,7 @@ jobs:
           export PLAY_PROBE_OUT="$RUNNER_TEMP/play-probe.md"
           mkdir -p "$FEATHERPLAY_HOME"
           echo "Run at $(date -u '+%Y-%m-%d %H:%M UTC') on a GitHub-hosted $RUNNER_OS runner." | tee -a "$GITHUB_STEP_SUMMARY" > "$PLAY_PROBE_OUT"
-          cargo test -p featherplay-audio --test it -- play_probe::play_probe_sweeps_every_step --ignored --exact --nocapture
+          cargo test -p featherplay-controller --test it -- play_probe::play_probe_sweeps_every_step --ignored --exact --nocapture
 
       - name: Upload the table
         if: always()

@@ -1,5 +1,6 @@
 //! `--snapshot <page> --fixtures [--theme dark|light] [--size WxH] [--queue]
-//! [--hover X,Y | --press X,Y] [--hold-loading | --hold-error] [--track N] [--shuffle] [--language CODE] --out <png>`:
+//! [--hover X,Y | --press X,Y] [--hold-loading | --hold-error] [--track N] [--shuffle]
+//! [--backdrop mica|mica-alt] [--language CODE] --out <png>`:
 //! renders the real window offscreen (no window is shown, nothing is captured from the
 //! screen) with fixture data, waits until every load and cover has arrived, and writes a PNG.
 //! No controller runs; the bar shows a fixture track paused at 2:41. `--hover` puts the
@@ -9,6 +10,10 @@
 //! `--track N` plays the radio fixture's Nth track instead of its first, for another cover
 //! and so another accent; past the radio, its first track wears the cover of one of the
 //! artist fixture's albums and singles. `--shuffle` shows Shuffle on, a lit toggle.
+//! `--visualizer` shows the player bar's visualizer in that mode, still, with a made-up sound.
+//! `--palette` draws in a colour theme (`palettes::key`), light or dark as it is.
+//! `--backdrop` draws the window as it goes over that system backdrop: the PNG's alpha is
+//! what DWM's material shows through.
 
 use std::cell::RefCell;
 use std::ops::ControlFlow;
@@ -21,7 +26,7 @@ use std::time::{Duration, Instant};
 use featherplay_controller::catalog::{Catalog, Source};
 use featherplay_controller::fixtures::Fixtures;
 use featherplay_core::model::{AlbumRef, ArtistRef, Track};
-use featherplay_store::{Paths, ThemeMode};
+use featherplay_store::{BarVisualizer, ColourTheme, Paths, ThemeMode};
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::AccessibleRole;
@@ -151,6 +156,12 @@ pub struct SnapshotOptions {
     pub track: usize,
     /// Shuffle is on (the bar's toggle lit).
     pub shuffle: bool,
+    /// The player bar's visualizer, still (`visualizer::show_still`).
+    pub visualizer: BarVisualizer,
+    /// The colour theme, its light or dark winning over `dark`.
+    pub colour_theme: ColourTheme,
+    /// `Theme.backdrop`: 0 Solid, 1 Mica, 2 Mica Alt.
+    pub backdrop: i32,
     /// The language to render in ("" or "en" for English), as Settings > Window picks it.
     pub language: String,
     pub out: PathBuf,
@@ -269,9 +280,10 @@ impl Scene {
     }
 
     /// The radio's `track`th track coming in by a crossfade of `fade`, as the controller
-    /// reports one: playing, the crossfade on.
+    /// reports one: playing from its start, the crossfade on.
     pub fn crossfade_to(&self, track: usize, fade: std::time::Duration) -> Result<(), String> {
         let mut state = player_state(&self.fixtures, track)?;
+        state.position = std::time::Duration::ZERO;
         state.playing = true;
         state.audible = true;
         state.crossfade = Some(fade);
@@ -443,12 +455,18 @@ fn render(o: &SnapshotOptions) -> Result<(), String> {
     if o.shuffle {
         ui.global::<Player>().set_shuffle(true);
     }
+    crate::visualizer::show_still(ui, o.visualizer);
     if o.signed_out {
         app::on_event(UiEvent::Account { signed_in: false });
     }
     // Before the page opens, as the saved choice is: it lays the stage out without the panel.
     if o.page.ends_with("-side-hidden") {
         ui.global::<Frame>().set_side_open(false);
+    }
+    // The demo plays: a year and more of the radio's songs, or none.
+    if let Some(kind) = o.page.strip_prefix("stats") {
+        let tracks = scene.fixtures.radio().map_err(|e| e.to_string())?;
+        crate::pages::stats::show_for_snapshot(kind, &tracks);
     }
     scene.open(&o.page)?;
     // After the page change's own handler, which closes the drawer and the sheet.
@@ -461,7 +479,18 @@ fn render(o: &SnapshotOptions) -> Result<(), String> {
     frame.set_drawer_open(o.drawer_open);
     frame.set_volume_open(o.volume_open);
     // After `wire` applied the saved Appearance setting and the page showed it.
+    // As a theme picked in Settings: its own accent. Without `--palette`, the saved one.
+    if o.colour_theme != ColourTheme::Default {
+        crate::pages::settings::apply_colour_theme(&scene.ctx, o.colour_theme);
+        crate::follow::set_accent(
+            &scene.ctx,
+            featherplay_store::Accent::Cover,
+            featherplay_store::AccentColour::default(),
+            true,
+        );
+    }
     scene.theme(o.dark);
+    ui.global::<Theme>().set_backdrop(o.backdrop);
     let settle = || scene.settle();
     settle();
     if o.page.starts_with("settings-search")
@@ -484,9 +513,19 @@ fn render(o: &SnapshotOptions) -> Result<(), String> {
             scene.settle_once();
         }
     }
-    if o.page == "album-menu" {
+    if o.page.starts_with("album-menu") {
         crate::song_menu::show_for_snapshot(ctx);
+        if o.page == "album-menu-saved" {
+            ui.global::<crate::ui::SongMenu>().set_library(2);
+        }
         settle();
+    }
+    // A save or subscription shown as made (the fixtures' account has none).
+    match o.page.as_str() {
+        "album-saved" => ui.global::<crate::ui::AlbumData>().set_saved(true),
+        "playlist-other-saved" => ui.global::<crate::ui::PlaylistData>().set_saved(true),
+        "artist-subscribed" => ui.global::<crate::ui::ArtistData>().set_subscribed(true),
+        _ => {}
     }
     if o.page.starts_with("album-actions") {
         crate::album_actions::show_for_snapshot(ctx, o.page == "album-actions-confirm");
@@ -777,8 +816,12 @@ fn render(o: &SnapshotOptions) -> Result<(), String> {
         crate::pages::settings::show_local_api_for_snapshot(ctx);
         settle();
     }
-    if o.page == "settings-scrobbling" {
-        crate::pages::settings::show_connected_for_snapshot(ctx);
+    if let Some(state) = o.page.strip_prefix("settings-scrobbling") {
+        crate::pages::settings::show_scrobbling_for_snapshot(ctx, state);
+        settle();
+    }
+    if o.page == "lastfm-dialog" {
+        crate::pages::settings::show_scrobbling_for_snapshot(ctx, "-refused");
         settle();
     }
     if o.page.starts_with("settings-discord") {
@@ -911,14 +954,41 @@ fn render(o: &SnapshotOptions) -> Result<(), String> {
         player.set_disliked(true);
     }
     let mini = if o.page.starts_with("mini-player") {
-        let mini = crate::mini::create(ctx)?;
+        let lyrics_open = o.page.starts_with("mini-player-lyrics");
+        if lyrics_open {
+            use crate::lyrics::SnapshotLyrics;
+            let kind = match o.page.as_str() {
+                "mini-player-lyrics-plain" => SnapshotLyrics::Plain,
+                "mini-player-lyrics-none" => SnapshotLyrics::None,
+                "mini-player-lyrics-loading" => SnapshotLyrics::Loading,
+                "mini-player-lyrics-enriched" => SnapshotLyrics::EnrichedWords,
+                _ => SnapshotLyrics::Synced,
+            };
+            crate::lyrics::show_for_snapshot(ctx, kind);
+            settle();
+        }
+        let mini = crate::mini::create_for_snapshot(ctx, lyrics_open)?;
         mini.global::<crate::ui::MiniData>()
-            .set_pinned(o.page == "mini-player-pinned");
+            .set_pinned(o.page == "mini-player-pinned" || o.page == "mini-player-lyrics-pinned");
         mini.window()
             .dispatch_event(WindowEvent::ScaleFactorChanged {
                 scale_factor: o.scale,
             });
         settle();
+        if o.page == "mini-player-lyrics-start" {
+            ui.global::<crate::ui::LyricsData>().set_current(0);
+            crate::mini::lyrics_changed(ctx);
+            settle();
+        }
+        if o.page == "mini-player-lyrics-enriched" {
+            let main_lyrics = ui.global::<crate::ui::LyricsData>();
+            main_lyrics.set_effects(true);
+            let mid = main_lyrics.get_progress().saturating_add(2000);
+            main_lyrics.set_progress(mid);
+            crate::mini::lyrics_changed(ctx);
+            crate::mini::progress_changed(mid);
+            settle();
+        }
         Some(mini)
     } else {
         None
@@ -996,7 +1066,13 @@ fn render(o: &SnapshotOptions) -> Result<(), String> {
     };
     let logical = mini
         .as_ref()
-        .map(|_| crate::mini::SIZE)
+        .map(|m| {
+            if m.global::<crate::ui::MiniData>().get_lyrics_open() {
+                crate::mini::SIZE_LYRICS
+            } else {
+                crate::mini::SIZE
+            }
+        })
         .or(frame.as_ref().map(|_| crate::pages::sign_in::WINDOW_SIZE))
         .or(strip
             .as_ref()
@@ -1033,7 +1109,8 @@ fn render(o: &SnapshotOptions) -> Result<(), String> {
         || o.page == "settings-sound-menu"
         || o.page.starts_with("settings-window")
         || o.page == "settings-home"
-        || o.page == "settings-scrobbling"
+        || o.page.starts_with("settings-scrobbling")
+        || o.page == "lastfm-dialog"
         || o.page == "settings-local-api"
         || o.page.starts_with("home-shortcuts-")
         || o.page.starts_with("settings-lyrics")
@@ -1061,12 +1138,21 @@ fn render(o: &SnapshotOptions) -> Result<(), String> {
         scroll_to_group(window, "Window")?;
         settle();
     }
+    if o.page == "settings-window-themes" {
+        press_button(window, "Theme: ")?;
+        settle();
+    }
     if o.page == "settings-home" {
         scroll_to_group(window, "Home")?;
         settle();
     }
-    if o.page == "settings-scrobbling" {
+    if o.page.starts_with("settings-scrobbling") || o.page == "lastfm-dialog" {
         scroll_to_group(window, "Scrobbling")?;
+        settle();
+    }
+    // Over the refused row, as the note comes.
+    if o.page == "lastfm-dialog" {
+        crate::lastfm_note::show_for_snapshot(ctx);
         settle();
     }
     if o.page == "settings-local-api" {
@@ -1341,6 +1427,26 @@ fn scroll_to_group(window: &slint::Window, title: &str) -> Result<(), String> {
         delta_x: 0.0,
         delta_y: PANEL_TOP - top,
     });
+    Ok(())
+}
+
+/// Presses the button whose name starts with `name`, as a click on it does.
+fn press_button(window: &slint::Window, name: &str) -> Result<(), String> {
+    let root = ItemRc::new_root(WindowInner::from_pub(window).component());
+    let mut found = None;
+    root.visit_descendants(|item| {
+        if item.accessible_role() == AccessibleRole::Button
+            && item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .is_some_and(|v| v.starts_with(name))
+        {
+            found = Some(item.clone());
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    });
+    let item = found.ok_or_else(|| format!("no {name:?} button on the page"))?;
+    item.accessible_action(&i_slint_core::accessibility::AccessibilityAction::Default);
     Ok(())
 }
 

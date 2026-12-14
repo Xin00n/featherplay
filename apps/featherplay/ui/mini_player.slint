@@ -1,28 +1,44 @@
 // The tray's mini player: a small borderless window that opens over the notification area on
 // a left click of the tray icon (`src/mini.rs` creates it, places it and drops it on close);
 // on Wayland, which places windows itself, an ordinary one in the desktop's frame.
-// Top: the cover, then the title (up to two lines) and the artist, with the pin and the button
-// that opens the main window in the top-right corner, level with the cover's top. Pinned, it
-// stays open and on top until closed, the corner holds its × and a press off the controls
-// moves it. Then the bar's seek line across the window (a click or a drag on it seeks), the
-// time played and the length under its ends. Last, one row centred: previous, play or pause
-// and next, flanked by the like heart on the left and "not for me" on the right, so play sits
-// in the middle of the window.
 //
-// It has its own `Player` and `Theme` globals (globals belong to their window): Rust copies
-// the main window's into them. Nothing in it runs a timer; the position arrives with the
-// bar's once-a-second tick while sound plays (the seek line shimmers only while loading).
+// Compact (340 x 170): the cover, title (up to two lines) and artist, with the utility
+// buttons (Lyrics, Open, Pin, and Close when pinned) in the top-right corner; then the seek
+// line with timestamps, and one centred row of controls (Like, Previous, Play, Next, Not for
+// me).
+//
+// Expanded (368 x 332, `MiniData.lyrics-open`): a quiet header with the same top-right
+// utility cluster, the shared scrolling/gliding synced lyrics stage (`SyncedLines` with
+// `mini: true` and full Settings > Lyrics parity, its lines fading out at the stage's top and
+// bottom), plain-lyrics preview (`PlainLines`), 5-bar loading skeleton, and empty/error
+// states, above a two-row footer: the seek line with the times at its ends, then the 44 px
+// cover + title/artist and Like / Prev / Play / Next. The states crossfade over `t-page`; as
+// the next song's lookup starts, the song left's lines stay while theirs fades out (`held`).
+//
+// It opens in two beats once its window exists (`MiniData.entered`): the chrome settles
+// (a fade and a `nudge` up over `t-menu`), then the stage rises `rise` into place over
+// `t-page`, 60 ms later. Without motion both just fade, over 120 ms. It closes in one
+// (`MiniData.closing`): chrome and stage fade out together in place over `t-fast`, then
+// `src/mini.rs` hides the window.
+//
+// It has its own `Player`, `Theme`, and `LyricsData` globals (globals belong to their window):
+// Rust copies the main window's into them. Nothing in it runs a timer at rest; the position
+// arrives with the bar's tick while sound plays, and lyrics models are shared from `src/lyrics.rs`
+// only while expanded (cleared to empty when compact or closed).
 import { Theme, Icons, Curves } from "theme.slint";
 import { Body, Cover, Display, IconButton, PlayButton } from "parts.slint";
 import { Player } from "player.slint";
 import { SeekLine } from "bottom_bar.slint";
+import { LinesSkeleton, LyricsData, LyricsState, PlainLines, SyncedLines } from "pages/lyrics.slint";
 
 export global MiniData {
     // The cover the mini player loads for itself (`mini::COVER`).
     in property <image> cover;
     // Show the main window (then the mini player closes, unless it's pinned).
     callback open-app();
-    // Escape or the ×: close.
+    // Show the main window directly on Now playing's lyrics view.
+    callback open-lyrics();
+    // Escape or the close button: close.
     callback dismiss();
     // The window lost activation: close, unless it's pinned.
     callback activation-lost();
@@ -33,9 +49,24 @@ export global MiniData {
     callback drag();
     // An ordinary window in the desktop's frame, where the tray can't place it (Wayland).
     in property <bool> framed;
+    // Whether the window has activation: unfocused on a system backdrop (which only lasts
+    // while pinned), an opaque backing hides DWM's flat grey fallback.
+    in-out property <bool> active: true;
+    // The window exists and shows (`mini::open`, once its handle comes; at once for a
+    // snapshot): the content opens. False at creation, so the first frame is empty glass.
+    in-out property <bool> entered: false;
+    // It has closed (`mini::close`): the content fades out, and takes no more presses, until
+    // the window hides `t-fast` later.
+    in property <bool> closing: false;
+
+    // Settings > Show lyrics is on: the lyrics toggle button is offered.
+    in-out property <bool> lyrics-offered: true;
+    // Expanded to the 368 x 332 synced-lyrics view (false = 340 x 170 compact).
+    in-out property <bool> lyrics-open: false;
+    callback toggle-lyrics();
 }
 
-// A time under an end of the progress line.
+// A time at an end of the progress line (under it compact, beside it expanded).
 component Time inherits Body {
     width: 64px;
     height: 14px;
@@ -43,6 +74,46 @@ component Time inherits Body {
     color: Theme.text2;
     vertical-alignment: center;
     overflow: clip;
+}
+
+// Quiet neutral tonal pill for stage actions ("Open in featherplay", "Collapse to compact",
+// "Try again").
+component MiniActionPill inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 28px;
+    width: pill-label.preferred-width + 24px;
+    property <brush> ground: Theme.tonal(ta.pressed, ta.has-hover);
+    animate ground { duration: Theme.t-hover; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    // The pill and its press, on an element of its own: a root's animated `background` or
+    // `transform-scale` copies the whole component into each use.
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.ground;
+        transform-scale: ta.pressed ? Theme.press-scale : 1.0;
+        animate transform-scale {
+            duration: ta.pressed ? Theme.t-press : Theme.t-release;
+            easing: ta.pressed ? Curves.ease-out : Curves.release;
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+        pill-label := Body {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            text: root.label;
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.text1;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
 }
 
 export component MiniPlayer inherits Window {
@@ -53,20 +124,107 @@ export component MiniPlayer inherits Window {
     property <length> text-x: root.pad + root.cover-size + Theme.s3;
     property <length> line-y: root.pad + root.cover-size + Theme.s3;
     property <length> controls-y: root.line-y + 4px + Theme.s1 + 14px + Theme.s1;
-    // The top-right buttons: 32 px each, the last 8 px from the edge.
-    property <length> slot: 32px;
-    property <length> corner-x: root.width - Theme.s2 - root.slot;
+    property <length> compact-h: root.controls-y + 44px + root.pad;
+    // Top-right utility buttons: 28 px circular slots in both compact and expanded modes.
+    property <length> slot: 28px;
+    // Expanded geometry (368 x 332): 40 px header, 202 px stage, 90 px footer (the seek row,
+    // then the cover row 30 px down).
+    property <length> header-h: 40px;
+    property <length> footer-h: 90px;
+    property <length> footer-y: root.height - root.footer-h;
+    property <length> row-y: root.footer-y + 30px;
+    // Expanded, the times sit at the line's ends on its row, on the 16 px spines: the line
+    // starts past the time's room (32 px, or the length's own width for an hour or more).
+    property <length> time-w: MiniData.lyrics-open ? max(32px, total.preferred-width) : 64px;
+    property <length> seek-pad: MiniData.lyrics-open ? Theme.s4 + root.time-w + Theme.s1 : root.pad;
+    property <length> seek-rail-y: MiniData.lyrics-open ? root.footer-y + 12px : root.line-y;
+
+    // The opening: the chrome settles first, then the stage follows (`MiniData.entered`).
+    property <float> chrome-k: MiniData.entered ? 1 : 0;
+    animate chrome-k { duration: Theme.t-menu; easing: Curves.ease-out; }
+    // The stage fades and rises in on the opening, 60 ms behind the chrome, and on expanding
+    // from compact (no delay then); it goes at once on collapsing (the stage is dropped).
+    property <float> stage-fade: MiniData.lyrics-open && MiniData.entered ? 1 : 0;
+    animate stage-fade {
+        delay: Theme.moving && root.chrome-k < 1 ? 60ms : 0ms;
+        duration: Theme.t-page;
+        easing: Curves.ease-out;
+    }
+    // The closing: chrome and stage fade out together, in place (`MiniData.closing`).
+    property <float> leave-k: MiniData.closing ? 0 : 1;
+    animate leave-k { duration: Theme.t-fast; easing: Curves.ease-out; }
+
+    // Effective stage states for expanded mode.
+    property <bool> stage-loading: Player.has-track && (LyricsData.state == LyricsState.loading || LyricsData.state == LyricsState.idle);
+    property <bool> stage-synced: Player.has-track && LyricsData.state == LyricsState.synced;
+    property <bool> stage-plain: Player.has-track && LyricsData.state == LyricsState.plain;
+    property <bool> stage-empty: !Player.has-track || LyricsData.state == LyricsState.none || LyricsData.state == LyricsState.error;
+    // As the next song's lookup starts, the song left's lines stay while their layer fades out
+    // (`held`; `mini::sync_lyrics` keeps them), with the room for their extras: kept from
+    // before the lookup's start, which clears it.
+    property <bool> extras-now: LyricsData.extras;
+    property <bool> extras-kept;
+    init => {
+        root.extras-kept = self.extras-now;
+    }
+    changed extras-now => {
+        if !LyricsData.looking {
+            root.extras-kept = self.extras-now;
+        }
+    }
+
+    // Delay translation placeholder bars by `t-skeleton-delay` so fast answers never flash.
+    property <bool> translating: MiniData.lyrics-open && LyricsData.awaiting-translation;
+    property <bool> waited: false;
+    property <bool> waiting: root.translating && (root.waited || Theme.still);
+    changed translating => {
+        if !self.translating {
+            root.waited = false;
+        }
+    }
+    Timer {
+        interval: Theme.t-skeleton-delay;
+        running: root.translating && !root.waited;
+        triggered => { root.waited = true; }
+    }
+
+    property <string> header-text: !Player.has-track ? @tr("Lyrics")
+        : root.stage-loading ? @tr("Finding lyrics…")
+        : (root.stage-plain && LyricsData.synced-unavailable) ? @tr("Synced unavailable")
+        : root.stage-plain ? @tr("Not synced")
+        : (root.stage-synced && LyricsData.in-instrumental) ? @tr("Instrumental")
+        : (root.stage-synced && LyricsData.timed-by-line) ? @tr("Timed by line")
+        : root.stage-synced ? @tr("Synced lyrics")
+        : @tr("Lyrics");
 
     title: @tr("featherplay mini player");
-    // `mini::SIZE`: 340 x 170.
-    width: 340px;
-    height: root.controls-y + 44px + root.pad;
+    // `mini::SIZE`: 340 x 170 compact; `mini::SIZE_LYRICS`: 368 x 332 expanded.
+    width: MiniData.lyrics-open ? 368px : 340px;
+    height: MiniData.lyrics-open ? 332px : root.compact-h;
     no-frame: !MiniData.framed;
     always-on-top: true;
-    background: Theme.bar;
+    background: Theme.see-through ? transparent : Theme.bar;
     default-font-family: Theme.body-font;
     default-font-size: Theme.t-body;
     forward-focus: keys;
+
+    // Over DWM Acrylic / Mica / Mica Alt: a rich glass veil while focused, smoothly crossfading
+    // to a matched opaque card backing (`Theme.popup-inactive`) while unfocused (pinned) so
+    // DWM's flat grey fallback never shows; then an accent tint (from the cover or a manual
+    // choice). One unified card surface across header, stage and footer.
+    Rectangle {
+        visible: Theme.see-through;
+        background: MiniData.active ? Theme.popup-veil : Theme.popup-inactive;
+        animate background {
+            duration: Theme.switching ? 0ms : Theme.t-page;
+            easing: Curves.ease-hover;
+        }
+    }
+    Rectangle {
+        visible: Theme.see-through;
+        background: Theme.bar-tint;
+        animate background { duration: Theme.t-colour; }
+    }
 
     pop-end := Timer {
         interval: 1ms;
@@ -93,14 +251,14 @@ export component MiniPlayer inherits Window {
             reject
         }
         // Another window took the activation (a click elsewhere, Alt+Tab): close, as a flyout
-        // does, unless it's pinned.
+        // does, unless it's pinned. Closed already (fading out), it has nothing more to do.
         focus-lost(reason) => {
-            if reason == FocusReason.window-activation {
+            if reason == FocusReason.window-activation && !MiniData.closing {
                 MiniData.activation-lost();
             }
         }
-        // Pinned, a left press on the cover or the ground moves the window; the controls
-        // above it take their own presses.
+        // Pinned, a left press off the controls moves the window; the controls above it
+        // take their own presses.
         TouchArea {
             enabled: MiniData.pinned;
             pointer-event(e) => {
@@ -111,122 +269,229 @@ export component MiniPlayer inherits Window {
         }
     }
 
-    Cover {
-        x: root.pad;
-        y: root.pad;
-        width: root.cover-size;
-        height: root.cover-size;
-        radius: Theme.r-m;
-        source: MiniData.cover;
-        crossfade: true;
+    // =========================================================================
+    // EXPANDED LYRICS MODE (368 x 332): the lyrics stage (its header label is in the chrome)
+    // =========================================================================
+    // Lyrics stage (y: 40..242, 202 px tall), dipped `rise` lower while it opens.
+    if MiniData.lyrics-open: Rectangle {
+        x: 0;
+        y: root.header-h + Theme.rise * (1 - root.stage-fade);
+        width: root.width;
+        height: root.footer-y - root.header-h;
+        clip: true;
+        opacity: root.stage-fade * root.leave-k;
+
+        // 1. Shared synced scrolling/gliding lyrics (includes calm instrumental break overlay).
+        SyncedLines {
+            width: parent.width;
+            height: parent.height;
+            size: 17px;
+            pad-x: Theme.s4;
+            mini: true;
+            waiting: root.waiting;
+            held: root.stage-loading && self.opacity > 0;
+            active: MiniData.lyrics-open && (root.stage-synced || self.held);
+            extras: self.held ? root.extras-kept : LyricsData.extras;
+            live: true;
+            opacity: root.stage-synced ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: Theme.t-page; easing: Curves.ease-out; }
+        }
+
+        // 2. Plain (unsynced) lyrics: the shared scrolling `PlainLines` + action pill.
+        plain := Rectangle {
+            property <bool> held: root.stage-loading && self.opacity > 0;
+            width: parent.width;
+            height: parent.height;
+            opacity: root.stage-plain ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: Theme.t-page; easing: Curves.ease-out; }
+            PlainLines {
+                visible: root.stage-plain || plain.held;
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: max(0px, parent.height - 44px);
+                shown: root.stage-plain || plain.held;
+                size: 16.5px;
+                mini: true;
+                waiting: root.waiting;
+                pad-x: Theme.s4;
+                pad-top: 8px;
+                pad-bottom: 12px;
+                gap: (plain.held ? root.extras-kept : LyricsData.extras) ? 12px : 6px;
+            }
+            Rectangle {
+                visible: root.stage-plain || plain.held;
+                x: 0;
+                y: parent.height - 44px;
+                width: parent.width;
+                height: 44px;
+                Body {
+                    x: Theme.s4;
+                    height: parent.height;
+                    text: @tr("Scroll to read");
+                    font-size: 11.5px;
+                    color: Theme.text3;
+                    vertical-alignment: center;
+                }
+                MiniActionPill {
+                    x: parent.width - Theme.s4 - self.width;
+                    y: (parent.height - self.height) / 2;
+                    label: @tr("Open in featherplay");
+                    clicked => { MiniData.open-lyrics(); }
+                }
+            }
+        }
+
+        // 3. Loading: 5 calm skeleton bars aligned to the left spine (delayed by t-skeleton-delay).
+        if root.stage-loading: LinesSkeleton {
+            width: parent.width;
+            height: parent.height;
+            mini: true;
+        }
+
+        // 4. No lyrics, error, or nothing playing.
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            opacity: root.stage-empty ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: Theme.t-page; easing: Curves.ease-out; }
+            VerticalLayout {
+                visible: root.stage-empty;
+                x: 24px;
+                width: parent.width - 48px;
+                height: parent.height;
+                alignment: center;
+                spacing: 8px;
+                Display {
+                    text: LyricsData.message;
+                    font-size: 15px;
+                    font-weight: 700;
+                    letter-spacing: self.font-size * -0.012;
+                    color: Theme.text1;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Body {
+                    visible: LyricsData.why != "";
+                    height: LyricsData.why != "" ? self.preferred-height : 0px;
+                    text: LyricsData.why;
+                    font-size: 12.5px;
+                    color: Theme.text2;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    padding-top: 6px;
+                    alignment: center;
+                    MiniActionPill {
+                        label: Player.has-track && LyricsData.state == LyricsState.error
+                            ? @tr("Try again")
+                            : @tr("Collapse to compact");
+                        clicked => {
+                            if Player.has-track && LyricsData.state == LyricsState.error {
+                                LyricsData.retry();
+                            } else {
+                                MiniData.toggle-lyrics();
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    // The title on up to two lines, then the artist, centred beside the cover. "Nothing
-    // playing" in quiet body text, as the bar shows it.
-    VerticalLayout {
-        x: root.text-x;
-        y: root.pad;
-        width: min(open.x, pin.x) - Theme.s2 - self.x;
-        height: root.cover-size;
-        alignment: center;
-        spacing: 2px;
-        Display {
-            text: Player.has-track ? Player.title : @tr("Nothing playing");
-            font-family: Player.has-track ? Theme.display-font : Theme.body-font;
-            font-size: Player.has-track ? Theme.t-body-l : Theme.t-body;
-            font-weight: Player.has-track ? 700 : 600;
-            letter-spacing: Player.has-track ? self.font-size * Theme.display-tracking : 0px;
-            color: Player.has-track ? Theme.text1 : Theme.text3;
-            wrap: word-wrap;
-            max-lines: 2;
-        }
-        if Player.has-track && Player.artist != "": Body {
-            text: Player.artist;
+    // The controls' and the utility cluster's places (on the chrome's elements below).
+    // Expanded, the row ends 11 px past the 16 px spine, so Next's glyph ends on it.
+    property <length> ctl: MiniData.lyrics-open ? 32px : 36px;
+    property <length> ctl-play: MiniData.lyrics-open ? 40px : 44px;
+    property <length> ctl-gap: MiniData.lyrics-open ? 2px : Theme.s2;
+    property <length> ctl-apart: (MiniData.lyrics-open ? 0px : Theme.s1) + 2 * root.ctl-gap;
+    property <length> ctl-w: 3 * root.ctl + root.ctl-play + 2 * root.ctl-gap + root.ctl-apart
+        + (MiniData.lyrics-open ? root.ctl-gap : root.ctl-apart + root.ctl);
+    property <length> ctl-x: MiniData.lyrics-open ? root.width - Theme.s4 - root.ctl-w + 11px : (root.width - root.ctl-w) / 2;
+    property <length> ctl-y: MiniData.lyrics-open ? root.row-y : root.controls-y;
+    property <length> ctl-glyph: MiniData.lyrics-open ? 18px : 20px;
+    property <length> utils-gap: MiniData.lyrics-open ? 4px : 2px;
+    property <int> utils-count: (MiniData.lyrics-offered ? 1 : 0) + 2 + (MiniData.pinned ? 1 : 0);
+    property <length> utils-x: root.width - (MiniData.lyrics-open ? 10px : Theme.s2)
+        - root.utils-count * root.slot - (root.utils-count - 1) * root.utils-gap;
+    property <length> utils-y: MiniData.lyrics-open ? 8px : root.pad - (root.slot - 16px) / 2;
+
+    // The chrome (everything but the stage, the glass and its rim), as one layer for the
+    // opening: it settles in, a fade and a `nudge` up. Its parts keep the window's coordinates.
+    Rectangle {
+        y: Theme.nudge * (1 - root.chrome-k);
+        width: root.width;
+        height: root.height;
+        opacity: root.chrome-k * root.leave-k;
+
+        Body {
+            visible: MiniData.lyrics-open;
+            x: Theme.s4;
+            y: 8px;
+            width: max(0px, root.utils-x - Theme.s2 - self.x);
+            height: root.slot;
+            text: root.header-text;
             font-size: Theme.t-meta;
-            color: Theme.text2;
+            font-weight: 600;
+            color: Theme.text3;
+            vertical-alignment: center;
         }
-    }
 
-    // Keeps the mini player open and on top. It holds its place either way, so a second
-    // click unpins it; pinned, the corner beside it is the ×.
-    pin := IconButton {
-        x: root.corner-x - root.slot;
-        y: open.y;
-        width: root.slot;
-        height: root.slot;
-        glyph: 18px;
-        // A push pin: its head, its body widening to the rim, the needle.
-        icon: "M8.5 4.5 H15.5 M10 4.5 V9.5 L7 13.5 H17 L14 9.5 V4.5 M12 13.5 V19.5";
-        label: MiniData.pinned ? @tr("Unpin") : @tr("Keep on top");
-        description: @tr("Keeps the mini player open and above other windows");
-        active: MiniData.pinned;
-        tint: Theme.text2;
-        clicked => { MiniData.toggle-pin(); }
-    }
+        // =========================================================================
+        // SHARED TRACK INFO & CONTROLS (repositioned cleanly between compact & expanded)
+        // =========================================================================
+        Cover {
+            x: MiniData.lyrics-open ? Theme.s4 : root.pad;
+            y: MiniData.lyrics-open ? root.row-y : root.pad;
+            width: MiniData.lyrics-open ? 44px : root.cover-size;
+            height: MiniData.lyrics-open ? 44px : root.cover-size;
+            radius: Theme.r-m;
+            source: MiniData.cover;
+            crossfade: true;
+        }
 
-    // Opens the main window as it was left; unpinned, the mini player closes. In the corner,
-    // its glyph level with the cover's top edge; pinned, left of the pin.
-    open := IconButton {
-        x: MiniData.pinned ? root.corner-x - 2 * root.slot : root.corner-x;
-        y: root.pad - (self.height - self.glyph) / 2;
-        width: root.slot;
-        height: root.slot;
-        glyph: 18px;
-        // A window with an arrow out of its corner.
-        icon: "M13.5 4.5 H19.5 V10.5 M19.5 4.5 L12 12 M17.5 14 V18 A1.5 1.5 0 0 1 16 19.5 H6 A1.5 1.5 0 0 1 4.5 18 V8 A1.5 1.5 0 0 1 6 6.5 H10";
-        label: @tr("Open featherplay");
-        tint: Theme.text2;
-        clicked => { MiniData.open-app(); }
-    }
+        VerticalLayout {
+            x: MiniData.lyrics-open ? Theme.s4 + 44px + 10px : root.text-x;
+            y: MiniData.lyrics-open ? root.row-y : root.pad;
+            width: MiniData.lyrics-open
+                ? max(0px, root.ctl-x - Theme.s2 - self.x)
+                : max(0px, root.utils-x - Theme.s2 - self.x);
+            height: MiniData.lyrics-open ? 44px : root.cover-size;
+            alignment: center;
+            spacing: MiniData.lyrics-open ? 1px : 2px;
+            Display {
+                text: Player.has-track ? Player.title : @tr("Nothing playing");
+                font-family: Player.has-track ? Theme.display-font : Theme.body-font;
+                font-size: Player.has-track ? (MiniData.lyrics-open ? 14.5px : Theme.t-body-l) : Theme.t-body;
+                font-weight: Player.has-track ? 700 : 600;
+                letter-spacing: Player.has-track ? self.font-size * (MiniData.lyrics-open ? -0.015 : Theme.display-tracking) : 0px;
+                color: Player.has-track ? Theme.text1 : Theme.text3;
+                wrap: MiniData.lyrics-open ? no-wrap : word-wrap;
+                max-lines: MiniData.lyrics-open ? 1 : 2;
+                overflow: elide;
+            }
+            Body {
+                visible: Player.has-track && Player.artist != "";
+                height: self.visible ? self.preferred-height : 0px;
+                text: Player.artist;
+                font-size: Theme.t-meta;
+                color: Theme.text2;
+            }
+        }
 
-    // Pinned, the corner closes it.
-    IconButton {
-        visible: MiniData.pinned;
-        x: root.corner-x;
-        y: open.y;
-        width: root.slot;
-        height: root.slot;
-        glyph: 18px;
-        icon: Icons.close;
-        label: @tr("Close");
-        tint: Theme.text2;
-        clicked => { MiniData.dismiss(); }
-    }
-
-    // The seek line across the window's padding, the accent up to the time played; its 4 px
-    // line at `line-y`, in a 16 px band that takes the presses (so a drag on it seeks, never
-    // moves the window). Under its ends, the time played (where a drag would drop) and the
-    // length.
-    seek := SeekLine {
-        x: root.pad;
-        y: root.line-y + 2px - self.height / 2;
-        width: root.width - 2 * root.pad;
-        tip-within: true;
-    }
-    Time {
-        x: root.pad;
-        y: root.line-y + 4px + Theme.s1;
-        text: !Player.has-track ? "" : (seek.dragging ? Player.clock(seek.preview * Player.duration-s) : Player.elapsed);
-        horizontal-alignment: left;
-    }
-    Time {
-        x: root.width - root.pad - self.width;
-        y: root.line-y + 4px + Theme.s1;
-        text: Player.has-track ? Player.total : "";
-        horizontal-alignment: right;
-    }
-
-    // The controls, centred on the window: the transport with the play disc in the middle,
-    // the heart and "not for me" a step further out on either side.
-    HorizontalLayout {
-        x: (root.width - self.width) / 2;
-        y: root.controls-y;
-        width: self.preferred-width;
-        height: 44px;
-        alignment: center;
-        spacing: Theme.s2;
+        // The controls, placed by hand as the corner cluster is, so Not for me (compact only) can
+        // hide rather than be made and dropped. Compact, the row is centred, Like and Not for me a
+        // little apart (`ctl-apart`); expanded, it sits right, past Next the room of a gap.
         IconButton {
-            y: 4px;
+            x: root.ctl-x;
+            y: root.ctl-y + (MiniData.lyrics-open ? 6px : 4px);
+            width: root.ctl;
+            height: root.ctl;
+            glyph: root.ctl-glyph;
             icon: Icons.heart;
             label: Player.liked ? @tr("Remove like") : @tr("Like");
             filled: Player.liked;
@@ -241,9 +506,12 @@ export component MiniPlayer inherits Window {
                 Player.toggle-like();
             }
         }
-        Rectangle { width: Theme.s1; }
-        IconButton {
-            y: 4px;
+        prev := IconButton {
+            x: root.ctl-x + root.ctl + root.ctl-apart;
+            y: root.ctl-y + (MiniData.lyrics-open ? 6px : 4px);
+            width: root.ctl;
+            height: root.ctl;
+            glyph: root.ctl-glyph;
             icon: Icons.prev;
             label: @tr("Previous");
             filled: true;
@@ -253,12 +521,18 @@ export component MiniPlayer inherits Window {
         }
         // The bar's play button, smaller: the same morph, round paused and a rounded square
         // playing.
-        PlayButton {
-            size: 44px;
-            glyph: 22px;
+        play := PlayButton {
+            x: prev.x + root.ctl + root.ctl-gap;
+            y: root.ctl-y + (MiniData.lyrics-open ? 2px : 0px);
+            size: root.ctl-play;
+            glyph: MiniData.lyrics-open ? 20px : 22px;
         }
-        IconButton {
-            y: 4px;
+        next := IconButton {
+            x: play.x + root.ctl-play + root.ctl-gap;
+            y: root.ctl-y + (MiniData.lyrics-open ? 6px : 4px);
+            width: root.ctl;
+            height: root.ctl;
+            glyph: root.ctl-glyph;
             icon: Icons.next;
             label: @tr("Next");
             filled: true;
@@ -266,9 +540,10 @@ export component MiniPlayer inherits Window {
             enabled: Player.has-track;
             clicked => { Player.next(); }
         }
-        Rectangle { width: Theme.s1; }
         IconButton {
-            y: 4px;
+            visible: !MiniData.lyrics-open;
+            x: next.x + root.ctl + root.ctl-apart;
+            y: root.ctl-y + 4px;
             icon: Player.disliked ? Icons.dislike-filled : Icons.dislike;
             filled: Player.disliked;
             label: Player.disliked ? @tr("Remove dislike") : @tr("Not for me");
@@ -277,5 +552,116 @@ export component MiniPlayer inherits Window {
             enabled: Player.has-track;
             clicked => { Player.not-for-me(); }
         }
+
+        // =========================================================================
+        // TOP-RIGHT UTILITY CLUSTER & SEEK LINE WITH TIMESTAMPS
+        // =========================================================================
+        // Placed by hand rather than by a layout, so the buttons that come and go (Lyrics with
+        // Settings' "Show lyrics", Close while pinned) can hide instead of being made and dropped:
+        // a hidden element keeps its room in a layout, and an `if` costs the exe a component of
+        // its own. `utils-x` is the cluster's left edge.
+        // Lyrics toggle: rounded lyrics quote/speech bubble with two clean text lines.
+        IconButton {
+            visible: MiniData.lyrics-offered;
+            x: root.utils-x;
+            y: root.utils-y;
+            width: root.slot;
+            height: root.slot;
+            glyph: 16px;
+            icon: "M6.5 4.5 H17.5 A2 2 0 0 1 19.5 6.5 V13.5 A2 2 0 0 1 17.5 15.5 H10.2 L6.5 19.5 V15.5 A2 2 0 0 1 4.5 13.5 V6.5 A2 2 0 0 1 6.5 4.5 Z M8.2 8.2 H15.8 M8.2 11.8 H13.2";
+            label: MiniData.lyrics-open ? @tr("Hide lyrics") : @tr("Show lyrics");
+            description: @tr("Shows synced lyrics inside the mini player");
+            active: MiniData.lyrics-open;
+            tint: Theme.text2;
+            clicked => { MiniData.toggle-lyrics(); }
+        }
+        // Opens the main window as it was left; unpinned, the mini player closes.
+        open := IconButton {
+            x: root.utils-x + (MiniData.lyrics-offered ? root.slot + root.utils-gap : 0px);
+            y: root.utils-y;
+            width: root.slot;
+            height: root.slot;
+            glyph: 16px;
+            // A window with an arrow out of its corner.
+            icon: "M13.5 4.5 H19.5 V10.5 M19.5 4.5 L12 12 M17.5 14 V18 A1.5 1.5 0 0 1 16 19.5 H6 A1.5 1.5 0 0 1 4.5 18 V8 A1.5 1.5 0 0 1 6 6.5 H10";
+            label: @tr("Open featherplay");
+            tint: Theme.text2;
+            clicked => { MiniData.open-app(); }
+        }
+        // Keeps the mini player open and on top.
+        pin := IconButton {
+            x: open.x + root.slot + root.utils-gap;
+            y: root.utils-y;
+            width: root.slot;
+            height: root.slot;
+            glyph: 16px;
+            // A push pin: its head, its body widening to the rim, the needle.
+            icon: "M8.5 4.5 H15.5 M10 4.5 V9.5 L7 13.5 H17 L14 9.5 V4.5 M12 13.5 V19.5";
+            label: MiniData.pinned ? @tr("Unpin") : @tr("Keep on top");
+            description: @tr("Keeps the mini player open and above other windows");
+            active: MiniData.pinned;
+            tint: Theme.text2;
+            clicked => { MiniData.toggle-pin(); }
+        }
+        // Pinned, the corner closes it.
+        IconButton {
+            visible: MiniData.pinned;
+            x: pin.x + root.slot + root.utils-gap;
+            y: root.utils-y;
+            width: root.slot;
+            height: root.slot;
+            glyph: 16px;
+            icon: Icons.close;
+            label: @tr("Close");
+            tint: Theme.text2;
+            clicked => { MiniData.dismiss(); }
+        }
+
+        // The seek line, the accent up to the time played; its 4 px line at `seek-rail-y`, in a
+        // 16 px band that takes the presses (so a drag on it seeks, never moves the window).
+        // The time played and the length: compact, under its ends; expanded, at its ends on
+        // its row, centred on the line.
+        seek := SeekLine {
+            x: root.seek-pad;
+            y: root.seek-rail-y + 2px - self.height / 2;
+            width: root.width - 2 * root.seek-pad;
+            tip-within: true;
+        }
+        Time {
+            x: MiniData.lyrics-open ? Theme.s4 : root.seek-pad;
+            y: MiniData.lyrics-open ? root.seek-rail-y + 2px - self.height / 2 : root.seek-rail-y + 4px + Theme.s1;
+            width: root.time-w;
+            text: !Player.has-track ? "" : (seek.dragging ? Player.clock(seek.preview * Player.duration-s) : Player.elapsed);
+            horizontal-alignment: left;
+        }
+        total := Time {
+            x: root.width - (MiniData.lyrics-open ? Theme.s4 : root.seek-pad) - self.width;
+            y: MiniData.lyrics-open ? root.seek-rail-y + 2px - self.height / 2 : root.seek-rail-y + 4px + Theme.s1;
+            width: root.time-w;
+            text: Player.has-track ? Player.total : "";
+            horizontal-alignment: right;
+        }
     }
+
+    // Crisp single glass border + subtle top-only specular catch-light (transparent bottom,
+    // so it never stacks a double dark border inside Windows 11's DWM edge).
+    Rectangle {
+        visible: Theme.see-through;
+        border-radius: MiniData.framed ? 0px : 8px;
+        border-width: 1px;
+        border-color: Theme.frosted ? Theme.glass-edge : Theme.over(0.059, 0.078);
+    }
+    Rectangle {
+        visible: Theme.see-through && Theme.frosted;
+        x: 1px;
+        y: 1px;
+        width: max(0px, parent.width - 2px);
+        height: max(0px, parent.height - 2px);
+        border-radius: MiniData.framed ? 0px : 7px;
+        border-width: 1px;
+        border-color: @linear-gradient(180deg, Theme.glass-spec-top 0%, transparent 28%, transparent 100%);
+    }
+
+    // Closed and fading out: a press on what's going does nothing.
+    if MiniData.closing: TouchArea {}
 }

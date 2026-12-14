@@ -9,6 +9,7 @@ import "../../styles/pieces.css";
 import "../../styles/fields.css";
 import { demoStart, songById } from "../../data/songs";
 import { currentLineIndex, lyricsSource } from "../../demo/player";
+import { lineDistance } from "../../demo/lyric-lines";
 
 interface Props {
   class?: string;
@@ -33,7 +34,7 @@ const current = currentLineIndex(song, demoStart.positionMs);
       {
         song.lyrics.map((l, i) => (
           <li>
-            <button class="lc-line" type="button" data-at={l.atMs} data-state={i < current ? "past" : i === current ? "current" : "next"}>
+            <button class="lc-line" type="button" data-at={l.atMs} data-state={i < current ? "past" : i === current ? "current" : "next"} data-d={lineDistance(i, current)}>
               {l.line}
             </button>
           </li>

@@ -29,6 +29,26 @@ mod thread;
 
 use thread::Engine;
 
+/// Either a private Tokio runtime created by [`AudioEngine::new`], or a handle borrowed
+/// from the caller's runtime via [`AudioEngine::with_runtime_and_sink`]. Dropping a
+/// borrowed handle never shuts down or blocks the caller's runtime.
+#[derive(Clone)]
+pub(crate) enum AudioRuntime {
+    Owned(Arc<tokio::runtime::Runtime>),
+    Borrowed(tokio::runtime::Handle),
+}
+
+impl AudioRuntime {
+    pub(crate) fn handle(&self) -> &tokio::runtime::Handle {
+        match self {
+            Self::Owned(rt) => rt.handle(),
+            Self::Borrowed(h) => h,
+        }
+    }
+}
+
+pub(crate) type EventSink = Box<dyn Fn(AudioEvent) + Send + 'static>;
+
 pub(crate) enum Msg {
     Load {
         src: StreamSource,
@@ -45,6 +65,7 @@ pub(crate) enum Msg {
     },
     FadeOut(Duration),
     Prefetch(String),
+    ClearHeadCache,
     Connect(String),
     Seek {
         to: Duration,
@@ -57,6 +78,8 @@ pub(crate) enum Msg {
     Paused,
     /// Sent by `wake()`.
     Wake,
+    /// Sent by `set_speed` off 1.0: each voice gets a stretcher (`VoiceShared::offer_stretch`).
+    Stretch,
     Subscribe(Sender<AudioEvent>),
     Shutdown,
     // From decoder threads.
@@ -74,8 +97,9 @@ pub(crate) enum Msg {
     },
     /// From a head prefetch (`head::prefetch`): its URL was refused.
     HeadRefused(String),
-    /// The app has this stream's silences: its voice doesn't scan for them.
-    SilencesKnown(String),
+    /// The app has this stream's silences: its voice doesn't scan for them, and if its
+    /// `music_end` is given, doesn't decode the tail either.
+    SilencesKnown(String, Option<Duration>),
     /// From a scan thread (`scan`): the voice's silences are there.
     Silences {
         voice: u64,
@@ -117,10 +141,13 @@ pub(crate) enum Msg {
 #[derive(Default)]
 struct Status {
     current: Option<Arc<VoiceShared>>,
+    /// The preloaded voice, if any. For tests.
+    #[cfg(test)]
+    preloaded: Option<Arc<VoiceShared>>,
     /// The target of a `load` or `seek` the engine hasn't finished, with its sequence number.
     pending: Option<(u64, Duration)>,
     /// The latest track's way to its first sound. For tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     first_sound: Option<FirstSound>,
 }
 
@@ -129,7 +156,7 @@ struct Status {
 /// end of the one before, or from that start if it was done before it (a preload; a
 /// preloaded track loaded at a position counts its seek in `output`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct FirstSound {
+pub struct FirstSound {
     pub total: Duration,
     /// Until the stream's start was there to read: its first response's headers, or
     /// without a request of its own (`at_hand`): a local file, a head in memory or the head
@@ -204,24 +231,59 @@ impl AudioEngine {
     /// then); a device that doesn't open is tried again the same way, and `play()` reports
     /// its error. The engine starts paused at full volume.
     pub fn new(device: Option<&str>, temp_dir: impl Into<PathBuf>) -> Result<AudioEngine, String> {
-        Self::start(device, temp_dir.into(), None, crate::http::READ_TIMEOUT)
+        Self::start(
+            device,
+            temp_dir.into(),
+            None,
+            crate::http::READ_TIMEOUT,
+            None,
+            None,
+        )
+    }
+
+    /// Like [`AudioEngine::new`], but runs stream I/O on `rt` instead of starting a
+    /// private Tokio runtime, and delivers each [`AudioEvent`] directly to `on_event` on
+    /// the engine thread (avoiding a relay thread). `on_event` must not block.
+    pub fn with_runtime_and_sink(
+        device: Option<&str>,
+        temp_dir: impl Into<PathBuf>,
+        rt: tokio::runtime::Handle,
+        on_event: impl Fn(AudioEvent) + Send + 'static,
+    ) -> Result<AudioEngine, String> {
+        Self::start(
+            device,
+            temp_dir.into(),
+            None,
+            crate::http::READ_TIMEOUT,
+            Some(rt),
+            Some(Box::new(on_event)),
+        )
     }
 
     /// An engine whose output is a null sink: no device opens, the mix is consumed in real
     /// time. For tests.
-    #[cfg(test)]
-    pub(crate) fn new_null(temp_dir: impl Into<PathBuf>) -> AudioEngine {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn new_null(temp_dir: impl Into<PathBuf>) -> AudioEngine {
         Self::new_null_with_read_timeout(temp_dir, crate::http::READ_TIMEOUT)
     }
 
     /// `new_null` with another stream read timeout (tests use a short one).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn new_null_with_read_timeout(
         temp_dir: impl Into<PathBuf>,
         read_timeout: Duration,
     ) -> AudioEngine {
         let plugged = Arc::new(AtomicBool::new(true));
-        Self::start(None, temp_dir.into(), Some(plugged), read_timeout).expect("null engine")
+        Self::start(
+            None,
+            temp_dir.into(),
+            Some(plugged),
+            read_timeout,
+            None,
+            None,
+        )
+        .expect("null engine")
     }
 
     /// An engine whose only device is a null sink that is there while `plugged` is set,
@@ -236,6 +298,8 @@ impl AudioEngine {
             temp_dir.into(),
             Some(plugged),
             crate::http::READ_TIMEOUT,
+            None,
+            None,
         )
     }
 
@@ -244,6 +308,8 @@ impl AudioEngine {
         tmp_dir: PathBuf,
         null: Option<Arc<AtomicBool>>,
         read_timeout: Duration,
+        runtime: Option<tokio::runtime::Handle>,
+        on_event: Option<EventSink>,
     ) -> Result<AudioEngine, String> {
         let (tx, rx) = mpsc::channel();
         let controls = Arc::new(Controls::new());
@@ -255,14 +321,22 @@ impl AudioEngine {
             .spawn({
                 let (tx, controls, status) = (tx.clone(), controls.clone(), status.clone());
                 move || {
-                    let mut engine =
-                        match Engine::new(tx, controls, status, tmp_dir, null, read_timeout) {
-                            Ok(e) => e,
-                            Err(e) => {
-                                let _ = ready_tx.send(Err(e));
-                                return;
-                            }
-                        };
+                    let mut engine = match Engine::new(
+                        tx,
+                        controls,
+                        status,
+                        tmp_dir,
+                        null,
+                        read_timeout,
+                        runtime,
+                        on_event,
+                    ) {
+                        Ok(e) => e,
+                        Err(e) => {
+                            let _ = ready_tx.send(Err(e));
+                            return;
+                        }
+                    };
                     // The caller goes on while the device opens (~60 ms the first time in
                     // a process, 2026-11-27): what it sends next waits in the queue.
                     let _ = ready_tx.send(Ok(()));
@@ -323,6 +397,12 @@ impl AudioEngine {
         if src.url.starts_with("https://") || src.url.starts_with("http://") {
             self.send(Msg::Prefetch(src.url.clone()));
         }
+    }
+
+    /// Drops prefetched stream heads from memory (up to ~2 MiB). Safe to call while
+    /// hidden and paused; future loads simply fetch from the network as usual.
+    pub fn clear_head_cache(&self) {
+        self.send(Msg::ClearHeadCache);
     }
 
     /// Opens a connection to the server of `url` (`https://host` is enough), ahead of a
@@ -403,7 +483,13 @@ impl AudioEngine {
     /// `AudioEvent::Silences`): a `load`, `preload` or `crossfade_to` of it after this
     /// doesn't scan it again. Remembered for the few URLs told last.
     pub fn silences_known(&self, url: &str) {
-        self.send(Msg::SilencesKnown(url.to_owned()));
+        self.send(Msg::SilencesKnown(url.to_owned(), None));
+    }
+
+    /// As `silences_known`, and also tells where the track's music ends (from the cached
+    /// `Silences::music_end`) so crossfade doesn't decode the tail again.
+    pub fn silences_known_with_end(&self, url: &str, music_end: Option<Duration>) {
+        self.send(Msg::SilencesKnown(url.to_owned(), music_end));
     }
 
     /// "Even out loudness". Heard within one device buffer (~50 ms).
@@ -416,6 +502,9 @@ impl AudioEngine {
     /// track's time.
     pub fn set_speed(&self, speed: f32) {
         self.controls.set_speed(speed);
+        if self.controls.speed() != 1.0 {
+            self.send(Msg::Stretch);
+        }
     }
 
     /// Moves playback to the named device (`None` or unknown: the default device), keeping
@@ -460,8 +549,9 @@ impl AudioEngine {
     }
 
     /// How the latest track's first sound came. For tests.
-    #[cfg(test)]
-    pub(crate) fn first_sound(&self) -> Option<FirstSound> {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn first_sound(&self) -> Option<FirstSound> {
         self.status.lock_or_recover().first_sound
     }
 
@@ -481,6 +571,16 @@ impl AudioEngine {
     #[cfg(test)]
     pub(crate) fn sources(&self) -> usize {
         self.controls.sources.load(Ordering::SeqCst)
+    }
+
+    /// Whether the preloaded track has samples in its ring. For tests.
+    #[cfg(test)]
+    pub(crate) fn preloaded_ready(&self) -> bool {
+        self.status
+            .lock_or_recover()
+            .preloaded
+            .as_ref()
+            .is_some_and(|v| v.stages.filled.get().is_some())
     }
 
     /// From now on the null output keeps what it plays (stereo, 44.1 kHz); `take_capture`
@@ -585,5 +685,30 @@ mod tests {
                 MS * 4
             )
         );
+    }
+
+    #[tokio::test]
+    async fn borrowed_runtime_and_sink_deliver_events_and_drop_cleanly() {
+        let plugged = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let engine = AudioEngine::start(
+            None,
+            std::env::temp_dir().join(format!("fp-audio-borrowed-{}", std::process::id())),
+            Some(plugged),
+            crate::http::READ_TIMEOUT,
+            Some(tokio::runtime::Handle::current()),
+            Some(Box::new(move |ev| {
+                let _ = tx.send(ev);
+            })),
+        )
+        .expect("engine with borrowed runtime");
+        engine.clear_head_cache();
+        engine.play();
+        let ev = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("NoDevice event delivered directly to sink");
+        assert!(matches!(ev, AudioEvent::NoDevice), "{ev:?}");
+        // Dropping the engine inside the caller's Tokio runtime must not panic or block.
+        drop(engine);
     }
 }

@@ -16,6 +16,8 @@
 // move them 1:1 at once, and so does every wheel under prefers-reduced-motion. While the
 // lines move by hand the list carries data-moving, which holds back the hover highlight: a
 // line passing under a still pointer would otherwise light up and go out frame by frame.
+// While the hand holds them (until they follow the song again) it carries data-held, which
+// clears the lyrics' depth blur, as the app's SyncedLines does while it isn't following.
 
 import { FINE_HOLD_MS, TAU_MS, isNotch } from "../scripts/smooth";
 import { onFrame } from "./lines";
@@ -119,6 +121,7 @@ export function followLyrics(panel: HTMLElement, list: HTMLElement): LyricsFollo
   };
   const holdFollow = () => {
     following = false;
+    list.toggleAttribute("data-held", true);
     clearTimeout(hold);
     hold = window.setTimeout(release, HOLD_MS);
   };
@@ -128,6 +131,7 @@ export function followLyrics(panel: HTMLElement, list: HTMLElement): LyricsFollo
     stopGlide();
     if (following) return;
     following = true;
+    list.removeAttribute("data-held");
     apply(target, true);
   };
 

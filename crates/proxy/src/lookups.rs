@@ -18,6 +18,11 @@ use crate::Proxy;
 /// still finds the proxy of a network joined after the start, or notices one left.
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 
+/// The hosts whose answers are kept. A stream comes from a new host per song, so a long
+/// session behind a setup script asked about thousands (~250 bytes each), none of them
+/// again (2026-12-04).
+const ANSWERS_KEPT: usize = 256;
+
 /// Windows' error for "auto-detection found no script on this network".
 const NOTHING_DETECTED: u32 = 12180;
 /// Windows' error for a script that ran but failed (`ERROR_WINHTTP_BAD_AUTO_PROXY_SCRIPT`),
@@ -157,6 +162,21 @@ struct State {
 }
 
 impl State {
+    /// Keeps `host`'s answer; past `ANSWERS_KEPT`, the oldest goes (asked again if its host
+    /// comes back, going by `latest` meanwhile).
+    fn keep(&mut self, host: &str, answer: Answer) {
+        self.answers.insert(host.to_string(), answer);
+        if self.answers.len() > ANSWERS_KEPT
+            && let Some(oldest) = self
+                .answers
+                .iter()
+                .min_by_key(|(_, a)| a.at)
+                .map(|(h, _)| h.clone())
+        {
+            self.answers.remove(&oldest);
+        }
+    }
+
     fn failed_lately(&self, source: Source, retry_after: Duration) -> bool {
         self.failed[source as usize]
             .as_ref()
@@ -332,7 +352,7 @@ impl Lookups {
                 found: None,
                 at: Instant::now(),
             };
-            self.lock().answers.insert(host.to_string(), answer);
+            self.lock().keep(host, answer);
         }
         (found || threw.is_some(), failed)
     }
@@ -359,7 +379,7 @@ impl Lookups {
             found: Some(found.clone()),
             at: Instant::now(),
         };
-        state.answers.insert(host.to_string(), answer);
+        state.keep(host, answer);
         state.latest = Some(found);
         drop(state);
         if let Some(news) = news {
@@ -558,6 +578,29 @@ mod tests {
             *asked.lock().unwrap(),
             [format!("script {MUSIC}"), format!("auto-detect {MUSIC}")]
         );
+    }
+
+    /// A host per song: past `ANSWERS_KEPT` hosts the oldest answer goes, the newest stay.
+    #[test]
+    fn the_answers_kept_are_the_newest_hosts() {
+        let lookups = Lookups::new(Windows::both(
+            |_| Ok(Some("auto.corp:8080".into())),
+            nothing,
+        ));
+        for i in 0..ANSWERS_KEPT + 10 {
+            answer(
+                &lookups,
+                &format!("https://rr{i}.googlevideo.com/videoplayback"),
+            );
+        }
+        let state = lookups.lock();
+        assert_eq!(state.answers.len(), ANSWERS_KEPT);
+        assert!(
+            state
+                .answers
+                .contains_key(&format!("rr{}.googlevideo.com", ANSWERS_KEPT + 9))
+        );
+        assert!(!state.answers.contains_key("rr0.googlevideo.com"));
     }
 
     /// Auto-detection that answers once the test lets it, beside a script that answers at once.
@@ -760,6 +803,9 @@ mod tests {
                 "https",
                 Some("http://c.corp:3128"),
             ),
+            // A script's `PROXY host` without a port means port 80.
+            ("bare.corp", "https", Some("http://bare.corp:80")),
+            ("https=bare.corp", "https", Some("http://bare.corp:80")),
             ("socks=s.corp:1080", "https", None),
             ("DIRECT;a.corp:8080", "https", None),
             ("", "https", None),

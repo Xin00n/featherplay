@@ -319,7 +319,8 @@ impl Remote {
         })
     }
 
-    #[cfg(test)]
+    // Its tests download a release's setup, which macOS has none of yet.
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     fn local(base: &str, installed: bool) -> Remote {
         Remote {
             latest: format!("{base}/latest"),

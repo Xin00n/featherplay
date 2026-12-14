@@ -10,9 +10,8 @@ use std::time::{Duration, Instant};
 
 use featherplay_core::sync::LockExt;
 use rodio::cpal;
-use tokio::runtime::Runtime;
 
-use super::{FirstSound, Msg, Status};
+use super::{AudioRuntime, EventSink, FirstSound, Msg, Status};
 use crate::devices::{self, OpenError, Output, is_device_lost};
 use crate::glitches::Counts;
 use crate::head::{self, HeadCache};
@@ -24,14 +23,17 @@ use crate::{AudioEvent, StreamSource};
 const BUFFERING_DELAY: Duration = Duration::from_millis(150);
 /// How long a paused output keeps running before its stream stops: enough to play out the
 /// device buffer as silence, so a resume never replays audio from before the pause.
+#[cfg(not(test))]
 const STOP_AFTER: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const STOP_AFTER: Duration = Duration::from_millis(200);
 /// An output stopped this long may have let its device go idle (it did after 8-15 s,
 /// 2026-11-10), so `wake()` starts it ahead of a play. Stopped for less, a play starts it
 /// at once anyway.
 #[cfg(not(test))]
 const WAKE_AFTER: Duration = Duration::from_secs(5);
 #[cfg(test)]
-const WAKE_AFTER: Duration = Duration::from_millis(300);
+const WAKE_AFTER: Duration = Duration::from_millis(120);
 /// Whether an output stopped for `WAKE_AFTER` or more is opened afresh rather than started
 /// again. On Linux, ALSA's stream through PulseAudio, paused that long, took 5-11 s to give
 /// its first callback when resumed (WSLg, 2026-11-12), where a new one starts in ~30 ms.
@@ -57,7 +59,7 @@ pub(super) struct Engine {
     tx: Sender<Msg>,
     controls: Arc<Controls>,
     status: Arc<Mutex<Status>>,
-    rt: Arc<Runtime>,
+    rt: AudioRuntime,
     /// Made again when "Look up YouTube directly" changes, so no connection kept from the
     /// old route is taken again (`featherplay_proxy::Fresh`).
     http: featherplay_proxy::Fresh,
@@ -78,6 +80,7 @@ pub(super) struct Engine {
     /// holds a third ring.
     deferred_preload: Option<StreamSource>,
     next_voice: u64,
+    on_event: Option<EventSink>,
     subscribers: Vec<Sender<AudioEvent>>,
     /// When the current voice's ring ran dry, until `Buffering(true)` is sent.
     starved_since: Option<Instant>,
@@ -88,15 +91,17 @@ pub(super) struct Engine {
     played: Option<Instant>,
     /// The glitch counters at the last report.
     reported: Counts,
-    /// The URLs `silences_known` was told last, newest last; `KNOWN` at most.
-    known: VecDeque<String>,
+    /// The URLs `silences_known` was told last (and their music end, if known), newest last;
+    /// `KNOWN` at most.
+    known: VecDeque<(String, Option<Duration>)>,
     /// Tests: a null output instead of a device, there while the flag is set. `None` opens
     /// the real devices.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     null: Option<Arc<AtomicBool>>,
 }
 
 impl Engine {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         tx: Sender<Msg>,
         controls: Arc<Controls>,
@@ -104,13 +109,21 @@ impl Engine {
         tmp_dir: PathBuf,
         null: Option<Arc<AtomicBool>>,
         read_timeout: Duration,
+        runtime: Option<tokio::runtime::Handle>,
+        on_event: Option<EventSink>,
     ) -> Result<Self, String> {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .thread_name("featherplay-audio-net")
-            .enable_all()
-            .build()
-            .map_err(|e| format!("audio runtime: {e}"))?;
+        let rt = match runtime {
+            Some(handle) => AudioRuntime::Borrowed(handle),
+            None => {
+                let owned = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .thread_name("featherplay-audio-net")
+                    .enable_all()
+                    .build()
+                    .map_err(|e| format!("audio runtime: {e}"))?;
+                AudioRuntime::Owned(Arc::new(owned))
+            }
+        };
         // With no client to be had, the engine still starts: a stream fails as with no
         // network, and local files play.
         let http =
@@ -119,7 +132,7 @@ impl Engine {
             tx,
             controls,
             status,
-            rt: Arc::new(rt),
+            rt,
             http,
             tmp_dir,
             heads: HeadCache::default(),
@@ -133,6 +146,7 @@ impl Engine {
             fading: Vec::new(),
             deferred_preload: None,
             next_voice: 0,
+            on_event,
             subscribers: Vec::new(),
             starved_since: None,
             buffering_shown: false,
@@ -170,6 +184,11 @@ impl Engine {
                 Some(m) => {
                     self.handle(m);
                     self.link();
+                    #[cfg(test)]
+                    {
+                        self.status.lock_or_recover().preloaded =
+                            self.preloaded.as_ref().map(|p| p.shared.clone());
+                    }
                 }
                 None => {}
             }
@@ -195,7 +214,16 @@ impl Engine {
         {
             v.shared.stop();
         }
-        self.status.lock_or_recover().current = None;
+        let mut status = self.status.lock_or_recover();
+        status.current = None;
+        #[cfg(test)]
+        {
+            status.preloaded = None;
+        }
+        drop(status);
+        if let Some(c) = self.connecting.take() {
+            c.abort();
+        }
         self.sink = None;
     }
 
@@ -240,13 +268,14 @@ impl Engine {
                     );
                 }
             }
+            Msg::ClearHeadCache => self.heads.clear(),
             Msg::Connect(url) => {
                 // One at a time: a second one beside it would open a second connection.
                 if self.connecting.as_ref().is_some_and(|c| !c.is_finished()) {
                     return;
                 }
                 let client = self.http.client();
-                self.connecting = Some(self.rt.spawn(async move {
+                self.connecting = Some(crate::task::spawn_boxed(self.rt.handle(), async move {
                     let t = Instant::now();
                     match crate::http::connect(&client, &url).await {
                         Ok(()) => log::info!(
@@ -259,17 +288,20 @@ impl Engine {
             }
             // Told like a refused preload: the app resolves the stream again.
             Msg::HeadRefused(url) => self.emit(AudioEvent::PreloadRefused(url)),
-            Msg::SilencesKnown(url) => {
+            Msg::SilencesKnown(url, music_end) => {
                 for v in [&self.current, &self.preloaded].into_iter().flatten() {
                     if v.shared.url == url {
                         v.shared.silences_known();
+                        if let Some(end) = music_end {
+                            v.shared.set_music_end(end);
+                        }
                     }
                 }
-                self.known.retain(|u| *u != url);
+                self.known.retain(|(u, _)| *u != url);
                 if self.known.len() >= KNOWN {
                     self.known.pop_front();
                 }
-                self.known.push_back(url);
+                self.known.push_back((url, music_end));
             }
             Msg::Silences { voice } => {
                 if self.is_current(voice) {
@@ -330,6 +362,12 @@ impl Engine {
                             self.emit(AudioEvent::Error(e.to_string()));
                         }
                     }
+                }
+            }
+            Msg::Stretch => {
+                let voices = [&self.current, &self.preloaded].into_iter().flatten();
+                for v in voices.chain(&self.fading) {
+                    v.shared.offer_stretch();
                 }
             }
             Msg::Paused => {
@@ -664,7 +702,9 @@ impl Engine {
 
     fn spawn_voice(&mut self, src: StreamSource) -> Voice {
         self.next_voice += 1;
-        let known = self.known.contains(&src.url);
+        let known = self.known.iter().find(|(u, _)| *u == src.url);
+        let silences_known = known.is_some();
+        let music_end = known.and_then(|&(_, end)| end);
         let shared = voice::spawn(
             self.next_voice,
             src,
@@ -676,7 +716,8 @@ impl Engine {
             },
             self.controls.clone(),
             self.tx.clone(),
-            known,
+            silences_known,
+            music_end,
         );
         Voice {
             shared,
@@ -722,13 +763,13 @@ impl Engine {
                 lost: is_device_lost(&e),
             });
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let mut sink = match &self.null {
             Some(plugged) if plugged.load(Ordering::SeqCst) => devices::open_null(&self.controls),
             Some(_) => return Err(OpenError::NoDevice),
             None => devices::open_output(name.as_deref(), on_error, &self.controls)?,
         };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let mut sink = devices::open_output(name.as_deref(), on_error, &self.controls)?;
         // The fading tracks' sources were on the old output.
         self.end_fades();
@@ -766,7 +807,7 @@ impl Engine {
         let from = self.played.map_or(loaded, |p| p.max(loaded));
         let steps = FirstSound::of(&v.shared.stages, from, Instant::now());
         log::info!("audio: {steps}");
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.status.lock_or_recover().first_sound = Some(steps);
         }
@@ -809,6 +850,13 @@ impl Engine {
     }
 
     fn emit(&mut self, ev: AudioEvent) {
+        if let Some(on_event) = &self.on_event {
+            if self.subscribers.is_empty() {
+                on_event(ev);
+                return;
+            }
+            on_event(ev.clone());
+        }
         self.subscribers.retain(|s| s.send(ev.clone()).is_ok());
     }
 }

@@ -4,8 +4,14 @@
 //! Works in OKLCH so lightness can move without shifting the hue. Pure; runs off the UI
 //! thread.
 
+use std::sync::LazyLock;
+
 use image::imageops::FilterType;
 use image::{ImageBuffer, Rgba, RgbaImage};
+
+/// Precomputed `to_linear(v as f32 / 255.0)` for every 8-bit sRGB channel value.
+static SRGB_TO_LINEAR: LazyLock<[f32; 256]> =
+    LazyLock::new(|| std::array::from_fn(|i| to_linear(i as f32 / 255.0)));
 
 pub type Rgb = [f32; 3];
 
@@ -86,8 +92,7 @@ fn from_linear(c: f32) -> f32 {
     }
 }
 
-fn srgb_to_oklab([r, g, b]: Rgb) -> [f32; 3] {
-    let (r, g, b) = (to_linear(r), to_linear(g), to_linear(b));
+fn linear_to_oklab(r: f32, g: f32, b: f32) -> [f32; 3] {
     let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
     let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
     let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
@@ -96,6 +101,10 @@ fn srgb_to_oklab([r, g, b]: Rgb) -> [f32; 3] {
         1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
         0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
     ]
+}
+
+fn srgb_to_oklab([r, g, b]: Rgb) -> [f32; 3] {
+    linear_to_oklab(to_linear(r), to_linear(g), to_linear(b))
 }
 
 /// Linear-light sRGB, possibly out of gamut.
@@ -110,15 +119,21 @@ fn oklab_to_linear([l, a, b]: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// OKLCH to sRGB, reducing chroma until the colour is inside the gamut.
-pub fn to_srgb(mut c: Lch) -> Rgb {
+/// OKLCH to gamut-clamped linear sRGB, reducing chroma until the colour fits inside the gamut.
+fn lch_to_clamped_linear(mut c: Lch, sin_h: f32, cos_h: f32) -> [f32; 3] {
     loop {
-        let lin = oklab_to_linear([c.l, c.c * c.h.cos(), c.c * c.h.sin()]);
+        let lin = oklab_to_linear([c.l, c.c * cos_h, c.c * sin_h]);
         if lin.iter().all(|v| (-0.0005..=1.0005).contains(v)) || c.c <= 0.0 {
-            return lin.map(|v| from_linear(v.clamp(0.0, 1.0)));
+            return lin.map(|v| v.clamp(0.0, 1.0));
         }
         c.c = (c.c - 0.002).max(0.0);
     }
+}
+
+/// OKLCH to sRGB, reducing chroma until the colour is inside the gamut.
+pub fn to_srgb(c: Lch) -> Rgb {
+    let (sin_h, cos_h) = c.h.sin_cos();
+    lch_to_clamped_linear(c, sin_h, cos_h).map(from_linear)
 }
 
 /// sRGB to OKLCH.
@@ -131,31 +146,41 @@ pub fn to_lch(rgb: Rgb) -> Lch {
     }
 }
 
+fn linear_luminance([r, g, b]: [f32; 3]) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn contrast_lums(la: f32, lb: f32) -> f32 {
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
 /// The relative luminance WCAG's contrast is made from, 0 to 1.
 pub fn luminance([r, g, b]: Rgb) -> f32 {
-    0.2126 * to_linear(r) + 0.7152 * to_linear(g) + 0.0722 * to_linear(b)
+    linear_luminance([to_linear(r), to_linear(g), to_linear(b)])
 }
 
 /// The WCAG contrast ratio, 1 to 21.
 pub fn contrast(a: Rgb, b: Rgb) -> f32 {
-    let (la, lb) = (luminance(a), luminance(b));
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    contrast_lums(luminance(a), luminance(b))
 }
 
 /// The cover's most prominent colour: a chroma-weighted hue histogram on a 48 px
 /// thumbnail. A neutral (chroma 0) when the art has almost no colour. `cover` may borrow its
 /// pixels (a cover's own buffer, `follow::rgba_view`).
 pub fn dominant<C: std::ops::Deref<Target = [u8]>>(cover: &ImageBuffer<Rgba<u8>, C>) -> Lch {
-    let small = image::imageops::resize(cover, 48, 48, FilterType::Triangle);
+    let resized;
+    let pixels: &[u8] = if cover.dimensions() == (48, 48) {
+        cover.as_raw()
+    } else {
+        resized = image::imageops::resize(cover, 48, 48, FilterType::Triangle);
+        resized.as_raw()
+    };
+    let lut = &*SRGB_TO_LINEAR;
     const BINS: usize = 36;
     let mut weight = [0f32; BINS];
     let mut px = Vec::with_capacity(48 * 48);
-    for p in small.pixels() {
-        let lab = srgb_to_oklab([
-            p[0] as f32 / 255.0,
-            p[1] as f32 / 255.0,
-            p[2] as f32 / 255.0,
-        ]);
+    for p in pixels.as_chunks::<4>().0 {
+        let lab = linear_to_oklab(lut[p[0] as usize], lut[p[1] as usize], lut[p[2] as usize]);
         let c = lab[1].hypot(lab[2]);
         let h = lab[2].atan2(lab[1]).rem_euclid(std::f32::consts::TAU);
         let bin = ((h / std::f32::consts::TAU) * BINS as f32) as usize % BINS;
@@ -217,10 +242,30 @@ pub struct Palette {
 /// Moves lightness step by step until every pair passes `min` contrast. The steps reach
 /// black or white, where every pair here passes.
 pub(crate) fn clamp(mut c: Lch, step: f32, against: &[Rgb], min: f32) -> Rgb {
+    let (sin_h, cos_h) = c.h.sin_cos();
+    let mut stack_lums = [0f32; 8];
+    let heap_lums;
+    let against_lums: &[f32] = if against.len() <= stack_lums.len() {
+        for (dst, &s) in stack_lums.iter_mut().zip(against) {
+            *dst = luminance(s);
+        }
+        &stack_lums[..against.len()]
+    } else {
+        heap_lums = against.iter().map(|&s| luminance(s)).collect::<Vec<_>>();
+        &heap_lums
+    };
     for _ in 0..120 {
-        let rgb = to_srgb(c);
-        if against_all(rgb, against, min) {
-            return rgb;
+        let lin = lch_to_clamped_linear(c, sin_h, cos_h);
+        let lum = linear_luminance(lin);
+        if against_lums.iter().all(|&lb| contrast_lums(lum, lb) >= min) {
+            let rgb = lin.map(from_linear);
+            // Guard against a 1-ULP round-trip difference right on the contrast floor.
+            if against_lums
+                .iter()
+                .all(|&lb| contrast_lums(luminance(rgb), lb) >= min)
+            {
+                return rgb;
+            }
         }
         c.l = (c.l + step).clamp(0.0, 1.0);
         if c.l == 0.0 || c.l == 1.0 {
@@ -228,7 +273,7 @@ pub(crate) fn clamp(mut c: Lch, step: f32, against: &[Rgb], min: f32) -> Rgb {
             c.c = 0.0;
         }
     }
-    to_srgb(c)
+    lch_to_clamped_linear(c, sin_h, cos_h).map(from_linear)
 }
 
 /// How strong the cover's wash is at the top of the now-playing stage and of album and
@@ -760,5 +805,23 @@ mod tests {
                 "{seed:?}: to come {n} vs sung {p}"
             );
         }
+    }
+
+    #[test]
+    fn srgb_lut_and_48x48_dominant_match_reference() {
+        let lut = &*SRGB_TO_LINEAR;
+        for v in 0..=255u8 {
+            assert_eq!(
+                lut[v as usize].to_bits(),
+                to_linear(v as f32 / 255.0).to_bits()
+            );
+        }
+        let img = RgbaImage::from_fn(48, 48, |x, y| {
+            image::Rgba([((x * 5) % 256) as u8, ((y * 5) % 256) as u8, 180, 255])
+        });
+        let resized = image::imageops::resize(&img, 48, 48, FilterType::Triangle);
+        assert_eq!(img.as_raw(), resized.as_raw());
+        let seed = dominant(&img);
+        assert!(seed.c > 0.05 && seed.l > 0.0 && seed.l < 1.0);
     }
 }

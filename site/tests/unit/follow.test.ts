@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { followOffset } from "../../src/demo/follow";
+import { lineDistance } from "../../src/demo/lyric-lines";
 
 // The app's rule (pages/lyrics.slint, SyncedLines.follow): the line playing is held a third of
 // the way down the view, but the list never scrolls above its first line nor past its end.
@@ -29,5 +30,14 @@ describe("where the lines rest", () => {
 
   it("is at the top with no line playing", () => {
     expect(followOffset(null, view, content)).toBe(0);
+  });
+});
+
+// The lyrics' depth (pages/lyrics.slint LyricLine `distance`): how far a line is from the one
+// sung picks its blur, three lines away and more alike, and nothing blurs before the first line.
+describe("how far a line is from the one sung", () => {
+  it("counts both ways up to three, and is 0 for every line before the singing starts", () => {
+    expect([0, 1, 2, 3, 4, 5, 6, 7].map((i) => lineDistance(i, 4))).toEqual([3, 3, 2, 1, 0, 1, 2, 3]);
+    expect([0, 1, 5].map((i) => lineDistance(i, -1))).toEqual([0, 0, 0]);
   });
 });

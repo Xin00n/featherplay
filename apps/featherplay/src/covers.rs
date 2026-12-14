@@ -13,9 +13,15 @@
 //! (2026-10-31: 210 MB private while playing minimised). Showing a page again answers from
 //! the in-memory cache when its covers are still there, with nothing fetched or decoded again.
 //! While the window shows nothing, that cache keeps the covers of the page it showed and
-//! lets go of the rest: shown again, the page answers from memory, where emptying the cache
-//! had every cover on it decoded again (2026-11-08: 18 covers, 0.3-0.4 s of decode work, on
-//! each show from the tray).
+//! lets go of the rest, where emptying it had every cover decoded again on each show from the
+//! tray (2026-11-08: 18 covers, 0.3-0.4 s of decode work). The page it showed keeps its cards'
+//! covers too, so the first frame back draws them: they came back a few a frame and faded in
+//! over blank tiles (2026-11-28). Past the hold for a quick restore (`let_go`), only the ones
+//! on screen stay.
+//!
+//! A long list of cards (Home's shelves, Library's grids) asks for its covers as the cards
+//! come near the view, and lets go of those far off (`NearCards`): it had every card's decoded
+//! as the list came and kept them all, past this cache's cap.
 //!
 //! Cards get their covers a few a frame (`PACE_PER_TICK` every `PACE_TICK`), not all in the
 //! frame they're ready: each one's first draw makes its layer, the art resampled to the card's
@@ -55,6 +61,8 @@ const PARALLEL_DECODES: usize = 4;
 static DECODING: Semaphore = Semaphore::const_new(PARALLEL_DECODES);
 /// A cover bigger than this is refused.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+/// Minimum age before a disk cache hit reopens the file to refresh its modified time.
+const MTIME_REFRESH_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 /// Sizes requested from the image CDN; the smallest one that covers the display is used.
 const BUCKETS: [u32; 4] = [120, 226, 544, 1200];
 /// Card covers handed over each tick of the pacer, and the tick: a frame at 240 Hz.
@@ -128,12 +136,16 @@ enum Holder {
         width: u32,
         height: u32,
     },
-    /// One cover in a property (`slot` names it; a new one replaces the last).
+    /// One cover in a property (`slot` names it; a new one replaces the last). `current` tracks
+    /// the image currently held in that property so visible GPU-backed single covers survive
+    /// `show(None)` / `let_go` just like `Cards` covers, while off-page and off-screen singles
+    /// are still released. `set` gets `None` when the cover couldn't be loaded.
     Single {
         slot: &'static str,
         url: String,
         size: Single,
-        set: Rc<dyn Fn(Image)>,
+        set: Rc<dyn Fn(Option<Image>)>,
+        current: Rc<RefCell<Option<Image>>>,
     },
 }
 
@@ -221,16 +233,20 @@ impl Covers {
     }
 
     /// The page now on screen, or `None` when the window shows nothing. Every other page's
-    /// covers are let go (with `None`, the in-memory cache keeps only those of the page that
-    /// was shown); this one's covers that were let go are asked for again.
+    /// covers are let go. With `None`, the in-memory cache keeps only those of the page that
+    /// was shown, and that page keeps the ones its cards show that the cache keeps or the GPU
+    /// has drawn (on screen; not a banner), so the window back on screen draws them in its
+    /// first frame (`let_go` says how long). This one's covers that were let go are asked for
+    /// again.
     pub fn show(&self, page: Option<PageKind>) {
         let before = self.0.shown.replace(page);
-        if page.is_some() {
-            self.0.bare.set(false);
+        let was_bare = if page.is_some() {
+            self.0.bare.replace(false)
         } else {
             let keep = before.map(|p| self.keys_of(p)).unwrap_or_default();
             self.0.memory.borrow_mut().retain(&keep);
-        }
+            false
+        };
         if before == page {
             return;
         }
@@ -243,11 +259,25 @@ impl Covers {
             held.retain(|h| h.what.alive());
             held.iter().map(|h| (h.page, h.what.clone())).collect()
         };
+        // After a >30 s hide (`was_bare`), a GPU window kept its visible on-screen covers and only
+        // refills clipped off-screen cards: deliver them directly as they decode without arming
+        // the 4 ms pacer timer.
+        let direct_offscreen = was_bare
+            && page.is_some_and(|p| {
+                held.iter()
+                    .any(|(owner, what)| *owner == p && what.has_kept_cover())
+            });
+        let kept = if page.is_none() { before } else { None };
         for (owner, what) in held {
             if Some(owner) == page {
-                what.refill(self, owner, false);
+                what.refill(self, owner, false, direct_offscreen);
+            } else if Some(owner) == kept && !what.is_banner() {
+                what.release(&self.0, |cover, key| {
+                    i_slint_renderer_skia::is_cover_on_gpu(cover)
+                        || self.0.memory.borrow().items.contains_key(key)
+                });
             } else {
-                what.release();
+                what.release(&self.0, |_, _| false);
             }
         }
     }
@@ -291,6 +321,18 @@ impl Covers {
         self.cards_sized(page, model, urls, px, px);
     }
 
+    /// As `cards`, for a sparse list of `(row_index, url)` pairs (e.g. newly scrolled-into-view
+    /// cards): inspects only those rows instead of scanning the entire model.
+    pub fn cards_indices(
+        &self,
+        page: PageKind,
+        model: &Rc<VecModel<CardItem>>,
+        items: Vec<(usize, String)>,
+        px: u32,
+    ) {
+        self.cards_indices_sized(page, model, items, px, px);
+    }
+
     /// As `cards`, 16:9 at `width` logical pixels wide (centre-cropped, so a 4:3 video
     /// thumbnail loses its letterbox): video tiles.
     pub fn cards_wide(
@@ -311,16 +353,34 @@ impl Covers {
         width: u32,
         height: u32,
     ) {
-        let mut asked: HashMap<SharedString, String> = HashMap::new();
-        for (i, url) in urls.into_iter().enumerate() {
-            if let (Some(url), Some(row)) = (url, model.row_data(i)) {
-                asked.insert(row.id, url);
+        let items: Vec<(usize, String)> = urls
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, url)| Some((i, url?)))
+            .collect();
+        self.cards_indices_sized(page, model, items, width, height);
+    }
+
+    pub(crate) fn cards_indices_sized(
+        &self,
+        page: PageKind,
+        model: &Rc<VecModel<CardItem>>,
+        items: Vec<(usize, String)>,
+        width: u32,
+        height: u32,
+    ) {
+        let mut asked: HashMap<SharedString, String> = HashMap::with_capacity(items.len());
+        let mut rows_to_load: Vec<(usize, CardItem, String)> = Vec::with_capacity(items.len());
+        for (i, url) in items {
+            if let Some(row) = model.row_data(i) {
+                asked.insert(row.id.clone(), url.clone());
+                rows_to_load.push((i, row, url));
             }
         }
         if asked.is_empty() {
             return;
         }
-        let what = {
+        {
             let mut held = self.0.held.borrow_mut();
             held.retain(|h| h.what.alive());
             // More cards for a model already held (a list updated in place) join its entry.
@@ -332,26 +392,73 @@ impl Covers {
                 Some(Held {
                     what: Holder::Cards { urls, .. },
                     ..
-                }) => urls.extend(asked.clone()),
+                }) => urls.extend(asked),
                 _ => held.push(Held {
                     page,
                     what: Holder::Cards {
                         model: Rc::downgrade(model),
-                        urls: asked.clone(),
+                        urls: asked,
                         width,
                         height,
                     },
                 }),
             }
-            Holder::Cards {
-                model: Rc::downgrade(model),
-                urls: asked,
-                width,
-                height,
+        }
+        if self.0.shown.get() == Some(page) {
+            let weak_model = Rc::downgrade(model);
+            for (i, row, url) in rows_to_load {
+                if row.cover.size().width > 0 {
+                    continue;
+                }
+                self.load_card_row(page, &weak_model, i, row.id, &url, width, height, false);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_card_row(
+        &self,
+        page: PageKind,
+        model: &Weak<VecModel<CardItem>>,
+        row_index: usize,
+        id: SharedString,
+        url: &str,
+        width: u32,
+        height: u32,
+        direct: bool,
+    ) {
+        let weak = model.clone();
+        let owner = Rc::downgrade(&self.0);
+        let (size, key) = ((width, height), self.key(url, width, height));
+        let apply = move |img| {
+            let Some(rows) = weak.upgrade() else { return };
+            let Some(inner) = owner.upgrade() else { return };
+            if inner.shown.get() != Some(page) {
+                return;
+            }
+            // Resized or rescaled since: the cards wait for their covers at the new size. Let
+            // go of since (`forget_cards`): the card stays empty.
+            if !inner.wants(weak.as_ptr(), size, &id) || inner.key(&key.0, size.0, size.1) != key {
+                inner.memory.borrow_mut().remove(&key);
+                return;
+            }
+            // The row is still the card the cover was asked for.
+            if let Some(mut row) = rows.row_data(row_index)
+                && row.id == id
+            {
+                row.cover = img;
+                rows.set_row_data(row_index, row);
             }
         };
-        if self.0.shown.get() == Some(page) {
-            what.refill(self, page, false);
+        if direct {
+            self.load_sized(url, width, height, move |img| {
+                apply(img);
+                #[cfg(feature = "perf-harness")]
+                crate::perf::mark(crate::perf::Mark::CoverShown);
+            });
+        } else {
+            let done = self.paced(apply);
+            self.load_sized(url, width, height, done);
         }
     }
 
@@ -391,7 +498,41 @@ impl Covers {
             }
         }
         if self.0.shown.get() == Some(page) {
-            what.refill(self, page, true);
+            what.refill(self, page, true, false);
+        }
+    }
+
+    /// Rows `rows` of `model` (held by `cards`) no longer want their covers: each card's goes
+    /// (its place empty) and isn't asked for again when the page shows again, nor handed over
+    /// if it's on its way. The in-memory cache keeps it as it keeps any other, so a card asked
+    /// for again soon (`cards_indices`) has it at once.
+    pub fn forget_cards(
+        &self,
+        model: &Rc<VecModel<CardItem>>,
+        rows: impl IntoIterator<Item = usize>,
+    ) {
+        let mut held = self.0.held.borrow_mut();
+        let Some(urls) = held.iter_mut().find_map(|h| match &mut h.what {
+            Holder::Cards { model: m, urls, .. } if m.as_ptr() == Rc::as_ptr(model) => Some(urls),
+            _ => None,
+        }) else {
+            return;
+        };
+        let mut emptied = Vec::new();
+        for i in rows {
+            let Some(mut row) = model.row_data(i) else {
+                continue;
+            };
+            urls.remove(&row.id);
+            if row.cover.size().width > 0 {
+                row.cover = Image::default();
+                emptied.push((i, row));
+            }
+        }
+        // Set once the list is let go: a card set may run a model listener that reads it.
+        drop(held);
+        for (i, row) in emptied {
+            model.set_row_data(i, row);
         }
     }
 
@@ -405,6 +546,23 @@ impl Covers {
         url: &str,
         px: u32,
         set: impl Fn(Image) + 'static,
+    ) {
+        self.try_single(page, slot, url, px, move |img| {
+            if let Some(img) = img {
+                set(img);
+            }
+        });
+    }
+
+    /// As `single`, but `set` also hears of a failure, with `None` (asked again when the page
+    /// shows again).
+    pub fn try_single(
+        &self,
+        page: PageKind,
+        slot: &'static str,
+        url: &str,
+        px: u32,
+        set: impl Fn(Option<Image>) + 'static,
     ) {
         self.hold_single(page, slot, url, Single::Square(px), Rc::new(set));
     }
@@ -424,6 +582,11 @@ impl Covers {
         set: impl Fn(Image) + 'static,
     ) {
         let size = Single::Banner(width.max(1), height.max(1), ground & 0xFF_FF_FF);
+        let set = move |img: Option<Image>| {
+            if let Some(img) = img {
+                set(img);
+            }
+        };
         self.hold_single(page, slot, url, size, Rc::new(set));
     }
 
@@ -433,19 +596,20 @@ impl Covers {
         slot: &'static str,
         url: &str,
         size: Single,
-        set: Rc<dyn Fn(Image)>,
+        set: Rc<dyn Fn(Option<Image>)>,
     ) {
         let what = Holder::Single {
             slot,
             url: url.to_string(),
             size,
             set,
+            current: Rc::new(RefCell::new(None)),
         };
         let replaced = {
             let mut held = self.0.held.borrow_mut();
-            let at = held
-                .iter()
-                .position(|h| matches!(&h.what, Holder::Single { slot: s, .. } if *s == slot));
+            let at = held.iter().position(|h| {
+                h.page == page && matches!(&h.what, Holder::Single { slot: s, .. } if *s == slot)
+            });
             let old = at.map(|i| held.remove(i));
             held.push(Held {
                 page,
@@ -470,24 +634,87 @@ impl Covers {
             self.0.memory.borrow_mut().remove(&key);
         }
         if self.0.shown.get() == Some(page) {
-            what.refill(self, page, false);
+            what.refill(self, page, false, false);
         }
     }
 
     /// The window still shows nothing (`show(None)`) a while on: the in-memory cache lets go of
     /// the covers it kept for the restore, and keeps none that arrive until a page shows
-    /// again, which asks for its covers again.
+    /// again. The page that was shown keeps its cards' covers the GPU has drawn (on screen:
+    /// read back into pixels as the GPU's surface goes, they're drawn in the first frame back;
+    /// on a big Home at 2970x1836, 6 MB of the 24 it kept until then) and its single covers;
+    /// its other cards' go (in software, all of them), asked for again as it shows.
     pub fn let_go(&self) {
         if self.0.shown.get().is_some() {
             return;
         }
         self.0.bare.set(true);
         self.0.memory.borrow_mut().retain(&HashSet::new());
+        // Drop the in-memory cover disk-cache directory index (~500 KB and thousands of small
+        // heap strings at a full cache); reads never consult it, and writes rescan lazily.
+        self.0.disk.clear_index();
+        let held: Vec<Holder> = self
+            .0
+            .held
+            .borrow()
+            .iter()
+            .map(|h| h.what.clone())
+            .collect();
+        for what in held {
+            what.release(&self.0, |cover, _| {
+                i_slint_renderer_skia::is_cover_on_gpu(cover)
+            });
+        }
+    }
+
+    /// The GPU's context went before the textures of some covers could be read back (a lost
+    /// device; the renderer's change 40): those draw nothing. They leave the in-memory cache,
+    /// and the shown page's covers are asked for again (decoded off the UI thread, as on a
+    /// new scale). Returns whether any was lost: the covers held outside pages are then asked
+    /// for again too.
+    pub fn lost(&self) -> bool {
+        if !i_slint_renderer_skia::covers_lost() {
+            return false;
+        }
+        {
+            let mut memory = self.0.memory.borrow_mut();
+            memory
+                .items
+                .retain(|_, (img, _, _)| !i_slint_renderer_skia::is_lost_cover(img));
+            memory.bytes = memory.items.values().map(|(_, _, bytes)| bytes).sum();
+        }
+        self.ask_again();
+        true
+    }
+
+    /// Every cover the shown page holds is asked for again, each shown as it is until its
+    /// new one replaces it.
+    fn ask_again(&self) {
+        let Some(page) = self.0.shown.get() else {
+            return;
+        };
+        let held: Vec<Holder> = self
+            .0
+            .held
+            .borrow()
+            .iter()
+            .filter(|h| h.page == page && h.what.alive())
+            .map(|h| h.what.clone())
+            .collect();
+        for what in held {
+            what.refill(self, page, true, false);
+        }
     }
 
     /// Bytes of decoded covers in the in-memory cache.
     pub fn cached_bytes(&self) -> usize {
         self.0.memory.borrow().bytes
+    }
+
+    /// Returns the largest square cover already decoded in memory for `url` (for example a row
+    /// or bar thumbnail), without starting a download or decode.
+    pub fn cached_largest(&self, url: &str) -> Option<Image> {
+        self.0.memory.borrow().largest_square(url)
     }
 
     /// The window's scale factor: covers are decoded at physical size. A new one (the
@@ -516,20 +743,7 @@ impl Covers {
                 memory.remove(key);
             }
         }
-        let Some(page) = self.0.shown.get() else {
-            return true;
-        };
-        let held: Vec<Holder> = self
-            .0
-            .held
-            .borrow()
-            .iter()
-            .filter(|h| h.page == page && h.what.alive())
-            .map(|h| h.what.clone())
-            .collect();
-        for what in held {
-            what.refill(self, page, true);
-        }
+        self.ask_again();
         true
     }
 
@@ -541,15 +755,11 @@ impl Covers {
 
     /// As `load`, but `done` also hears of a failure, with `None` (an empty `url` included).
     pub fn try_load(&self, url: &str, px: u32, done: impl FnOnce(Option<Image>) + 'static) {
-        self.request(url, px, px, done);
+        self.request(url, px, px, Box::new(done));
     }
 
     fn load_sized(&self, url: &str, width: u32, height: u32, done: impl FnOnce(Image) + 'static) {
-        self.request(url, width, height, move |img| {
-            if let Some(img) = img {
-                done(img);
-            }
-        });
+        self.request(url, width, height, only_found(done));
     }
 
     /// The in-memory cache's key for `url` at `width`×`height` logical pixels.
@@ -562,28 +772,19 @@ impl Covers {
         self.0.single_key(url, size)
     }
 
-    /// A `single` cover, as `load` gives one.
-    fn load_single(&self, url: &str, size: Single, done: impl FnOnce(Image) + 'static) {
+    /// A `single` cover, as `try_load` gives one.
+    fn load_single(&self, url: &str, size: Single, done: Waiter) {
         match size {
-            Single::Square(px) => self.load(url, px, done),
+            Single::Square(px) => self.request(url, px, px, done),
             Single::Banner(..) if !url.is_empty() => {
-                self.request_key(self.single_key(url, size), move |img| {
-                    if let Some(img) = img {
-                        done(img);
-                    }
-                });
+                self.request_key(self.single_key(url, size), done);
             }
-            Single::Banner(..) => {}
+            Single::Banner(..) => done(None),
         }
     }
 
-    fn request(
-        &self,
-        url: &str,
-        width: u32,
-        height: u32,
-        done: impl FnOnce(Option<Image>) + 'static,
-    ) {
+    /// Boxed, as `request_key` is: compiled once rather than for each kind of `done`.
+    fn request(&self, url: &str, width: u32, height: u32, done: Waiter) {
         if url.is_empty() || width == 0 || height == 0 {
             done(None);
             return;
@@ -591,7 +792,7 @@ impl Covers {
         self.request_key(self.key(url, width, height), done);
     }
 
-    fn request_key(&self, key: Key, done: impl FnOnce(Option<Image>) + 'static) {
+    fn request_key(&self, key: Key, done: Waiter) {
         let cached = self.0.memory.borrow_mut().get(&key);
         if let Some(img) = cached {
             done(Some(img));
@@ -600,10 +801,10 @@ impl Covers {
         {
             let mut waiting = self.0.waiting.borrow_mut();
             if let Some(list) = waiting.get_mut(&key) {
-                list.push(Box::new(done));
+                list.push(done);
                 return;
             }
-            waiting.insert(key.clone(), vec![Box::new(done)]);
+            waiting.insert(key.clone(), vec![done]);
         }
         let busy = Busy::start();
         if self.0.holding.get() {
@@ -635,17 +836,20 @@ impl Covers {
 
     /// Fetches and decodes `key` off the UI thread; its waiters hear of it when it's done.
     fn start(&self, key: Key, busy: Busy) {
-        let task = self.0.rt.spawn(fetch(
-            self.0.disk.clone(),
-            self.0.fixtures.clone(),
-            key.0.clone(),
-            key.1,
-            key.2,
-            key.3,
-        ));
+        let task = featherplay_controller::task::spawn_on(
+            &self.0.rt,
+            fetch(
+                self.0.disk.clone(),
+                self.0.fixtures.clone(),
+                key.0.clone(),
+                key.1,
+                key.2,
+                key.3,
+            ),
+        );
         let this = self.clone();
         let stuck = key.clone();
-        let spawned = slint::spawn_local(async move {
+        let spawned = crate::app::spawn_local(async move {
             let result = task.await.unwrap_or_else(|e| Err(format!("task: {e}")));
             this.finish(key, result);
             drop(busy);
@@ -696,7 +900,9 @@ impl Covers {
         let waiters = self.0.waiting.borrow_mut().remove(&key).unwrap_or_default();
         match result {
             Ok(buffer) => {
-                let img = Image::from_rgba8(buffer);
+                // Kept once, as a texture, while the window draws on the GPU (the renderer's
+                // change 40).
+                let img = i_slint_renderer_skia::cover_image(buffer);
                 if !self.0.bare.get() {
                     self.0.memory.borrow_mut().put(key, img.clone());
                 }
@@ -736,11 +942,11 @@ impl Inner {
         }
     }
 
-    /// Whether the cards of `model` are held at `size` (logical pixels).
-    fn holds(&self, model: *const VecModel<CardItem>, size: (u32, u32)) -> bool {
+    /// Whether the card `id` of `model` is held at `size` (logical pixels).
+    fn wants(&self, model: *const VecModel<CardItem>, size: (u32, u32), id: &SharedString) -> bool {
         self.held.borrow().iter().any(|h| {
-            matches!(&h.what, Holder::Cards { model: m, width, height, .. }
-                if m.as_ptr() == model && (*width, *height) == size)
+            matches!(&h.what, Holder::Cards { model: m, width, height, urls }
+                if m.as_ptr() == model && (*width, *height) == size && urls.contains_key(id))
         })
     }
 }
@@ -753,29 +959,79 @@ impl Holder {
         }
     }
 
-    /// Lets the covers go: the cards keep their places, empty.
-    fn release(&self) {
+    /// An artist page's banner, too big to keep while the window shows nothing.
+    fn is_banner(&self) -> bool {
+        matches!(
+            self,
+            Holder::Single {
+                size: Single::Banner(..),
+                ..
+            }
+        )
+    }
+
+    /// Whether this holder already keeps at least one cover (e.g. visible GPU-drawn covers kept
+    /// across `let_go`).
+    fn has_kept_cover(&self) -> bool {
         match self {
-            Holder::Cards { model, urls, .. } => {
+            Holder::Cards { model, .. } => model.upgrade().is_some_and(|rows| {
+                (0..rows.row_count())
+                    .any(|i| rows.row_data(i).is_some_and(|r| r.cover.size().width > 0))
+            }),
+            Holder::Single { current, .. } => current
+                .borrow()
+                .as_ref()
+                .is_some_and(|img| img.size().width > 0),
+        }
+    }
+
+    /// Lets the covers go, except those `keep` says to keep (given the cover and its key): cards
+    /// keep their places empty, and single covers are cleared when not kept.
+    fn release(&self, inner: &Inner, keep: impl Fn(&Image, &Key) -> bool) {
+        match self {
+            Holder::Cards {
+                model,
+                urls,
+                width,
+                height,
+            } => {
                 let Some(model) = model.upgrade() else { return };
                 for i in 0..model.row_count() {
                     if let Some(mut row) = model.row_data(i)
                         && row.cover.size().width > 0
-                        && urls.contains_key(&row.id)
+                        && let Some(url) = urls.get(&row.id)
+                        && !keep(&row.cover, &inner.key(url, *width, *height))
                     {
                         row.cover = Image::default();
                         model.set_row_data(i, row);
                     }
                 }
             }
-            Holder::Single { set, .. } => set(Image::default()),
+            Holder::Single {
+                url,
+                size,
+                set,
+                current,
+                ..
+            } => {
+                let should_keep = current.borrow().as_ref().is_some_and(|img| {
+                    img.size().width > 0 && keep(img, &inner.single_key(url, *size))
+                });
+                if !should_keep {
+                    *current.borrow_mut() = None;
+                    set(Some(Image::default()));
+                }
+            }
         }
     }
 
     /// Asks again for the covers `release` let go (or that were never loaded), or with
-    /// `again` for every card's (`Covers::resize_cards`); an answer that comes after the page
-    /// has gone again, or for a size the cards no longer show at, is dropped.
-    fn refill(&self, covers: &Covers, page: PageKind, again: bool) {
+    /// `again` for every cover (`Covers::resize_cards`, `Covers::ask_again`); an answer that
+    /// comes after the page has gone again, or for a size the covers no longer show at, is
+    /// dropped. When `direct` is true (off-screen refill after a GPU restore whose visible covers
+    /// are already shown), covers are applied directly as they decode instead of going through
+    /// the 4 ms pacer.
+    fn refill(&self, covers: &Covers, page: PageKind, again: bool, direct: bool) {
         let owner = Rc::downgrade(&covers.0);
         let showing = move || {
             owner
@@ -800,52 +1056,54 @@ impl Holder {
                     if row.cover.size().width > 0 && !again {
                         continue;
                     }
-                    let weak = model.clone();
-                    let id = row.id.clone();
-                    let showing = showing.clone();
-                    let owner = Rc::downgrade(&covers.0);
-                    let (size, key) = ((*width, *height), covers.key(url, *width, *height));
-                    let done = covers.paced(move |img| {
-                        let Some(rows) = weak.upgrade() else { return };
-                        if !showing() {
-                            return;
-                        }
-                        // Resized or rescaled since: the cards wait for their covers at the new
-                        // size.
-                        if let Some(inner) = owner.upgrade()
-                            && (!inner.holds(weak.as_ptr(), size)
-                                || inner.key(&key.0, size.0, size.1) != key)
-                        {
-                            inner.memory.borrow_mut().remove(&key);
-                            return;
-                        }
-                        // The row is still the card the cover was asked for.
-                        if let Some(mut row) = rows.row_data(i)
-                            && row.id == id
-                        {
-                            row.cover = img;
-                            rows.set_row_data(i, row);
-                        }
-                    });
-                    covers.load_sized(url, *width, *height, done);
+                    covers.load_card_row(page, model, i, row.id, url, *width, *height, direct);
                 }
             }
-            Holder::Single { url, size, set, .. } => {
+            Holder::Single {
+                url,
+                size,
+                set,
+                current,
+                ..
+            } => {
+                if !again
+                    && current
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|img| img.size().width > 0)
+                {
+                    return;
+                }
                 let set = set.clone();
+                let current_slot = current.clone();
                 let (owner, key) = (Rc::downgrade(&covers.0), covers.single_key(url, *size));
                 let size = *size;
-                covers.load_single(url, size, move |img| {
+                let done = move |img: Option<Image>| {
                     // Rescaled since: the one at the new scale is on its way.
-                    let current = owner
+                    let current_scale = owner
                         .upgrade()
                         .is_some_and(|i| i.single_key(&key.0, size) == key);
-                    if showing() && current {
+                    if showing() && current_scale {
+                        // A failure leaves nothing held: the page showing again asks again.
+                        if let Some(img) = &img {
+                            *current_slot.borrow_mut() = Some(img.clone());
+                        }
                         set(img);
                     }
-                });
+                };
+                covers.load_single(url, size, Box::new(done));
             }
         }
     }
+}
+
+/// `done` as a waiter, called only with a cover.
+fn only_found(done: impl FnOnce(Image) + 'static) -> Waiter {
+    Box::new(move |img| {
+        if let Some(img) = img {
+            done(img);
+        }
+    })
 }
 
 /// The URL without its query and size suffix, for the log.
@@ -863,33 +1121,50 @@ async fn fetch(
     height: u32,
     shape: Shape,
 ) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
-    let bytes = match &fixtures {
-        Some(f) => {
-            let path = f
-                .cover_file(&url)
-                .ok_or("not among the design covers")?
-                .to_path_buf();
-            off_thread(move || std::fs::read(path))
-                .await?
-                .map_err(|e| e.to_string())?
-        }
-        None => {
-            disk.get(&sized_url(&url, bucket(width.max(height))))
-                .await?
-        }
-    };
-    off_thread(move || {
-        #[cfg(feature = "perf-harness")]
-        let started = std::time::Instant::now();
-        let decoded = match shape {
-            Shape::Centre => decode(&bytes, width, height),
-            Shape::Banner(ground) => decode_banner(&bytes, width, height, ground),
+    if let Some(f) = fixtures {
+        let path = f
+            .cover_file(&url)
+            .ok_or("not among the design covers")?
+            .to_path_buf();
+        return off_thread(move || {
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            decode_timed(&bytes, width, height, shape)
+        })
+        .await?;
+    }
+    let sized = sized_url(&url, bucket(width.max(height)));
+    let name = file_name(&sized);
+    let cache = disk.clone();
+    let key = name.clone();
+    let hit = off_thread(move || {
+        let Some(bytes) = cache.read(&key) else {
+            return Ok(None);
         };
-        #[cfg(feature = "perf-harness")]
-        crate::perf::decoded(started.elapsed().as_secs_f64() * 1000.0);
-        decoded
+        decode_timed(&bytes, width, height, shape).map(Some)
     })
-    .await?
+    .await??;
+    if let Some(decoded) = hit {
+        return Ok(decoded);
+    }
+    let bytes = disk.download(&name, &sized).await?;
+    off_thread(move || decode_timed(&bytes, width, height, shape)).await?
+}
+
+fn decode_timed(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    shape: Shape,
+) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
+    #[cfg(feature = "perf-harness")]
+    let started = std::time::Instant::now();
+    let decoded = match shape {
+        Shape::Centre => decode(bytes, width, height),
+        Shape::Banner(ground) => decode_banner(bytes, width, height, ground),
+    };
+    #[cfg(feature = "perf-harness")]
+    crate::perf::decoded(started.elapsed().as_secs_f64() * 1000.0);
+    decoded
 }
 
 /// `work` on tokio's blocking pool, at most `PARALLEL_DECODES` at once.
@@ -897,7 +1172,7 @@ async fn off_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
     let _permit = DECODING.acquire().await.map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(work)
+    featherplay_controller::task::blocking(work)
         .await
         .map_err(|e| e.to_string())
 }
@@ -977,10 +1252,15 @@ fn decode_banner(
     let g = [(ground >> 16) & 0xFF, (ground >> 8) & 0xFF, ground & 0xFF].map(|c| c as f32);
     for (y, row) in pixels.chunks_exact_mut(width as usize * 4).enumerate() {
         let a = banner_fade((y as f32 + 0.5) / height as f32);
+        let inv = 1.0 - a;
+        let lut: [[u8; 256]; 3] = std::array::from_fn(|ch| {
+            let ga = g[ch] * a;
+            std::array::from_fn(|v| (v as f32 * inv + ga).round() as u8)
+        });
         for px in row.as_chunks_mut::<4>().0 {
-            for (c, g) in px[..3].iter_mut().zip(g) {
-                *c = (f32::from(*c) * (1.0 - a) + g * a).round() as u8;
-            }
+            px[0] = lut[0][px[0] as usize];
+            px[1] = lut[1][px[1] as usize];
+            px[2] = lut[2][px[2] as usize];
             px[3] = 255;
         }
     }
@@ -1044,7 +1324,7 @@ fn letterbox<P: image::Pixel<Subpixel = u8> + 'static>(img: &resize::Source<P>) 
 }
 
 /// The height of a 16:9 picture `width` wide.
-fn wide_height(width: u32) -> u32 {
+pub(crate) fn wide_height(width: u32) -> u32 {
     ((f64::from(width) * 9.0 / 16.0).round() as u32).max(1)
 }
 
@@ -1119,6 +1399,17 @@ impl Memory {
         })
     }
 
+    fn largest_square(&self, url: &str) -> Option<Image> {
+        if url.is_empty() {
+            return None;
+        }
+        self.items
+            .iter()
+            .filter(|((u, w, h, shape), _)| u == url && *w == *h && *shape == Shape::Centre)
+            .max_by_key(|((_, w, _, _), _)| *w)
+            .map(|(_, (img, _, _))| img.clone())
+    }
+
     fn remove(&mut self, key: &Key) {
         if let Some((_, _, bytes)) = self.items.remove(key) {
             self.bytes -= bytes;
@@ -1147,13 +1438,74 @@ impl Memory {
     }
 }
 
+type DownloadResult = Result<Arc<[u8]>, String>;
+type InFlightReceiver = tokio::sync::watch::Receiver<Option<DownloadResult>>;
+
 /// Downloaded files, named by the SHA-256 of their URL. A hit refreshes the file's
-/// modified time, which is the LRU order.
+/// modified time (throttled to `MTIME_REFRESH_INTERVAL`), which is the LRU order.
 struct DiskCache {
     dir: PathBuf,
-    client: reqwest::Client,
+    client: featherplay_proxy::Fresh,
     permits: Semaphore,
+    /// Serialises background disk writes and the first lazy `scan()` off the `DECODING` pool.
+    write_gate: Semaphore,
+    /// Covers currently being downloaded over HTTP, keyed by cache filename, so concurrent
+    /// requests mapping to the same CDN bucket share a single network download.
+    in_flight: Mutex<HashMap<String, InFlightReceiver>>,
+    /// Covers queued or currently being persisted, by file name, to deduplicate concurrent writes
+    /// and serve immediate reads before the atomic rename completes.
+    writing: Mutex<HashMap<String, Arc<[u8]>>>,
     index: Mutex<Option<Index>>,
+}
+
+/// Removes an in-flight key from `DiskCache::in_flight` when its download finishes, cancels,
+/// or panics.
+struct InFlightDownload {
+    disk: Arc<DiskCache>,
+    name: String,
+}
+
+impl Drop for InFlightDownload {
+    fn drop(&mut self) {
+        self.disk
+            .in_flight
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.name);
+    }
+}
+
+/// Bytes returned by `DiskCache::read`: either read from disk or shared from an in-flight write.
+enum CachedBytes {
+    Owned(Vec<u8>),
+    Shared(Arc<[u8]>),
+}
+
+impl std::ops::Deref for CachedBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            CachedBytes::Owned(v) => v,
+            CachedBytes::Shared(a) => a,
+        }
+    }
+}
+
+/// Removes an in-flight key from `DiskCache::writing` when its persistence task finishes or cancels.
+struct InFlightWrite {
+    disk: Arc<DiskCache>,
+    name: String,
+}
+
+impl Drop for InFlightWrite {
+    fn drop(&mut self) {
+        self.disk
+            .writing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.name);
+    }
 }
 
 #[derive(Default)]
@@ -1166,53 +1518,135 @@ impl DiskCache {
     fn new(dir: PathBuf) -> DiskCache {
         DiskCache {
             dir,
-            client: featherplay_proxy::client()
-                .timeout(std::time::Duration::from_secs(20))
-                .build()
-                .unwrap_or_else(|e| {
-                    log!("covers: no HTTP client ({e}); covers come from the disk only");
-                    featherplay_proxy::offline()
-                }),
+            client: featherplay_proxy::Fresh::or_offline(|| {
+                featherplay_proxy::client()
+                    .timeout(std::time::Duration::from_secs(20))
+                    .pool_max_idle_per_host(4)
+                    .pool_idle_timeout(Duration::from_secs(30))
+                    .build()
+            }),
             permits: Semaphore::new(PARALLEL_FETCHES),
+            write_gate: Semaphore::new(1),
+            in_flight: Mutex::new(HashMap::new()),
+            writing: Mutex::new(HashMap::new()),
             index: Mutex::new(None),
         }
     }
 
-    /// From disk, or downloaded once and stored.
-    async fn get(self: &Arc<Self>, url: &str) -> Result<Vec<u8>, String> {
-        let name = file_name(url);
-        let this = self.clone();
-        let n = name.clone();
-        let hit = off_thread(move || this.read(&n)).await?;
-        if let Some(bytes) = hit {
-            return Ok(bytes);
+    /// Downloads `url` under `name`, deduplicating concurrent requests for the same cache key
+    /// and persisting the bytes once on success.
+    async fn download(self: &Arc<Self>, name: &str, url: &str) -> DownloadResult {
+        self.download_with(name, || self.fetch_bytes(url)).await
+    }
+
+    /// Deduplicates an in-flight download for `name` across concurrent callers. If the leader
+    /// is cancelled or panics before sending a result, its drop guard removes the entry and
+    /// waiting followers loop to retry cleanly.
+    async fn download_with<F, Fut>(self: &Arc<Self>, name: &str, mut run: F) -> DownloadResult
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = DownloadResult>,
+    {
+        loop {
+            let role = {
+                let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(rx) = in_flight.get(name) {
+                    Err(rx.clone())
+                } else if let Some(bytes) = self
+                    .writing
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(name)
+                    .cloned()
+                {
+                    return Ok(bytes);
+                } else {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    in_flight.insert(name.to_owned(), rx);
+                    Ok(tx)
+                }
+            };
+            match role {
+                Ok(tx) => {
+                    let guard = InFlightDownload {
+                        disk: self.clone(),
+                        name: name.to_owned(),
+                    };
+                    let result = run().await;
+                    if let Ok(ref bytes) = result {
+                        self.persist(name.to_owned(), bytes.clone());
+                    }
+                    drop(guard);
+                    let _ = tx.send(Some(result.clone()));
+                    return result;
+                }
+                Err(mut rx) => {
+                    if let Ok(val) = rx.wait_for(Option::is_some).await
+                        && let Some(result) = val.clone()
+                    {
+                        return result;
+                    }
+                }
+            }
         }
-        let bytes = {
-            let _permit = self.permits.acquire().await.map_err(|e| e.to_string())?;
-            let resp = self
-                .client
-                .get(url)
-                .send()
-                .await
-                .map_err(|e| format!("fetch: {}", e.without_url()))?;
-            if !resp.status().is_success() {
-                return Err(format!("fetch: HTTP {}", resp.status().as_u16()));
+    }
+
+    /// Performs a single HTTP download of `url`, bounded by `PARALLEL_FETCHES` and `MAX_BYTES`.
+    async fn fetch_bytes(&self, url: &str) -> DownloadResult {
+        let _permit = self.permits.acquire().await.map_err(|e| e.to_string())?;
+        let resp = self
+            .client
+            .client()
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("fetch: {}", e.without_url()))?;
+        if !resp.status().is_success() {
+            return Err(format!("fetch: HTTP {}", resp.status().as_u16()));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("fetch: {}", e.without_url()))?;
+        if bytes.len() > MAX_BYTES {
+            return Err(format!("{} bytes, too big", bytes.len()));
+        }
+        Ok(Arc::from(bytes.as_ref()))
+    }
+
+    /// Persists `bytes` under `name` in the background, off the `DECODING` pool and deduplicated
+    /// per hash key.
+    fn persist(self: &Arc<Self>, name: String, bytes: Arc<[u8]>) {
+        {
+            let mut writing = self.writing.lock().unwrap_or_else(|p| p.into_inner());
+            if writing.contains_key(&name) {
+                return;
             }
-            let bytes = resp
-                .bytes()
-                .await
-                .map_err(|e| format!("fetch: {}", e.without_url()))?;
-            if bytes.len() > MAX_BYTES {
-                return Err(format!("{} bytes, too big", bytes.len()));
-            }
-            bytes
+            writing.insert(name.clone(), bytes.clone());
+        }
+        let guard = InFlightWrite {
+            disk: self.clone(),
+            name: name.clone(),
         };
-        // The response's buffer is shared with the write, not copied for it, and handed back
-        // as it is once the write lets go of it.
         let this = self.clone();
-        let stored = bytes.clone();
-        off_thread(move || this.write(&name, &stored)).await?;
-        Ok(Vec::from(bytes))
+        featherplay_controller::task::spawn_detached(async move {
+            let _guard = guard;
+            let Ok(_permit) = this.write_gate.acquire().await else {
+                return;
+            };
+            let disk = this.clone();
+            let _ = featherplay_controller::task::blocking(move || {
+                disk.write(&name, &bytes);
+            })
+            .await;
+        });
+    }
+
+    /// Drops the in-memory directory index so its `HashMap` and per-filename strings don't stay
+    /// pinned while the window is hidden. Disk reads open files directly without consulting the
+    /// index; the next write lazily rescans the directory off the UI thread.
+    fn clear_index(&self) {
+        *self.index() = None;
     }
 
     /// The index, `None` until it's scanned. A panic while it was held may have left its
@@ -1226,30 +1660,48 @@ impl DiskCache {
         })
     }
 
-    /// A hit, its modified time refreshed through the handle it was read with. The index is
-    /// brought up to date only if it has been scanned: a scan reads that time from the disk, so
-    /// a session whose covers all come from the disk never scans the folder (6,000 files at
-    /// the cap) nor keeps its index.
-    fn read(&self, name: &str) -> Option<Vec<u8>> {
+    /// A hit, read read-only; its modified time is refreshed only when older than
+    /// `MTIME_REFRESH_INTERVAL`, avoiding a write-open on every hit. The index is brought up to
+    /// date only if it has been scanned: a scan reads that time from the disk, so a session whose
+    /// covers all come from the disk never scans the folder (6,000 files at the cap) nor keeps its
+    /// index.
+    fn read(&self, name: &str) -> Option<CachedBytes> {
         use std::io::Read;
 
+        if let Some(bytes) = self
+            .writing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(name)
+            .cloned()
+        {
+            return Some(CachedBytes::Shared(bytes));
+        }
         let path = self.dir.join(name);
+        let mut f = std::fs::File::open(&path).ok()?;
+        let meta = f.metadata().ok();
+        let cap = meta
+            .as_ref()
+            .and_then(|m| usize::try_from(m.len()).ok())
+            .map_or(0, |n| n.min(MAX_BYTES + 1));
+        let mut bytes = Vec::with_capacity(cap);
+        f.read_to_end(&mut bytes).ok()?;
+        drop(f);
+
         let now = SystemTime::now();
-        let bytes = match std::fs::File::options().read(true).write(true).open(&path) {
-            Ok(mut f) => {
-                let mut bytes = Vec::new();
-                f.read_to_end(&mut bytes).ok()?;
-                let _ = f.set_modified(now);
-                bytes
-            }
-            Err(_) => std::fs::read(&path).ok()?,
-        };
-        if let Some(index) = self.index().as_mut()
+        let stale = meta.and_then(|m| m.modified().ok()).is_some_and(|t| {
+            now.duration_since(t)
+                .is_ok_and(|age| age >= MTIME_REFRESH_INTERVAL)
+        });
+        if stale
+            && let Ok(wf) = std::fs::File::options().write(true).open(&path)
+            && wf.set_modified(now).is_ok()
+            && let Some(index) = self.index().as_mut()
             && let Some(entry) = index.files.get_mut(name)
         {
             entry.1 = now;
         }
-        Some(bytes)
+        Some(CachedBytes::Owned(bytes))
     }
 
     fn write(&self, name: &str, bytes: &[u8]) {
@@ -1262,6 +1714,13 @@ impl DiskCache {
         if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, &path).is_err() {
             let _ = std::fs::remove_file(&tmp);
             return;
+        }
+        if self.index().is_none() {
+            let scanned = self.scan();
+            let mut index = self.index();
+            if index.is_none() {
+                *index = Some(scanned);
+            }
         }
         let mut index = self.index();
         let index = index.get_or_insert_with(|| self.scan());
@@ -1333,6 +1792,298 @@ fn file_name(url: &str) -> String {
     format!("{hex}.img")
 }
 
+mod near;
 mod resize;
+pub use near::NearCards;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod disk_tests {
+    use super::*;
+
+    /// Fresh hits open read-only and leave mtime untouched; hits older than 12 hours refresh mtime.
+    #[test]
+    fn read_throttles_mtime_refresh_to_twelve_hours() {
+        let Some(dir) = crate::testing::scratch("covers-mtime-throttle") else {
+            return;
+        };
+        let fresh_path = dir.join("fresh.img");
+        let stale_path = dir.join("stale.img");
+        std::fs::write(&fresh_path, b"fresh").unwrap();
+        std::fs::write(&stale_path, b"stale").unwrap();
+
+        let now = SystemTime::now();
+        let fresh_time = now - Duration::from_secs(60 * 60);
+        let stale_time = now - (MTIME_REFRESH_INTERVAL + Duration::from_secs(60 * 60));
+        std::fs::File::options()
+            .write(true)
+            .open(&fresh_path)
+            .unwrap()
+            .set_modified(fresh_time)
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stale_path)
+            .unwrap()
+            .set_modified(stale_time)
+            .unwrap();
+        let fresh_before = std::fs::metadata(&fresh_path).unwrap().modified().unwrap();
+        let stale_before = std::fs::metadata(&stale_path).unwrap().modified().unwrap();
+
+        let orig_perms = std::fs::metadata(&fresh_path).unwrap().permissions();
+        let mut perms = orig_perms.clone();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&fresh_path, perms).unwrap();
+
+        let cache = DiskCache::new(dir.clone());
+        let fresh_read = cache.read("fresh.img");
+        let stale_read = cache.read("stale.img");
+
+        let fresh_after = std::fs::metadata(&fresh_path).unwrap().modified().unwrap();
+        let stale_after = std::fs::metadata(&stale_path).unwrap().modified().unwrap();
+
+        let _ = std::fs::set_permissions(&fresh_path, orig_perms);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(fresh_read.as_deref(), Some(&b"fresh"[..]));
+        assert_eq!(stale_read.as_deref(), Some(&b"stale"[..]));
+        assert_eq!(fresh_after, fresh_before, "fresh hit must not bump mtime");
+        assert!(stale_after > stale_before, "stale hit must bump mtime");
+    }
+
+    /// Background persistence deduplicates in-flight keys, serves reads immediately before rename,
+    /// and atomically writes the file and updates the index once released.
+    #[tokio::test]
+    async fn persist_deduplicates_serves_in_flight_and_writes_atomically() {
+        let Some(dir) = crate::testing::scratch("covers-async-persist") else {
+            return;
+        };
+        let cache = Arc::new(DiskCache::new(dir.clone()));
+
+        let hold = cache.write_gate.acquire().await.unwrap();
+        cache.persist("dup.img".into(), Arc::from(&b"first"[..]));
+        cache.persist("dup.img".into(), Arc::from(&b"second"[..]));
+
+        assert_eq!(
+            cache.read("dup.img").as_deref(),
+            Some(&b"first"[..]),
+            "in-flight write is immediately readable and deduplicated"
+        );
+        assert!(
+            !dir.join("dup.img").exists(),
+            "write waits on background gate off the decode path"
+        );
+
+        drop(hold);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !cache.writing.lock().unwrap().is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "background persist timed out"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let on_disk = std::fs::read(dir.join("dup.img")).unwrap();
+        let part_exists = dir.join("dup.img.part").exists();
+        let indexed = cache.index.lock().unwrap().as_ref().map(|i| i.total);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(on_disk, b"first");
+        assert!(!part_exists, "atomic rename leaves no .part file");
+        assert_eq!(indexed, Some(5));
+    }
+
+    /// Concurrent requests mapping to the same cache filename share one HTTP download, and a
+    /// cancelled leader cleans up its in-flight slot so a waiting follower retries and succeeds.
+    #[tokio::test]
+    async fn download_deduplicates_concurrent_requests_and_recovers_from_cancel() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let Some(dir) = crate::testing::scratch("covers-inflight-dedup") else {
+            return;
+        };
+        let cache = Arc::new(DiskCache::new(dir.clone()));
+
+        // 1. Three concurrent requests share a single fetch.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let started = Arc::new(tokio::sync::Notify::new());
+
+        let mut handles = Vec::new();
+        for _ in 0..3 {
+            let cache = cache.clone();
+            let calls = calls.clone();
+            let gate = gate.clone();
+            let started = started.clone();
+            handles.push(tokio::spawn(async move {
+                cache
+                    .download_with("shared.img", || {
+                        let calls = calls.clone();
+                        let gate = gate.clone();
+                        let started = started.clone();
+                        async move {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            started.notify_one();
+                            gate.notified().await;
+                            Ok(Arc::from(&b"cover-bytes"[..]))
+                        }
+                    })
+                    .await
+            }));
+        }
+
+        started.notified().await;
+        // Let the other two tasks attach as followers before releasing the leader.
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "only one leader fetches");
+        gate.notify_waiters();
+
+        for h in handles {
+            let bytes = h.await.unwrap().unwrap();
+            assert_eq!(bytes.as_ref(), b"cover-bytes");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(cache.in_flight.lock().unwrap().is_empty());
+
+        // 2. If the leader is cancelled mid-flight, its Drop guard clears the slot and the
+        // follower retries cleanly.
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let leader_started = Arc::new(tokio::sync::Notify::new());
+
+        let c1 = cache.clone();
+        let a1 = attempts.clone();
+        let s1 = leader_started.clone();
+        let leader = tokio::spawn(async move {
+            c1.download_with("cancel.img", || {
+                let a1 = a1.clone();
+                let s1 = s1.clone();
+                async move {
+                    a1.fetch_add(1, Ordering::SeqCst);
+                    s1.notify_one();
+                    std::future::pending::<DownloadResult>().await
+                }
+            })
+            .await
+        });
+
+        leader_started.notified().await;
+
+        let c2 = cache.clone();
+        let a2 = attempts.clone();
+        let follower = tokio::spawn(async move {
+            c2.download_with("cancel.img", || {
+                let a2 = a2.clone();
+                async move {
+                    a2.fetch_add(1, Ordering::SeqCst);
+                    Ok(Arc::from(&b"recovered"[..]))
+                }
+            })
+            .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+        leader.abort();
+        let _ = leader.await;
+
+        let recovered = follower.await.unwrap().unwrap();
+        assert_eq!(recovered.as_ref(), b"recovered");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert!(cache.in_flight.lock().unwrap().is_empty());
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !cache.writing.lock().unwrap().is_empty() {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `decode_banner`'s per-row RGB LUT matches direct per-pixel rounding bit-for-bit across all
+    /// 256 channel values.
+    #[test]
+    fn decode_banner_lut_matches_per_pixel_rounding() {
+        let (w, h) = (256u32, 17u32);
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([x as u8, ((x + y * 13) % 256) as u8, (255 - x) as u8])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png)
+            .expect("png");
+        let png = png.into_inner();
+        let ground = 0x18_24_3C;
+        let g = [(ground >> 16) & 0xFF, (ground >> 8) & 0xFF, ground & 0xFF].map(|c| c as f32);
+
+        let decoded = decode_banner(&png, w, h, ground).expect("banner");
+        let mut expected = fit_banner(&img, w, h).expect("fit");
+        for (y, row) in expected
+            .make_mut_bytes()
+            .chunks_exact_mut(w as usize * 4)
+            .enumerate()
+        {
+            let a = banner_fade((y as f32 + 0.5) / h as f32);
+            for px in row.as_chunks_mut::<4>().0 {
+                for (c, g) in px[..3].iter_mut().zip(g) {
+                    *c = (f32::from(*c) * (1.0 - a) + g * a).round() as u8;
+                }
+                px[3] = 255;
+            }
+        }
+        assert_eq!(decoded.as_bytes(), expected.as_bytes());
+    }
+
+    /// `DiskCache::clear_index` releases the in-memory directory index while keeping disk reads
+    /// working without a rescan; a subsequent write lazily rescans the directory.
+    #[test]
+    fn clear_index_drops_entries_and_subsequent_write_rescans() {
+        let Some(dir) = crate::testing::scratch("covers-clear-index") else {
+            return;
+        };
+        let cache = DiskCache::new(dir.clone());
+        cache.write("first.img", b"hello");
+        assert!(cache.index().as_ref().is_some_and(|i| i.files.len() == 1));
+
+        cache.clear_index();
+        assert!(cache.index().is_none(), "clear_index should drop the index");
+
+        // Reads never trigger a directory scan.
+        let hit = cache.read("first.img").expect("disk hit after clear_index");
+        assert_eq!(&*hit, b"hello");
+        assert!(
+            cache.index().is_none(),
+            "read should not rescan after clear_index"
+        );
+
+        // Next write rescans and sees both the old file and the new one.
+        cache.write("second.img", b"world!");
+        {
+            let guard = cache.index();
+            let idx = guard.as_ref().expect("write should lazily rescan");
+            assert_eq!(idx.files.len(), 2);
+            assert_eq!(idx.total, 11);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn largest_square_picks_biggest_matching_centre_cover() {
+        let mut mem = Memory::default();
+        let make = |w: u32, h: u32| {
+            Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h))
+        };
+        mem.put(("u1".into(), 60, 60, Shape::Centre), make(60, 60));
+        mem.put(("u1".into(), 120, 120, Shape::Centre), make(120, 120));
+        mem.put(("u1".into(), 400, 200, Shape::Banner(0)), make(400, 200));
+        mem.put(("u2".into(), 600, 600, Shape::Centre), make(600, 600));
+
+        let picked = mem.largest_square("u1").expect("matching square cover");
+        assert_eq!(picked.size().width, 120);
+        assert!(mem.largest_square("missing").is_none());
+        assert!(mem.largest_square("").is_none());
+    }
+}

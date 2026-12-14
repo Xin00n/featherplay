@@ -10,13 +10,57 @@
 //! done with it), from the next song.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use featherplay_audio::{Silences, SkipSilence};
 use featherplay_core::model::TrackId;
-use featherplay_store::{SilenceCache, SongSilences};
+use featherplay_core::sync::LockExt;
+use featherplay_store::{Paths, SilenceCache, SongSilences};
 
 use super::{Controller, UiEvent, skip_silences};
+
+/// Shared handle to `SilenceCache` with coalesced, serialised disk writes on
+/// `task::write_in_order` (avoiding cloning all 500 entries on every update and preventing
+/// concurrent saves from racing on disk).
+pub(super) struct SilenceStore {
+    cache: Arc<Mutex<SilenceCache>>,
+    pending: Arc<AtomicBool>,
+}
+
+impl SilenceStore {
+    fn load(paths: &Paths) -> Self {
+        Self {
+            cache: Arc::new(Mutex::new(SilenceCache::load(paths))),
+            pending: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn get(&self, id: &str) -> Option<Silences> {
+        self.cache.lock_or_recover().get(id).and_then(from_song)
+    }
+
+    fn insert_and_save(&self, id: &str, silences: SongSilences) {
+        self.cache.lock_or_recover().insert(id, silences);
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            let cache = self.cache.clone();
+            let pending = self.pending.clone();
+            crate::task::write_in_order(move || {
+                pending.store(false, Ordering::Release);
+                let snapshot = {
+                    let g = cache.lock_or_recover();
+                    g.to_bytes().map(|bytes| (g.path().to_path_buf(), bytes))
+                };
+                let res = snapshot
+                    .and_then(|(path, bytes)| featherplay_store::write_atomic(&path, &bytes));
+                if let Err(e) = res {
+                    log!("saving the silences failed: {e}");
+                }
+            });
+        }
+    }
+}
 
 /// A stretch of the bar, as fractions of the duration: (start, end).
 pub type Mark = (f32, f32);
@@ -98,17 +142,18 @@ fn from_song(s: &SongSilences) -> Option<Silences> {
 }
 
 impl Controller {
-    fn silence_cache(&mut self) -> &mut SilenceCache {
+    fn silence_cache(&mut self) -> &SilenceStore {
         let paths = &self.paths;
         self.silence_cache
-            .get_or_insert_with(|| SilenceCache::load(paths))
+            .get_or_insert_with(|| SilenceStore::load(paths))
     }
 
     /// `id` is about to load, preload or fade in from `url`: if it was scanned before, the
-    /// engine needn't scan it, and its marks are known. Returns them.
+    /// engine needn't scan it (nor decode its tail for crossfade), and its marks are known.
+    /// Returns them.
     pub(super) fn known_silences(&mut self, id: &TrackId, url: &str) -> Option<TrackSilences> {
-        let found = self.silence_cache().get(&id.0).and_then(from_song)?;
-        self.audio.silences_known(url);
+        let found = self.silence_cache().get(&id.0)?;
+        self.audio.silences_known_with_end(url, found.music_end());
         Some(TrackSilences::new(id.clone(), &found))
     }
 
@@ -138,14 +183,7 @@ impl Controller {
             found.runs.len(),
             found.frames as f64 / f64::from(found.rate.max(1))
         );
-        let cache = self.silence_cache();
-        cache.insert(&id.0, to_song(found));
-        let cache = cache.clone();
-        crate::task::blocking_detached(&tokio::runtime::Handle::current(), move || {
-            if let Err(e) = cache.save() {
-                log!("saving the silences failed: {e}");
-            }
-        });
+        self.silence_cache().insert_and_save(&id.0, to_song(found));
         self.silences = Some(TrackSilences::new(id, found));
         self.push_marks();
     }

@@ -64,14 +64,14 @@ struct Stats {
 fn stats(run: &[Frame1]) -> Stats {
     let px = f64::from(W) * f64::from(H);
     let rep: Vec<&Frame1> = run.iter().filter(|f| f.damaged > 0).collect();
-    let cpu: Vec<f64> = rep.iter().map(|f| f.cpu).collect();
+    let cpu: Vec<f64> = rep.iter().map(|f| f.cpu()).collect();
     let dmg: Vec<f64> = rep.iter().map(|f| f.damaged as f64 / px * 100.0).collect();
     Stats {
         n: rep.len(),
         median: quantile(&cpu, 0.5),
         p95: quantile(&cpu, 0.95),
         max: quantile(&cpu, 1.0),
-        first: run.first().map_or(0.0, |f| f.cpu),
+        first: run.first().map_or(0.0, Frame1::cpu),
         dmg: quantile(&dmg, 0.5),
         dmg_max: quantile(&dmg, 1.0),
     }
@@ -89,7 +89,7 @@ fn cheapest(runs: &[Vec<Frame1>]) -> Vec<Frame1> {
     let mut out = runs[0].clone();
     for r in &runs[1..] {
         for (o, f) in out.iter_mut().zip(r) {
-            if f.cpu < o.cpu {
+            if f.cycles < o.cycles {
                 *o = *f;
             }
         }
@@ -116,8 +116,9 @@ fn measure(scene: &Scene, name: &str, n: usize, start: &dyn Fn(), undo: &dyn Fn(
         .collect();
     if std::env::var_os("ANIMATIONS_FRAMES").is_some() {
         for (i, f) in runs[0].iter().enumerate() {
-            if f.cpu > 4.0 {
-                println!("    frame {i}: {:.2} ms, {} px", f.cpu, f.damaged);
+            let ms = f.cpu();
+            if ms > 4.0 {
+                println!("    frame {i}: {ms:.2} ms, {} px", f.damaged);
             }
         }
     }

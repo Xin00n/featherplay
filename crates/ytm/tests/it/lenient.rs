@@ -178,7 +178,8 @@ fn a_search_page_that_isnt_a_list_still_fails() {
 }
 
 // ---------------------------------------------------------------------------
-// Library artists: a first page and a continuation, one row of each unreadable.
+// The library's artists (its subscriptions): a first page and a continuation, one row of
+// each unreadable.
 
 fn artist_row(id: &str, name: &str) -> Value {
     json!({ "musicResponsiveListItemRenderer": {
@@ -218,7 +219,7 @@ fn library_artist_pages() -> Vec<String> {
 
 #[test]
 fn library_artists_keep_the_rows_around_one_that_cant_be_read() {
-    let artists = convert::library_artists(&library_artist_pages()).expect("parse");
+    let artists = convert::library_subscriptions(&library_artist_pages()).expect("parse");
     let ids: Vec<&str> = artists.iter().map(|a| a.id.0.as_str()).collect();
     assert_eq!(
         ids,

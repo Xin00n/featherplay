@@ -110,9 +110,18 @@ component LitPart inherits Rectangle {
 // once-a-second position; nothing else moves.
 component ProfileCard inherits Rectangle {
     in property <DiscordPart> lit;
+    // Far out of view (`Group.away`) or hidden (`!card-beside`): stop subscribing to 1 Hz
+    // `Player.position-s` updates and snap banner colour changes. Synced via `changed` rather
+    // than bound directly into `at` so `Group.away(self.y, self.height)` cannot form a layout
+    // binding loop through `ProfileCard`'s text height.
+    in property <bool> away: false;
+    property <bool> is-away: root.away;
+    property <bool> paused: false;
+    init => { root.paused = root.away; }
+    changed is-away => { root.paused = self.is-away; }
     property <DiscordPreview> p: SettingsData.discord-preview;
     property <bool> live: !root.p.sample && Player.has-track;
-    property <float> at: root.live ? Player.position-s : 72;
+    property <float> at: root.live ? (root.paused ? 0 : Player.position-s) : 72;
     property <float> total: root.live ? Player.duration-s : 210;
     // The cover's wash (`NowPlayingData`); clear until it's known.
     property <color> wash: Theme.pick(NowPlayingData.wash-dark, NowPlayingData.wash-light);
@@ -121,7 +130,7 @@ component ProfileCard inherits Rectangle {
     // grey art's) a graphite into a lighter one, so they read as a banner, not a placeholder.
     property <color> from: root.tinted ? root.wash.with-alpha(1) : Theme.pick(#2E2E2E, #8A8A8A);
     property <color> to: root.tinted ? root.wash.with-alpha(1).brighter(0.4) : Theme.pick(#5C5C5C, #B8B8B8);
-    animate from, to { duration: Theme.t-colour; easing: Curves.ease-hover; }
+    animate from, to { duration: root.paused ? 0ms : Theme.t-colour; easing: Curves.ease-hover; }
     property <length> pad: Theme.s4;
     // About Discord's own proportions (a 340 px card, a 120 px banner, an 80 px avatar), a
     // little flatter so the activity stays the card's subject.
@@ -132,11 +141,12 @@ component ProfileCard inherits Rectangle {
     property <length> cover: 80px;
     property <length> badge: 26px;
     property <bool> photo: SidebarData.signed-in && SidebarData.has-avatar;
+    property <color> card-ground: Theme.see-through ? Theme.menu : Theme.ground;
     min-height: lay.min-height;
     preferred-height: lay.preferred-height;
     min-width: lay.min-width;
     border-radius: Theme.r-l;
-    background: Theme.ground;
+    background: root.card-ground;
     border-width: 1px;
     border-color: Theme.card-edge;
     drop-shadow-blur: 24px;
@@ -166,7 +176,7 @@ component ProfileCard inherits Rectangle {
         border-radius: self.width / 2;
         background: Theme.avatar;
         border-width: root.ring;
-        border-color: Theme.ground;
+        border-color: root.card-ground;
         Icon {
             width: 36px;
             height: 36px;
@@ -200,7 +210,7 @@ component ProfileCard inherits Rectangle {
             border-radius: self.width / 2;
             background: Theme.verified;
             border-width: 5px;
-            border-color: Theme.ground;
+            border-color: root.card-ground;
         }
     }
 
@@ -234,7 +244,9 @@ component ProfileCard inherits Rectangle {
                         padding-top: 3px;
                         padding-bottom: 3px;
                         status := PreviewSub {
-                            text: root.p.status;
+                            text: SettingsData.discord-custom-app-id != "" && SettingsData.discord-status-text == 0
+                                ? @tr("Listening to Custom app")
+                                : root.p.status;
                             color: root.lit == DiscordPart.status ? Theme.text1 : PreviewType.sub-color;
                         }
                     }
@@ -258,7 +270,9 @@ component ProfileCard inherits Rectangle {
                     padding: Theme.s3 + 2px;
                     spacing: Theme.s3;
                     PreviewHeading {
-                        text: @tr("Listening to featherplay");
+                        text: SettingsData.discord-custom-app-id != ""
+                            ? @tr("Listening to Custom app")
+                            : @tr("Listening to featherplay");
                     }
                     HorizontalLayout {
                         spacing: Theme.s3 + 2px;
@@ -281,7 +295,7 @@ component ProfileCard inherits Rectangle {
                                     width: root.badge;
                                     height: root.badge;
                                     border-radius: self.width / 2;
-                                    background: Theme.ground;
+                                    background: root.card-ground;
                                     border-width: 3px;
                                     border-color: Theme.panel;
                                     SmallLogo {
@@ -396,6 +410,7 @@ component ProfileCard inherits Rectangle {
 // is off or not connected.
 export component DiscordPane inherits Rectangle {
     in property <length> card-w;
+    in property <bool> away: false;
     // Where the card ends, from the pane's top.
     out property <length> card-end: card.y + card.height;
     property <bool> on: SettingsData.discord-live;
@@ -424,6 +439,7 @@ export component DiscordPane inherits Rectangle {
         width: root.card-w;
         height: self.preferred-height;
         lit: SettingsData.discord-card-lit;
+        away: root.away;
         opacity: root.on ? 1 : 0.5;
     }
     note := Body {

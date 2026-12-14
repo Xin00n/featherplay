@@ -2,18 +2,20 @@
 //! the one before) when the next line would take it past its size limit: two files at most.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 pub const CURRENT: &str = "featherplay.log";
 pub const PREVIOUS: &str = "featherplay.1.log";
 /// About 1 MB per file.
 pub const LIMIT: u64 = 1024 * 1024;
+/// Buffer writes in 8 KiB chunks to avoid a syscall per log line.
+const BUF_CAPACITY: usize = 8192;
 
 pub struct LogFile {
     dir: PathBuf,
     limit: u64,
-    file: File,
+    file: BufWriter<File>,
     size: u64,
 }
 
@@ -26,7 +28,7 @@ impl LogFile {
         Ok(LogFile {
             dir: dir.to_path_buf(),
             limit,
-            file,
+            file: BufWriter::with_capacity(BUF_CAPACITY, file),
             size,
         })
     }
@@ -44,13 +46,14 @@ impl LogFile {
 
     /// The file becomes the one before (replacing that), and a new one starts.
     fn rotate(&mut self) -> io::Result<()> {
+        self.file.flush()?;
         let (current, previous) = (self.dir.join(CURRENT), self.dir.join(PREVIOUS));
         // The open handle doesn't stop a rename: Rust opens files with FILE_SHARE_DELETE.
         // When something else holds the old file, this one starts over instead, so the log
         // never grows past its limit.
         match std::fs::rename(&current, &previous) {
-            Ok(()) => self.file = append(&current)?,
-            Err(_) => self.file.set_len(0)?,
+            Ok(()) => self.file = BufWriter::with_capacity(BUF_CAPACITY, append(&current)?),
+            Err(_) => self.file.get_ref().set_len(0)?,
         }
         self.size = 0;
         Ok(())
@@ -58,6 +61,12 @@ impl LogFile {
 
     pub fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
+    }
+}
+
+impl Drop for LogFile {
+    fn drop(&mut self) {
+        let _ = self.file.flush();
     }
 }
 
@@ -75,9 +84,7 @@ mod tests {
 
     #[test]
     fn lines_are_appended_across_opens() {
-        let Some(dir) = crate::test_home("log-append") else {
-            return;
-        };
+        let dir = crate::test_home("log-append");
         LogFile::open(&dir, LIMIT).unwrap().write("one\n").unwrap();
         LogFile::open(&dir, LIMIT).unwrap().write("two\n").unwrap();
         assert_eq!(read(&dir, CURRENT), "one\ntwo\n");
@@ -86,9 +93,7 @@ mod tests {
 
     #[test]
     fn the_file_rotates_at_the_size_limit_keeping_two() {
-        let Some(dir) = crate::test_home("log-rotate") else {
-            return;
-        };
+        let dir = crate::test_home("log-rotate");
         let mut log = LogFile::open(&dir, 100).unwrap();
         // 40 bytes a line: two fit under 100, the third rotates.
         let line = |n: usize| format!("{n:039}\n");
@@ -106,9 +111,7 @@ mod tests {
 
     #[test]
     fn a_reopened_file_counts_what_it_already_holds() {
-        let Some(dir) = crate::test_home("log-reopen") else {
-            return;
-        };
+        let dir = crate::test_home("log-reopen");
         LogFile::open(&dir, 100)
             .unwrap()
             .write(&"a".repeat(80))

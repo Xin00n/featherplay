@@ -24,17 +24,24 @@ export function lineItems(song: Song, { className, verses = false }: LineOptions
     b.className = className;
     b.dataset.at = String(l.atMs);
     b.dataset.state = "next";
+    b.dataset.d = "0";
     b.textContent = l.line;
     li.append(b);
     return li;
   });
 }
 
+/** How far line `i` is from the one sung (`index`), for the lyrics' depth blur: 0 to 3, three
+ *  and more alike, 0 for every line before the first is sung (lyrics.slint `distance`). */
+export const lineDistance = (i: number, index: number): number => (index < 0 ? 0 : Math.min(3, Math.abs(i - index)));
+
 /** Marks line `index` the current one in `list` (its buttons of `selector`), the ones before
- *  it past, the rest next; the current one is aria-current. -1: none sung yet. */
+ *  it past, the rest next, each with its distance from it (data-d); the current one is
+ *  aria-current. -1: none sung yet. */
 export function markLines(list: ParentNode, selector: string, index: number): void {
   list.querySelectorAll<HTMLElement>(selector).forEach((b, i) => {
     b.dataset.state = i < index ? "past" : i === index ? "current" : "next";
+    b.dataset.d = String(lineDistance(i, index));
     if (i === index) b.setAttribute("aria-current", "true");
     else b.removeAttribute("aria-current");
   });

@@ -4,21 +4,19 @@ use super::*;
 use crate::native::test_server;
 use crate::sidecars::{DENO_EXE, YTDLP_EXE};
 
-/// A fresh home of the test's own with an empty `sidecars` folder; `None`: the test skips
+/// A fresh home of the test's own with an empty `sidecars` folder, removed on drop
 /// (`crate::test_dir`).
-fn test_home(name: &str) -> Option<PathBuf> {
-    let home = crate::test_dir(name)?;
+fn test_home(name: &str) -> crate::TestDir {
+    let home = crate::test_dir(name);
     std::fs::create_dir_all(home.join("sidecars")).unwrap();
-    Some(home)
+    home
 }
 
 /// The daily `yt-dlp -U` runs only when the last one is a day old (or there's none), and
 /// only with the helpers there.
 #[tokio::test]
 async fn the_daily_update_runs_when_the_last_one_is_a_day_old() {
-    let Some(home) = test_home("update-daily") else {
-        return;
-    };
+    let home = test_home("update-daily");
     let dir = home.join("sidecars");
     let r = YtDlpResolver::with_native(Sidecars { dir: dir.clone() }, None);
     assert!(!r.update_daily().await, "no helpers, nothing to update");
@@ -51,9 +49,7 @@ async fn the_daily_update_runs_when_the_last_one_is_a_day_old() {
 /// after that, only once the stamp is a day old. No update loop.
 #[tokio::test]
 async fn the_helpers_are_forced_up_to_date_once_a_session() {
-    let Some(home) = test_home("update-once") else {
-        return;
-    };
+    let home = test_home("update-once");
     let dir = home.join("sidecars");
     // Not a program: the update fails at once, which still counts as an update tried.
     std::fs::write(dir.join(YTDLP_EXE), b"not a program").unwrap();
@@ -97,7 +93,8 @@ fn a_run_keeps_yt_dlps_warnings_for_the_failure_log() {
     );
     let args = command_args(&cmd);
     assert!(!args.iter().any(|a| a == "--no-warnings"), "{args:?}");
-    assert!(args.windows(2).any(|w| w == ["-f", "140"]), "{args:?}");
+    let f = "ba[format_id~='^140(-[0-9]+)?$']";
+    assert!(args.windows(2).any(|w| w == ["-f", f]), "{args:?}");
     assert_eq!(
         args.last().map(String::as_str),
         Some("https://music.youtube.com/watch?v=kXbeLiZY6jc")
@@ -207,9 +204,7 @@ mod first_run {
     /// native step was left is told once.
     #[tokio::test]
     async fn a_resolve_waits_for_the_helpers_only_once_the_native_step_failed() {
-        let Some(home) = test_home("first-run-wait") else {
-            return;
-        };
+        let home = test_home("first-run-wait");
         let (downloads, base, log) = helpers_server(0, Duration::ZERO);
         let dir = home.join("sidecars");
         // Its player can't be preprocessed (EJS finds nothing in it), so it fails.
@@ -249,9 +244,7 @@ mod first_run {
 
     #[tokio::test]
     async fn resolves_at_once_share_one_download() {
-        let Some(home) = test_home("first-run-share") else {
-            return;
-        };
+        let home = test_home("first-run-share");
         let (downloads, _, log) = helpers_server(0, Duration::from_millis(300));
         let r = resolver(&home, downloads);
 
@@ -270,9 +263,7 @@ mod first_run {
     /// A server error is tried twice more, after a pause, before the download fails.
     #[tokio::test]
     async fn a_download_that_fails_twice_is_tried_again() {
-        let Some(home) = test_home("first-run-again") else {
-            return;
-        };
+        let home = test_home("first-run-again");
         let (downloads, _, log) = helpers_server(2, Duration::ZERO);
         let r = resolver(&home, downloads);
 
@@ -287,9 +278,7 @@ mod first_run {
     /// second source instead, after GitHub's own tries.
     #[tokio::test]
     async fn what_github_cant_give_comes_from_the_second_source() {
-        let Some(home) = test_home("first-run-second") else {
-            return;
-        };
+        let home = test_home("first-run-second");
         let (github, github_log) = test_server::serve_bytes(|path| match path {
             "/yt-dlp.exe" => (503, b"down".to_vec()),
             _ => (200, b"not the zip".to_vec()),
@@ -322,9 +311,7 @@ mod first_run {
     /// Both sources failing: the toast says what GitHub's failure was.
     #[tokio::test]
     async fn a_file_neither_source_gives_fails_with_githubs_fault() {
-        let Some(home) = test_home("first-run-neither") else {
-            return;
-        };
+        let home = test_home("first-run-neither");
         let (github, _) = test_server::serve_bytes(|_| (503, b"down".to_vec()));
         let (second, _) = test_server::serve_bytes(|_| (404, b"gone".to_vec()));
         let r = resolver(&home, Downloads::local(&[&github, &second], "00", "00"));
@@ -341,9 +328,7 @@ mod first_run {
     /// A file that doesn't match its pin is deleted, and said to be damaged.
     #[tokio::test]
     async fn a_download_that_doesnt_match_its_pin_is_damaged() {
-        let Some(home) = test_home("first-run-damaged") else {
-            return;
-        };
+        let home = test_home("first-run-damaged");
         let (_, base, _) = helpers_server(0, Duration::ZERO);
         let wrong = sha256(b"another file");
         let r = resolver(&home, Downloads::local(&[&base], &wrong, &wrong));
@@ -366,9 +351,7 @@ mod first_run {
     /// A missing file stays missing: no second try.
     #[tokio::test]
     async fn a_download_that_isnt_there_is_not_tried_again() {
-        let Some(home) = test_home("first-run-404") else {
-            return;
-        };
+        let home = test_home("first-run-404");
         let (downloads, _, log) = failing_server(1, 404, Duration::ZERO);
         let r = resolver(&home, downloads);
 
@@ -384,9 +367,7 @@ mod first_run {
 
     #[tokio::test]
     async fn a_failed_download_fails_the_resolve_and_the_next_resolve_tries_again() {
-        let Some(home) = test_home("first-run-retry") else {
-            return;
-        };
+        let home = test_home("first-run-retry");
         let (downloads, _, log) = helpers_server(3, Duration::ZERO);
         let r = resolver(&home, downloads);
         let id = TrackId("h46YpWrg55Q".into());
@@ -410,9 +391,7 @@ mod first_run {
 
     #[tokio::test]
     async fn resolves_waiting_on_a_failed_download_share_its_error() {
-        let Some(home) = test_home("first-run-fail-shared") else {
-            return;
-        };
+        let home = test_home("first-run-fail-shared");
         let (downloads, _, log) = helpers_server(usize::MAX, Duration::from_millis(300));
         let r = resolver(&home, downloads);
 
@@ -431,9 +410,7 @@ mod first_run {
 
     #[tokio::test]
     async fn a_fresh_download_counts_as_todays_update() {
-        let Some(home) = test_home("first-run-stamp") else {
-            return;
-        };
+        let home = test_home("first-run-stamp");
         let (downloads, _, _) = helpers_server(0, Duration::ZERO);
         let r = resolver(&home, downloads);
 
@@ -446,9 +423,7 @@ mod first_run {
 
     #[tokio::test]
     async fn nothing_downloads_when_the_helpers_are_there() {
-        let Some(home) = test_home("first-run-present") else {
-            return;
-        };
+        let home = test_home("first-run-present");
         let dir = home.join("sidecars");
         std::fs::write(dir.join(YTDLP_EXE), YTDLP).unwrap();
         std::fs::write(dir.join(DENO_EXE), b"not really deno").unwrap();
@@ -487,7 +462,8 @@ fn a_proxy_is_handed_to_yt_dlp() {
     );
 }
 
-/// High asks yt-dlp for Opus (251), else AAC (140); Standard for AAC only.
+/// High asks yt-dlp for Opus (251), else AAC (140); Standard for AAC only. Each also as one
+/// of several audio tracks (`251-3`), whose best yt-dlp ranks the original (issue #37).
 #[test]
 fn the_quality_setting_picks_the_format_yt_dlp_is_asked_for() {
     let r = YtDlpResolver::with_native(
@@ -502,11 +478,12 @@ fn the_quality_setting_picks_the_format_yt_dlp_is_asked_for() {
         let i = args.iter().position(|a| a == "-f").expect("-f");
         args[i + 1].clone()
     };
-    assert_eq!(format(&r), "251/140", "High by default");
+    let high = "ba[format_id~='^251(-[0-9]+)?$']/ba[format_id~='^140(-[0-9]+)?$']";
+    assert_eq!(format(&r), high, "High by default");
     r.set_quality(Quality::Standard);
-    assert_eq!(format(&r), "140");
+    assert_eq!(format(&r), "ba[format_id~='^140(-[0-9]+)?$']");
     r.set_quality(Quality::High);
-    assert_eq!(format(&r), "251/140");
+    assert_eq!(format(&r), high);
 }
 
 fn command_args(cmd: &tokio::process::Command) -> Vec<String> {
@@ -514,4 +491,117 @@ fn command_args(cmd: &tokio::process::Command) -> Vec<String> {
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect()
+}
+
+/// yt-dlp bot-check stderr (straight or curly apostrophe) stays a `ToolFailed` carrying the
+/// message so `Chain` detects it and falls back to `Steps::signed` instead of marking the
+/// track permanently unavailable.
+#[test]
+fn bot_check_stderr_is_not_classified_as_unavailable() {
+    for stderr in [
+        "ERROR: [youtube] x: Sign in to confirm you're not a bot. Use --cookies",
+        "ERROR: [youtube] x: Sign in to confirm you\u{2019}re not a bot. Use --cookies",
+    ] {
+        match classify_failure(1, stderr) {
+            ResolveError::ToolFailed { stderr_tail, .. } => {
+                assert!(crate::chain::bot_words(&stderr_tail), "{stderr_tail}");
+            }
+            other => panic!("expected ToolFailed, got {other:?}"),
+        }
+    }
+}
+
+/// End-to-end `YtDlpResolver` test: native bot-check falls back automatically to
+/// `with_signed_player`, remembers the bot-checked route for subsequent tracks, and
+/// `route_changed()` clears that state so anonymous native is tried again.
+#[tokio::test]
+async fn resolver_bot_check_falls_back_to_signed_and_resets_on_route_changed() {
+    use std::sync::atomic::AtomicBool;
+
+    const EMBED: &str = include_str!("../../tests/fixtures/native/embed.html");
+    const PLAYER: &str = include_str!("../../tests/fixtures/native/player-embedded.json");
+    const BOT_CHECK: &str = "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"Sign in to confirm you\u{2019}re not a bot\"}}";
+    const VIDEO: &str = "h46YpWrg55Q";
+
+    let home = test_home("bot-check-e2e");
+    let resolver_dir = home.join("resolver");
+    let bot_mode = std::sync::Arc::new(AtomicBool::new(true));
+    let bot_flag = bot_mode.clone();
+    let (base, log) = test_server::serve(move |method, path, _| match (method, path) {
+        ("GET", p) if p.starts_with("/embed/") => (200, EMBED.to_string()),
+        ("POST", p) if p.starts_with("/youtubei/v1/player") => {
+            if bot_flag.load(Ordering::SeqCst) {
+                (200, BOT_CHECK.to_string())
+            } else {
+                (200, PLAYER.to_string())
+            }
+        }
+        _ => (404, String::new()),
+    });
+
+    // Seed a preprocessed fake player on disk (same header format as `native::players::install`).
+    let players_dir = resolver_dir.join("players");
+    std::fs::create_dir_all(&players_dir).unwrap();
+    let player_js = format!(
+        "// featherplay player 096efeec sts 20752 ejs {}\n\
+         _result.n = (n) => n.split(\"\").reverse().join(\"\");\n\
+         _result.sig = (s) => s.slice(2).split(\"\").reverse().join(\"\");",
+        crate::js::EJS_VERSION
+    );
+    std::fs::write(players_dir.join("096efeec.js"), player_js).unwrap();
+
+    // Signed out: clear BotCheck error without touching yt-dlp.
+    let native = NativeResolver::with_dirs(resolver_dir.clone(), &base);
+    let r_out = YtDlpResolver::with_native(
+        Sidecars {
+            dir: home.join("sidecars"),
+        },
+        native,
+    );
+    let err = r_out.resolve(&TrackId(VIDEO.into())).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ResolveError::BotCheck {
+                signed_in: false,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+
+    // Signed in: native bot-check -> signed fallback -> subsequent track skips anonymous ->
+    // route_changed() tries anonymous again.
+    let signed_calls = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+    let sc = signed_calls.clone();
+    let native = NativeResolver::with_dirs(resolver_dir, &base);
+    let r = YtDlpResolver::with_native(
+        Sidecars {
+            dir: home.join("sidecars"),
+        },
+        native,
+    )
+    .with_signed_player(Box::new(move |video, _sts| {
+        sc.lock().unwrap().push(video.to_string());
+        let body = PLAYER.replace(VIDEO, video);
+        Box::pin(async move { Some(Ok(body)) })
+    }));
+
+    let s1 = r.resolve(&TrackId(VIDEO.into())).await.unwrap();
+    assert_eq!(s1.via, Via::NativeSigned);
+    assert_eq!(signed_calls.lock().unwrap().len(), 1);
+
+    // Next track goes straight to signed without hitting anonymous /youtubei/v1/player.
+    let before = log.lock().unwrap().len();
+    let s2 = r.resolve(&TrackId("aaaaaaaaaaa".into())).await.unwrap();
+    assert_eq!(s2.via, Via::NativeSigned);
+    assert_eq!(log.lock().unwrap().len(), before, "no anonymous requests");
+    assert_eq!(signed_calls.lock().unwrap().len(), 2);
+
+    // Route changes (off VPN): bot_checked is cleared and anonymous native works again.
+    bot_mode.store(false, Ordering::SeqCst);
+    r.route_changed();
+    let s3 = r.resolve(&TrackId(VIDEO.into())).await.unwrap();
+    assert_eq!(s3.via, Via::NativeEmbedded);
+    assert_eq!(signed_calls.lock().unwrap().len(), 2, "no signed call");
 }

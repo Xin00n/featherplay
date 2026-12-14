@@ -94,7 +94,7 @@ global Grid {
     out property <length> cover: 40px;
     out property <length> text-x: 72px;
     // The neutral grounds of the calm lines' tiles and the initials' discs.
-    out property <color> mono: Theme.pick(#FFFFFF14, #0000000F);
+    out property <color> mono: Theme.over(0.078, 0.059);
 }
 
 // A key of the footer's actions: a small filled chip, no outline.
@@ -103,7 +103,7 @@ component Cap inherits Rectangle {
     height: 18px;
     min-width: self.height;
     border-radius: 4px;
-    background: Theme.pick(#FFFFFF17, #0000000F);
+    background: Theme.over(0.09, 0.059);
     // ↵ and ⇧ are drawn: the body fonts draw them too small to read.
     property <string> glyph: root.text == "↵" ? "M18 6.5 V11.5 A1.5 1.5 0 0 1 16.5 13 H6.5 M9.5 10 L6.5 13 L9.5 16" : (root.text == "⇧" ? "M12 5.5 L18.5 12 H15 V18.5 H9 V12 H5.5 Z" : "");
     if root.glyph != "": Icon {
@@ -392,8 +392,8 @@ export component QuickSearch inherits Window {
     preferred-height: root.box-height;
     no-frame: !QuickData.framed;
     always-on-top: true;
-    // The player bar's colour, which carries the cover's tint.
-    background: Theme.bar;
+    // The player bar's colour, which carries the cover's tint (or transparent over DWM backdrop).
+    background: Theme.see-through ? transparent : Theme.bar;
     default-font-family: Theme.body-font;
     default-font-size: Theme.t-body;
     forward-focus: input;
@@ -432,17 +432,35 @@ export component QuickSearch inherits Window {
         }
     }
 
-    // The 1 px highlight inside the edge, a little brighter along the top.
+    // Over DWM Acrylic / Mica: a translucent veil and accent tint behind the content.
     Rectangle {
-        border-width: 1px;
-        border-color: Theme.pick(#FFFFFF0F, #FFFFFFB3);
+        visible: Theme.see-through;
+        background: Theme.popup-veil;
     }
     Rectangle {
+        visible: Theme.see-through;
+        background: Theme.bar-tint;
+        animate background { duration: Theme.t-colour; }
+    }
+
+    // The 1 px highlight inside the edge, following Windows 11's 8 px rounded corners, with a
+    // seamless inner specular rim curving cleanly around the corners.
+    Rectangle {
+        border-radius: QuickData.framed ? 0px : 8px;
+        border-width: 1px;
+        border-color: Theme.see-through && Theme.frosted ? Theme.glass-edge : Theme.pick(#FFFFFF0F, #FFFFFFB3);
+    }
+    Rectangle {
+        visible: !Theme.see-through || Theme.frosted;
         x: 1px;
-        y: 0;
-        width: parent.width - 2px;
-        height: 1px;
-        background: Theme.pick(#FFFFFF1F, #FFFFFF);
+        y: 1px;
+        width: max(0px, parent.width - 2px);
+        height: max(0px, parent.height - 2px);
+        border-radius: QuickData.framed ? 0px : 7px;
+        border-width: 1px;
+        border-color: Theme.see-through
+            ? Theme.glass-rim
+            : @linear-gradient(180deg, Theme.pick(#FFFFFF18, #FFFFFF99) 0%, transparent 22%);
     }
 
     // The footer's band, a step off the list's surface, under one full-bleed hairline; and
@@ -450,7 +468,7 @@ export component QuickSearch inherits Window {
     Rectangle {
         y: root.height - root.foot-h;
         height: root.foot-h;
-        background: Theme.pick(Theme.bar.mix(#000000, 0.72), Theme.bar.mix(#FFFFFF, 0.5));
+        background: Theme.see-through ? Theme.popup-footer-glass : Theme.pick(Theme.bar.mix(#000000, 0.72), Theme.bar.mix(#FFFFFF, 0.5));
     }
     Rectangle {
         y: root.height - root.foot-h;
@@ -553,21 +571,13 @@ export component QuickSearch inherits Window {
                 visible: QuickData.state == QuickState.waiting;
                 height: self.visible ? 1px : 0px;
             }
-            if QuickData.state == QuickState.fresh: Calm {
-                icon: Icons.note;
-                title: @tr("Nothing picked here yet");
-                line: @tr("Type a song, album, artist or playlist. Enter plays it.");
-            }
-            if QuickData.state == QuickState.none: Calm {
-                icon: Icons.search;
-                title: QuickData.none-title;
-                line: @tr("Check the spelling, or try fewer words.");
-                padding-bottom: Theme.s1;
-            }
-            if QuickData.state == QuickState.offline: Calm {
-                icon: Icons.alert;
-                title: @tr("You're offline");
-                line: @tr("Search comes back with the connection.");
+            // Fresh, no answer and offline: one line, its words by the state (one `if` rather
+            // than one each: each is a component of its own in the exe).
+            if QuickData.state == QuickState.fresh || QuickData.state == QuickState.none || QuickData.state == QuickState.offline: Calm {
+                icon: QuickData.state == QuickState.fresh ? Icons.note : (QuickData.state == QuickState.none ? Icons.search : Icons.alert);
+                title: QuickData.state == QuickState.fresh ? @tr("Nothing picked here yet") : (QuickData.state == QuickState.none ? QuickData.none-title : @tr("You're offline"));
+                line: QuickData.state == QuickState.fresh ? @tr("Type a song, album, artist or playlist. Enter plays it.") : (QuickData.state == QuickState.none ? @tr("Check the spelling, or try fewer words.") : @tr("Search comes back with the connection."));
+                padding-bottom: QuickData.state == QuickState.none ? Theme.s1 : 18px;
             }
             if QuickData.state == QuickState.recent || QuickData.state == QuickState.results || QuickData.state == QuickState.none: VerticalLayout {
                 padding-left: Grid.inset;
@@ -661,7 +671,8 @@ export component QuickSearch inherits Window {
             y: root.height - root.foot-h;
             width: actions.preferred-width;
             height: root.foot-h;
-            if root.has-row: Rectangle {
+            // In the box above, which shows only with a row (a screen reader skips it with it).
+            Rectangle {
                 accessible-role: text;
                 accessible-label: root.on-search ? @tr("Enter searches") : @tr("Enter plays, Shift+Enter plays next");
                 accessible-description: root.on-search ? "" : @tr("Ctrl+Enter opens it in featherplay");
@@ -673,17 +684,21 @@ export component QuickSearch inherits Window {
                     keys: ["↵"];
                     primary: true;
                 }
-                if !root.on-search: VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 1px;
-                        height: 16px;
-                        background: Theme.hairline;
+                // Shown together: one `if` for the divider and the action after it.
+                if !root.on-search: HorizontalLayout {
+                    spacing: Theme.s3;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 1px;
+                            height: 16px;
+                            background: Theme.hairline;
+                        }
                     }
-                }
-                if !root.on-search: Action {
-                    label: @tr("Play next");
-                    keys: ["⇧", "↵"];
+                    Action {
+                        label: @tr("Play next");
+                        keys: ["⇧", "↵"];
+                    }
                 }
             }
         }

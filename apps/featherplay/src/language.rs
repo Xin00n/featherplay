@@ -122,6 +122,25 @@ pub fn choose(
     }
 }
 
+/// The language lyrics are translated into for the Lyrics setting `setting`, given the
+/// language the app `shown` ("" is English) and the `bundled` codes: "en" or a bundled code
+/// is itself; anything else (`TRANSLATION_FOLLOWS_APP`, a code no longer bundled) follows
+/// the app. Never the test language, which Google can't translate into: English instead.
+pub fn translation_target(
+    setting: &str,
+    shown: &'static str,
+    bundled: &[&'static str],
+) -> &'static str {
+    let offered = |code: &str| code != PSEUDO && bundled.contains(&code);
+    if setting == "en" {
+        return "en";
+    }
+    if let Some(&code) = bundled.iter().find(|&&c| c == setting && offered(c)) {
+        return code;
+    }
+    if offered(shown) { shown } else { "en" }
+}
+
 /// The system's languages, most preferred first.
 pub fn system_languages() -> Vec<String> {
     featherplay_platform::system::languages()
@@ -216,7 +235,442 @@ mod tests {
     }
 
     #[test]
+    fn lyrics_translate_into_the_pick_or_else_the_language_shown() {
+        let bundled = ["pt-BR", PSEUDO];
+        // (setting, language shown, want)
+        for (setting, shown, want) in [
+            ("follow", "", "en"),
+            ("follow", "pt-BR", "pt-BR"),
+            ("en", "pt-BR", "en"),
+            ("pt-BR", "", "pt-BR"),
+            ("xx", "pt-BR", "pt-BR"),
+            ("", "", "en"),
+            (PSEUDO, PSEUDO, "en"),
+        ] {
+            assert_eq!(
+                translation_target(setting, shown, &bundled),
+                want,
+                "{setting} shown as {shown:?}"
+            );
+        }
+    }
+
+    #[test]
     fn release_builds_keep_the_test_language_out_of_the_list() {
         assert!(choices(false).iter().all(|c| c.code != PSEUDO));
+    }
+
+    // The catalogue template and UI string markers.
+
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    /// (context, id, plural) of a translatable string; "" for no context or plural.
+    type Key = (String, String, String);
+
+    fn app_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                files(&path, ext, out);
+            } else if path.extension().is_some_and(|e| e == ext) {
+                out.push(path);
+            }
+        }
+    }
+
+    /// The text of a string literal starting at `s` (after the opening quote), with Slint's
+    /// and Rust's escapes resolved, and what follows the closing quote.
+    fn literal(s: &str) -> Option<(String, &str)> {
+        let mut out = String::new();
+        let mut chars = s.char_indices();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => return Some((out, &s[i + 1..])),
+                '\\' => match chars.next()?.1 {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        let rest = &s[i + 2..];
+                        let end = rest.find('}')?;
+                        let code = u32::from_str_radix(&rest[1..end], 16).ok()?;
+                        out.push(char::from_u32(code)?);
+                        for _ in 0..end + 1 {
+                            chars.next();
+                        }
+                    }
+                    other => out.push(other),
+                },
+                c => out.push(c),
+            }
+        }
+        None
+    }
+
+    /// The marked strings in `source`: after each `marker` (`@tr(` or `tr!(`), an optional
+    /// context literal and `=>`, the text, and an optional `|` and plural literal. Comment lines
+    /// are skipped (doc comments show the macros).
+    fn marked(source: &str, markers: &[&str], out: &mut BTreeSet<Key>) {
+        for line_start in source.split_inclusive('\n').scan(0, |at, line| {
+            let start = *at;
+            *at += line.len();
+            Some((start, line))
+        }) {
+            let (start, line) = line_start;
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            for marker in markers {
+                let mut from = 0;
+                while let Some(found) = line[from..].find(marker) {
+                    let at = start + from + found;
+                    from += found + marker.len();
+                    let before = source[..at].chars().next_back();
+                    if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                        continue;
+                    }
+                    let rest = source[at + marker.len()..].trim_start();
+                    let Some((first, rest)) = rest.strip_prefix('"').and_then(literal) else {
+                        panic!("{marker} without a string literal: {}", line.trim());
+                    };
+                    let rest = rest.trim_start();
+                    let (context, id, rest) = match rest.strip_prefix("=>") {
+                        Some(r) => {
+                            let (id, r) =
+                                r.trim_start().strip_prefix('"').and_then(literal).unwrap();
+                            (first, id, r)
+                        }
+                        None => (String::new(), first, rest),
+                    };
+                    let plural = match rest.trim_start().strip_prefix('|') {
+                        Some(r) => {
+                            r.trim_start()
+                                .strip_prefix('"')
+                                .and_then(literal)
+                                .unwrap()
+                                .0
+                        }
+                        None => String::new(),
+                    };
+                    out.insert((context, id, plural));
+                }
+            }
+        }
+    }
+
+    fn sources() -> BTreeSet<Key> {
+        let app = app_dir();
+        let mut keys = rust_sources();
+        let mut slint = Vec::new();
+        files(&app.join("ui"), "slint", &mut slint);
+        for path in slint {
+            marked(
+                &std::fs::read_to_string(path).unwrap(),
+                &["@tr("],
+                &mut keys,
+            );
+        }
+        keys
+    }
+
+    /// The strings the Rust side marks.
+    fn rust_sources() -> BTreeSet<Key> {
+        let app = app_dir();
+        let mut keys = BTreeSet::new();
+        let mut rust = Vec::new();
+        files(&app.join("src"), "rs", &mut rust);
+        let crates = app.join("../../crates");
+        for entry in std::fs::read_dir(crates).unwrap().flatten() {
+            files(&entry.path().join("src"), "rs", &mut rust);
+        }
+        // Built with `concat!` so scanning `src/language.rs` itself doesn't match these literals.
+        const RUST_MARKERS: [&str; 2] = [concat!("tr", "!("), concat!("trn", "!(")];
+        for path in rust {
+            marked(
+                &std::fs::read_to_string(path).unwrap(),
+                &RUST_MARKERS,
+                &mut keys,
+            );
+        }
+        keys
+    }
+
+    /// A `.po` string's text: its quoted lines joined, escapes resolved.
+    fn po_string(lines: &[&str]) -> String {
+        let joined: String = lines
+            .iter()
+            .map(|l| l.trim().trim_start_matches('"').trim_end_matches('"'))
+            .collect();
+        let mut out = String::new();
+        let mut chars = joined.chars();
+        while let Some(c) = chars.next() {
+            match (c, c == '\\') {
+                (_, true) => match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => out.push(other),
+                    None => {}
+                },
+                (c, false) => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// Each entry of a `.po` file: its key and whether every msgstr is filled. The header (the
+    /// empty msgid) and obsolete entries are left out.
+    fn po_entries(path: &Path) -> Vec<(Key, bool)> {
+        po_blocks(path)
+            .into_iter()
+            .map(|(key, filled, _)| (key, filled))
+            .collect()
+    }
+
+    /// `po_entries`, each also saying whether a Rust file is among the places it's used (`#:`).
+    fn po_blocks(path: &Path) -> Vec<(Key, bool, bool)> {
+        let text =
+            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mut out = Vec::new();
+        for block in text.replace("\r\n", "\n").split("\n\n") {
+            let in_rust = block.lines().any(|l| {
+                l.strip_prefix("#:")
+                    .is_some_and(|refs| refs.split_whitespace().any(|r| r.contains(".rs:")))
+            });
+            let lines: Vec<&str> = block.lines().filter(|l| !l.starts_with('#')).collect();
+            let mut fields: Vec<(&str, Vec<&str>)> = Vec::new();
+            for line in lines {
+                if line.starts_with('"') {
+                    if let Some(last) = fields.last_mut() {
+                        last.1.push(line);
+                    }
+                } else if let Some((name, value)) = line.split_once(' ') {
+                    fields.push((name, vec![value]));
+                }
+            }
+            let field = |name: &str| {
+                fields
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| po_string(v))
+                    .unwrap_or_default()
+            };
+            let id = field("msgid");
+            if id.is_empty() {
+                continue;
+            }
+            let filled = fields
+                .iter()
+                .filter(|(n, _)| n.starts_with("msgstr"))
+                .all(|(_, v)| !po_string(v).is_empty());
+            out.push((
+                (field("msgctxt"), id, field("msgid_plural")),
+                filled,
+                in_rust,
+            ));
+        }
+        out
+    }
+
+    fn pot() -> BTreeSet<Key> {
+        po_entries(&app_dir().join("po/featherplay.pot"))
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect()
+    }
+
+    /// Literals in `ui/` that hold words but aren't translated, on purpose: names (the app,
+    /// services, a licence, fonts), an id the code compares with, a colour code and a cookie
+    /// header shown as examples, and the letter of the Ctrl+K keycap.
+    const NOT_TRANSLATED: &[&str] = &[
+        "featherplay",
+        "Last.fm",
+        "ListenBrainz",
+        "MIT License",
+        "Manrope",
+        "Segoe UI Variable Text",
+        "Cascadia Mono",
+        "LM",
+        "#4390EE",
+        "cookie: SID=…; HSID=…; SAPISID=…",
+        "scoop update featherplay",
+        // The command a Wayland desktop shortcut runs (Settings › Window).
+        "featherplay --quick-search",
+        "K",
+        // Keys on the shortcuts list (F also on Settings' search field).
+        "R",
+        "F",
+        "B",
+        // The sidebar's tip anchors (`SideTip.enter`): keys, never shown.
+        "account",
+        "toggle",
+        // Slint's `AboutSlint`, which shows them untranslated (`made_with_slint.slint`).
+        "#MadeWithSlint",
+        "Version 1.19.1\nhttps://slint.dev/",
+        "https://slint.dev",
+    ];
+
+    /// The string literals of a `.slint` line, with what precedes and follows each; a `//`
+    /// outside a string ends the line.
+    fn line_literals(line: &str) -> Vec<(&str, String, &str)> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        let bytes = line.as_bytes();
+        while i < bytes.len() {
+            match bytes[i] {
+                b'/' if bytes.get(i + 1) == Some(&b'/') => break,
+                b'"' => {
+                    let Some((text, rest)) = literal(&line[i + 1..]) else {
+                        break;
+                    };
+                    let end = line.len() - rest.len();
+                    out.push((&line[..i], text, rest));
+                    i = end;
+                }
+                _ => i += 1,
+            }
+        }
+        out
+    }
+
+    /// Whether a literal's text shows words: letters outside `\{…}` interpolations (`literal`
+    /// leaves them as `{…}`), and not an SVG path or a piece of one (`" L "`).
+    fn has_words(text: &str) -> bool {
+        let mut plain = String::new();
+        let mut depth = 0;
+        for c in text.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth > 0 => depth -= 1,
+                c if depth == 0 => plain.push(c),
+                _ => {}
+            }
+        }
+        let short = plain.chars().filter(|c| !c.is_whitespace()).count() <= 1;
+        let path = (short || plain.chars().any(|c| c.is_ascii_digit()))
+            && plain
+                .chars()
+                .all(|c| "MLHVCSQTAZmlhvcsqtaz0123456789 .,-".contains(c));
+        plain.chars().any(|c| c.is_alphabetic()) && !path
+    }
+
+    #[test]
+    fn every_string_the_ui_shows_is_marked() {
+        let mut slint = Vec::new();
+        files(&app_dir().join("ui"), "slint", &mut slint);
+        let mut unmarked = Vec::new();
+        for path in slint {
+            let source = std::fs::read_to_string(&path).unwrap();
+            for (n, line) in source.lines().enumerate() {
+                let code = line.trim_start();
+                if code.starts_with("//")
+                    || code.starts_with("import ")
+                    || code.starts_with("export {")
+                {
+                    continue;
+                }
+                for (before, text, after) in line_literals(line) {
+                    let before = before.trim_end();
+                    let after = after.trim_start();
+                    let marked = ["@tr(", "=>", "|"].iter().any(|m| before.ends_with(m))
+                        || after.starts_with("=>");
+                    let compared = ["==", "!="]
+                        .iter()
+                        .any(|op| before.ends_with(op) || after.starts_with(op));
+                    let resource = before.ends_with("@image-url(");
+                    if !marked
+                        && !compared
+                        && !resource
+                        && has_words(&text)
+                        && !NOT_TRANSLATED.contains(&text.as_str())
+                    {
+                        let name = path
+                            .strip_prefix(app_dir())
+                            .unwrap_or(&path)
+                            .display()
+                            .to_string();
+                        unmarked.push(format!("{name}:{}: {text:?}", n + 1));
+                    }
+                }
+            }
+        }
+        assert!(
+            unmarked.is_empty(),
+            "{} strings not in @tr:\n{}",
+            unmarked.len(),
+            unmarked.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_pot_holds_exactly_the_marked_strings() {
+        let (sources, pot) = (sources(), pot());
+        let missing: Vec<_> = sources.difference(&pot).cloned().collect();
+        let stale: Vec<_> = pot.difference(&sources).cloned().collect();
+        assert!(
+            missing.is_empty() && stale.is_empty(),
+            "run po/update.sh; missing from the .pot: {missing:?}; no longer in the sources: \
+             {stale:?}"
+        );
+    }
+
+    /// The app's build bundles for the Rust side only the strings the template says Rust
+    /// uses (`build.rs`), so it must say so for each.
+    #[test]
+    fn the_pot_says_where_rust_uses_each_string() {
+        let in_rust: BTreeSet<Key> = po_blocks(&app_dir().join("po/featherplay.pot"))
+            .into_iter()
+            .filter(|(_, _, in_rust)| *in_rust)
+            .map(|(key, _, _)| key)
+            .collect();
+        let missing: Vec<_> = rust_sources().difference(&in_rust).cloned().collect();
+        assert!(
+            missing.is_empty(),
+            "run po/update.sh; the .pot doesn't list a Rust file for {missing:?}"
+        );
+    }
+
+    #[test]
+    fn the_test_language_translates_every_string_in_the_pot() {
+        let po = app_dir()
+            .join("po")
+            .join(PSEUDO)
+            .join("LC_MESSAGES/featherplay.po");
+        let translated: BTreeSet<Key> = po_entries(&po)
+            .into_iter()
+            .filter(|(_, filled)| *filled)
+            .map(|(key, _)| key)
+            .collect();
+        let missing: Vec<_> = pot().difference(&translated).cloned().collect();
+        assert!(
+            missing.is_empty(),
+            "run po/update.sh; untranslated: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn made_with_slint_matches_the_pinned_slint_version() {
+        let root = app_dir().join("../..");
+        let cargo = std::fs::read_to_string(root.join("Cargo.toml")).expect("root Cargo.toml");
+        let slint_line = cargo
+            .lines()
+            .find(|l| l.trim_start().starts_with("slint ="))
+            .expect("slint workspace pin");
+        let start = slint_line.find("\"=").expect("exact pin") + 2;
+        let end = start + slint_line[start..].find('"').expect("closing quote");
+        let pinned = &slint_line[start..end];
+        let badge = std::fs::read_to_string(app_dir().join("ui/made_with_slint.slint"))
+            .expect("made_with_slint.slint");
+        let want = format!("\"Version {pinned}\\nhttps://slint.dev/\"");
+        assert!(
+            badge.contains(&want),
+            "made_with_slint.slint must show {want} to match Cargo.toml's slint pin"
+        );
     }
 }

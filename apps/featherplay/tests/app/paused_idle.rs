@@ -3,18 +3,19 @@
 //! Windows' animation effects on: on each page once it has loaded, after pausing from the
 //! tray icon's menu, on each page again once a song has played, after opening and closing the
 //! mini player (open and unpinned, its foreground poll is the one timer), and with it pinned.
+//! With the player bar's visualizer on, a pause lets it come to rest and its clock stop.
 //! On a frozen clock, so a timer or an animation that would run in the time checked does.
 
 use std::time::Duration;
 
 use featherplay::snapshot::Scene;
-use featherplay::ui::{Frame, MiniData, Player, Theme};
-use featherplay::{mini, offscreen, shell};
+use featherplay::ui::{Frame, MiniData, Player, SettingsData, Theme};
+use featherplay::{mini, offscreen, shell, visualizer};
 use featherplay_platform::tray::TrayChoice;
 use slint::ComponentHandle;
 use slint::platform::WindowEvent;
 
-/// Moves the frozen clock on by `ms`, running the queued work and rendering every window
+/// Moves the frozen clock on by `ms`, running the queued work and presenting every window
 /// every 50 ms. The step's length doesn't matter to the checks: a timer or an animation that
 /// runs in the time asks for a frame or stays armed either way.
 fn run_for(scene: &Scene, windows: &[&slint::Window], ms: u64) {
@@ -23,7 +24,7 @@ fn run_for(scene: &Scene, windows: &[&slint::Window], ms: u64) {
         offscreen::advance(Duration::from_millis(STEP));
         scene.settle_once();
         for w in windows {
-            w.take_snapshot().expect("snapshot");
+            offscreen::present(w).expect("present");
         }
     }
 }
@@ -84,7 +85,7 @@ const PAGES: [&str; 10] = [
 /// One test: the platform can be installed once per process.
 #[test]
 fn paused_nothing_renders_and_no_timer_is_armed() {
-    let scene = Scene::new(1280, 800, false, false).expect("scene");
+    let scene = Scene::new(1280, 800, false, true).expect("scene");
     scene.ui.global::<Theme>().set_motion(true);
     scene.sound(false).expect("paused");
     scene.theme(true);
@@ -170,4 +171,56 @@ fn paused_nothing_renders_and_no_timer_is_armed() {
         1,
         "a closed popup's window lives on"
     );
+
+    // Hide and restore (both quick < KEEP_FOR_RESTORE and long > KEEP_FOR_RESTORE): once back on
+    // screen, paused Home settles cleanly to 0 redraws, no active animations, and no armed timers.
+    scene.open("home").expect("home");
+    scene.settle();
+    assert_idle(&scene, &[main], "home before hide/restore");
+
+    main.set_minimized(true);
+    featherplay::memory::hidden(&scene.ctx, true);
+    offscreen::advance(Duration::from_secs(5));
+    main.set_minimized(false);
+    featherplay::memory::hidden(&scene.ctx, false);
+    run_for(&scene, &[main], 100);
+    scene.settle();
+    assert_idle(&scene, &[main], "quick hide and restore");
+
+    main.set_minimized(true);
+    featherplay::memory::hidden(&scene.ctx, true);
+    offscreen::advance(featherplay::memory::KEEP_FOR_RESTORE + Duration::from_secs(1));
+    main.set_minimized(false);
+    featherplay::memory::hidden(&scene.ctx, false);
+    run_for(&scene, &[main], 100);
+    scene.settle();
+    assert_idle(&scene, &[main], "long hide (> 30 s) and restore");
+}
+
+#[test]
+fn paused_the_visualizer_comes_to_rest_and_its_clock_stops() {
+    let scene = Scene::new(1280, 800, false, true).expect("scene");
+    scene.ui.global::<Theme>().set_motion(true);
+    scene.theme(true);
+    scene.ui.show().expect("show");
+    scene.open("home").expect("home");
+    scene.settle();
+    offscreen::freeze_clock();
+    let main = scene.ui.window();
+    // Bars, as Settings' row picks them.
+    scene
+        .ui
+        .global::<SettingsData>()
+        .invoke_pick_bar_visualizer(1);
+    scene.sound(true).expect("playing");
+    scene.settle();
+    run_for(&scene, &[main], 100);
+    assert!(
+        visualizer::runs(),
+        "playing, the visualizer's clock doesn't run"
+    );
+    scene.sound(false).expect("paused");
+    scene.settle();
+    assert_idle(&scene, &[main], "pausing with the visualizer on");
+    assert!(!visualizer::runs(), "paused, the visualizer's clock runs");
 }

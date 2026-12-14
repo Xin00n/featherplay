@@ -1,11 +1,20 @@
-// Settings' Scrobbling section: What's sent, and the Services (Last.fm and ListenBrainz, each
-// an expander holding its own switch while connected).
+// Settings' Scrobbling section: What's sent, the Services (Last.fm and ListenBrainz, each an
+// expander holding its own switch while connected), and Stats (the play record on this PC).
+import { Theme } from "../../theme.slint";
 import { LastfmState, ListenBrainzState, SettingId, SettingKey, SettingsData, SettingsDialog } from "data.slint";
-import { ExpandButton, ExpanderBody, Group, RowButton, SettingRow, Topic, ToggleRow } from "rows.slint";
+import { ExpandButton, ExpanderBody, Group, SettingRow, StatusLine, Topic, ToggleRow } from "rows.slint";
+import { Pill } from "../../parts.slint";
 
 export component ScrobblingSection inherits Group {
     // How many of the sections below the fold the page has made (`SettingsPage.made`).
     in property <int> made;
+    // Last.fm connected; signed out (not connecting); and connected with a key Last.fm
+    // refused (the built-in one, or the user's own).
+    property <bool> lastfm-on: SettingsData.lastfm-state == LastfmState.signed-in;
+    property <bool> lastfm-off: SettingsData.lastfm-state == LastfmState.signed-out;
+    property <bool> lastfm-stopped: root.lastfm-on && (SettingsData.lastfm-custom-key ? SettingsData.lastfm-refused : SettingsData.lastfm-builtin-refused);
+    // "Clear listening stats" asks first.
+    property <bool> confirm-clear: false;
     title: @tr("Scrobbling");
     section: 3;
     if root.made >= 2: VerticalLayout {
@@ -48,49 +57,80 @@ export component ScrobblingSection inherits Group {
         Topic {
             heading: @tr("Services");
             topic: 11;
-            SettingRow {
-                divider: false;
-                label: "Last.fm";
-                search: SettingId.lastfm;
-                detail: SettingsData.lastfm-message != "" ? SettingsData.lastfm-message
-                    : SettingsData.lastfm-state == LastfmState.signed-in ? @tr("Connected. Scrobbles go to your Last.fm profile.")
-                    : SettingsData.lastfm-state == LastfmState.opening ? @tr("Opening Last.fm in your browser…")
-                    : SettingsData.lastfm-state == LastfmState.waiting ? @tr("Approve featherplay on the Last.fm page in your browser, then come back here.")
-                    : SettingsData.lastfm-state == LastfmState.finishing ? @tr("Connecting…")
-                    : !SettingsData.lastfm-builtin-key && !SettingsData.lastfm-custom-key ? @tr("Scrobble to your Last.fm profile. Enter an API key under API settings first.")
-                    : @tr("Scrobble what you play to your Last.fm profile.");
-                if SettingsData.lastfm-state == LastfmState.signed-out || SettingsData.lastfm-state == LastfmState.signed-in: RowButton {
-                    label: @tr("API settings…");
-                    clicked => { SettingsData.open-dialog(SettingsDialog.lastfm-keys); }
-                }
-                if SettingsData.lastfm-state == LastfmState.signed-out: RowButton {
-                    label: @tr("Connect");
-                    clicked => { SettingsData.lastfm-connect(); }
-                }
-                if SettingsData.lastfm-state == LastfmState.waiting: RowButton {
-                    label: @tr("Cancel");
-                    clicked => { SettingsData.lastfm-cancel(); }
-                }
-                if SettingsData.lastfm-state == LastfmState.waiting: RowButton {
-                    label: @tr("I've approved it");
-                    solid: true;
-                    clicked => { SettingsData.lastfm-approved(); }
-                }
-                if SettingsData.lastfm-state == LastfmState.signed-in: RowButton {
-                    label: @tr("Disconnect");
-                    clicked => { SettingsData.lastfm-sign-out(); }
-                }
-                if SettingsData.lastfm-state == LastfmState.signed-in: ExpandButton {
+            // Connected with a key Last.fm refused (featherplay's or the user's own), nothing
+            // is sent: the status line under the detail counts what waits.
+            Rectangle {
+                min-height: lastfm-row.min-height;
+                preferred-height: lastfm-row.preferred-height;
+                lastfm-row := SettingRow {
+                    width: parent.width;
+                    height: parent.height;
+                    divider: false;
                     label: "Last.fm";
-                    open: lastfm.open;
-                    clicked => { lastfm.flip(); }
+                    search: SettingId.lastfm;
+                    detail: SettingsData.lastfm-message != "" ? SettingsData.lastfm-message
+                        : root.lastfm-stopped && SettingsData.lastfm-custom-key ? @tr("Last.fm refused your API key, so your scrobbles are kept here for now. Check it under API settings, or use ListenBrainz below.")
+                        : root.lastfm-stopped ? @tr("Last.fm refused featherplay's key, so your scrobbles are kept here for now. Add your own API key under API settings, or use ListenBrainz below.")
+                        : root.lastfm-on ? @tr("Connected. Scrobbles go to your Last.fm profile.")
+                        : SettingsData.lastfm-state == LastfmState.opening ? @tr("Opening Last.fm in your browser…")
+                        : SettingsData.lastfm-state == LastfmState.waiting ? @tr("Approve featherplay on the Last.fm page in your browser, then come back here.")
+                        : SettingsData.lastfm-state == LastfmState.finishing ? @tr("Connecting…")
+                        : !SettingsData.lastfm-builtin-key && !SettingsData.lastfm-custom-key ? @tr("Scrobble to your Last.fm profile. Enter an API key under API settings first.")
+                        : @tr("Scrobble what you play to your Last.fm profile.");
+                    under-h: root.lastfm-stopped ? status.gap + status.height : 0px;
+                    if root.lastfm-off || root.lastfm-on: Pill {
+                        height: 32px;
+                        label: @tr("API settings…");
+                        clicked => { SettingsData.open-dialog(SettingsDialog.lastfm-keys); }
+                    }
+                    if root.lastfm-off: Pill {
+                        height: 32px;
+                        label: @tr("Connect");
+                        clicked => { SettingsData.lastfm-connect(); }
+                    }
+                    // Shown together: one `if` for them, spaced as the row spaces them.
+                    if SettingsData.lastfm-state == LastfmState.waiting: HorizontalLayout {
+                        spacing: Theme.s2;
+                        Pill {
+                            height: 32px;
+                            label: @tr("Cancel");
+                            clicked => { SettingsData.lastfm-cancel(); }
+                        }
+                        Pill {
+                            height: 32px;
+                            label: @tr("I've approved it");
+                            solid: true;
+                            clicked => { SettingsData.lastfm-approved(); }
+                        }
+                    }
+                    if root.lastfm-on: Pill {
+                        height: 32px;
+                        label: @tr("Disconnect");
+                        clicked => { SettingsData.lastfm-sign-out(); }
+                    }
+                    if root.lastfm-on && !root.lastfm-stopped: ExpandButton {
+                        label: "Last.fm";
+                        open: lastfm.open;
+                        clicked => { lastfm.flip(); }
+                    }
+                }
+                status := StatusLine {
+                    property <length> gap: 7px;
+                    x: 0;
+                    y: lastfm-row.under-y + self.gap;
+                    width: lastfm-row.label-w;
+                    visible: root.lastfm-stopped && !lastfm-row.hidden;
+                    error: true;
+                    text: SettingsData.lastfm-waiting <= 0 ? @tr("Not sending.")
+                        // {n} is the count of scrobbles kept for Last.fm while it refuses the key.
+                        : @tr("Not sending · {n} scrobble waiting. Last.fm takes scrobbles up to 14 days old." | "Not sending · {n} scrobbles waiting. Last.fm takes them up to 14 days old." % SettingsData.lastfm-waiting);
                 }
             }
             lastfm := ExpanderBody {
                 search: SettingId.lastfm;
-                on: SettingsData.lastfm-state == LastfmState.signed-in;
+                on: root.lastfm-on && !root.lastfm-stopped;
                 start-open: true;
-                if SettingsData.lastfm-state == LastfmState.signed-in: ToggleRow {
+                if root.lastfm-on && !root.lastfm-stopped: ToggleRow {
                     child: true;
                     label: @tr("Scrobble to Last.fm");
                     search: SettingId.scrobble-lastfm;
@@ -107,22 +147,29 @@ export component ScrobblingSection inherits Group {
                     : SettingsData.listenbrainz-state == ListenBrainzState.checking ? @tr("Checking the token with ListenBrainz…")
                     : SettingsData.listenbrainz-state == ListenBrainzState.signed-in ? @tr("Connected. Listens go to your ListenBrainz profile.")
                     : @tr("Send listens to your ListenBrainz profile with your user token.");
-                if SettingsData.listenbrainz-state == ListenBrainzState.signed-out: RowButton {
+                if SettingsData.listenbrainz-state == ListenBrainzState.signed-out: Pill {
+                    height: 32px;
                     label: @tr("Add token…");
                     clicked => { SettingsData.open-dialog(SettingsDialog.listenbrainz-token); }
                 }
-                if SettingsData.listenbrainz-state == ListenBrainzState.signed-in: RowButton {
-                    label: @tr("Change token…");
-                    clicked => { SettingsData.open-dialog(SettingsDialog.listenbrainz-token); }
-                }
-                if SettingsData.listenbrainz-state == ListenBrainzState.signed-in: RowButton {
-                    label: @tr("Remove");
-                    clicked => { SettingsData.listenbrainz-remove(); }
-                }
-                if SettingsData.listenbrainz-state == ListenBrainzState.signed-in: ExpandButton {
-                    label: "ListenBrainz";
-                    open: listenbrainz.open;
-                    clicked => { listenbrainz.flip(); }
+                // Shown together: one `if` for them, spaced as the row spaces them.
+                if SettingsData.listenbrainz-state == ListenBrainzState.signed-in: HorizontalLayout {
+                    spacing: Theme.s2;
+                    Pill {
+                        height: 32px;
+                        label: @tr("Change token…");
+                        clicked => { SettingsData.open-dialog(SettingsDialog.listenbrainz-token); }
+                    }
+                    Pill {
+                        height: 32px;
+                        label: @tr("Remove");
+                        clicked => { SettingsData.listenbrainz-remove(); }
+                    }
+                    ExpandButton {
+                        label: "ListenBrainz";
+                        open: listenbrainz.open;
+                        clicked => { listenbrainz.flip(); }
+                    }
                 }
             }
             listenbrainz := ExpanderBody {
@@ -137,6 +184,96 @@ export component ScrobblingSection inherits Group {
                     key: SettingKey.listenbrainz;
                     checked: SettingsData.listenbrainz;
                     enabled: SettingsData.scrobbling;
+                }
+            }
+        }
+        // The play record on this PC, for the Stats page: nothing in it is sent.
+        Topic {
+            heading: @tr("Stats");
+            topic: 12;
+            ToggleRow {
+                divider: false;
+                label: @tr("Listening stats");
+                search: SettingId.keep-listening-stats;
+                detail: @tr("Stats in the sidebar, and play counts on artist and album pages and the song menu. Kept on this PC; nothing is sent. Off: they're hidden, and nothing new is recorded.");
+                key: SettingKey.keep-listening-stats;
+                checked: SettingsData.keep-listening-stats;
+            }
+            // Once: the listens from before featherplay, from ListenBrainz. While they come,
+            // a thin line under the row's text says how far (the accent's one place here).
+            Rectangle {
+                min-height: past.min-height;
+                preferred-height: past.preferred-height;
+                past := SettingRow {
+                    width: parent.width;
+                    height: parent.height;
+                    label: @tr("Past listens");
+                    search: SettingId.past-listens;
+                    detail: SettingsData.past-line != "" ? SettingsData.past-line
+                        : SettingsData.listenbrainz-state == ListenBrainzState.signed-in ? @tr("Bring in your ListenBrainz listens from before featherplay.")
+                        : @tr("Connect ListenBrainz under Services to bring in your listens from before featherplay.");
+                    under-h: SettingsData.past-progress >= 0 ? 10px : 0px;
+                    if SettingsData.past-going: Pill {
+                        height: 32px;
+                        label: @tr("Stop");
+                        clicked => { SettingsData.past-stop(); }
+                    }
+                    if !SettingsData.past-going && SettingsData.past-brought > 0: Pill {
+                        height: 32px;
+                        label: @tr("Take them out");
+                        clicked => { SettingsData.past-take-out(); }
+                    }
+                    if !SettingsData.past-going && SettingsData.past-brought == 0 && SettingsData.listenbrainz-state == ListenBrainzState.signed-in: Pill {
+                        height: 32px;
+                        label: @tr("Bring in");
+                        clicked => { SettingsData.past-bring-in(); }
+                    }
+                }
+                Rectangle {
+                    visible: SettingsData.past-progress >= 0 && !past.hidden;
+                    x: 0;
+                    y: past.under-y + 8px;
+                    width: min(300px, past.label-w);
+                    height: 2px;
+                    border-radius: 1px;
+                    background: Theme.track;
+                    accessible-role: progress-indicator;
+                    accessible-value: round(SettingsData.past-progress * 100) + "%";
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(SettingsData.past-progress, 0, 1);
+                        border-radius: 1px;
+                        background: Theme.accent;
+                    }
+                }
+            }
+            SettingRow {
+                label: @tr("Clear listening stats");
+                search: SettingId.clear-stats;
+                detail: root.confirm-clear ? @tr("Clear every play kept on this PC? This can't be undone.")
+                    : @tr("Removes every play kept on this PC. Scrobbles you sent stay where they are.");
+                if !root.confirm-clear: Pill {
+                    height: 32px;
+                    label: @tr("Clear…");
+                    clicked => { root.confirm-clear = true; }
+                }
+                // Shown together: one `if` for them, spaced as the row spaces them.
+                if root.confirm-clear: HorizontalLayout {
+                    spacing: Theme.s2;
+                    Pill {
+                        height: 32px;
+                        label: @tr("Cancel");
+                        clicked => { root.confirm-clear = false; }
+                    }
+                    Pill {
+                        height: 32px;
+                        label: @tr("Clear");
+                        solid: true;
+                        clicked => {
+                            root.confirm-clear = false;
+                            SettingsData.clear-stats();
+                        }
+                    }
                 }
             }
         }

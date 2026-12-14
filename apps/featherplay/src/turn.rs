@@ -160,12 +160,33 @@ pub fn held(last: &PlayerState, new: &PlayerState, elapsed: Duration) -> PlayerS
     }
 }
 
+/// The new song's state `elapsed` after the controller sent it, as it shows at the crossing:
+/// the controller sends a song's state on a change only, and its clocks (the bar's, the
+/// lyrics') run on from the position shown, so the time the state was held is added on (at
+/// the speed, to its end at most) while its sound plays.
+fn ran_on(new: &PlayerState, elapsed: Duration) -> PlayerState {
+    let mut state = new.clone();
+    if new.audible {
+        let end = new
+            .current
+            .as_ref()
+            .and_then(|t| t.duration)
+            .unwrap_or(Duration::MAX);
+        state.position = (new.position + elapsed.mul_f32(new.speed.max(0.0))).min(end);
+    }
+    state
+}
+
 /// A crossfade on its way.
 struct Hold {
     /// The last song's state, as it was when the crossfade started.
     last: PlayerState,
     /// The new song's, as the controller sent it last.
     new: PlayerState,
+    /// When it sent that, on the animation clock.
+    new_at: Instant,
+    /// The same on the bar's clock (`bar::slint_now`), for the log at the crossing.
+    new_clock: Duration,
     plan: Plan,
     /// When the crossfade started, on the animation clock (which the offscreen tests step).
     began: Instant,
@@ -207,19 +228,35 @@ pub fn arrived(ctx: &Rc<Ctx>, state: PlayerState) -> Option<PlayerState> {
         Arrival::Show => Some(state),
         Arrival::Hold if !on_screen => Some(state),
         Arrival::Hold => {
-            let (Some(last), Some(fade)) = (shown, state.crossfade) else {
+            let (Some(mut last), Some(fade)) = (shown, state.crossfade) else {
                 return Some(state);
             };
+            // The state shown has the position its song was at when it came, maybe minutes
+            // ago: the song held runs on from where the bar's clock has it now.
+            if let Some(at) = crate::bar::position() {
+                last.position = at;
+            }
             let plan = plan(fade);
             if let Some(url) = cover_url(&state) {
                 crate::follow::prepare(ctx, &url);
-                crate::pages::now_playing::prefetch_cover(ctx, &url);
+                crate::bar::prefetch_cover(ctx, &url);
+                match ctx.current_page().kind() {
+                    crate::ui::PageKind::NowPlaying => {
+                        crate::pages::now_playing::prefetch_cover(ctx, &url);
+                    }
+                    crate::ui::PageKind::Home => {
+                        crate::pages::home::prefetch_cover(ctx, &url);
+                    }
+                    _ => {}
+                }
             }
             let began = now();
             HOLD.with(|h| {
                 *h.borrow_mut() = Some(Hold {
                     last: last.clone(),
                     new: state.clone(),
+                    new_at: began,
+                    new_clock: crate::bar::slint_now(),
                     plan,
                     began,
                     begun: false,
@@ -234,6 +271,8 @@ pub fn arrived(ctx: &Rc<Ctx>, state: PlayerState) -> Option<PlayerState> {
             let mut h = h.borrow_mut();
             let hold = h.as_mut()?;
             hold.new = state;
+            hold.new_at = now();
+            hold.new_clock = crate::bar::slint_now();
             // Once the new song shows, its own state does.
             Some(if hold.shown_new {
                 hold.new.clone()
@@ -347,11 +386,26 @@ fn show_new(ctx: &Rc<Ctx>) {
         let mut h = h.borrow_mut();
         let h = h.as_mut()?;
         h.shown_new = true;
-        Some(h.new.clone())
+        let state = ran_on(&h.new, now() - h.new_at);
+        log_crossing(h, &state);
+        Some(state)
     });
     if let Some(new) = new {
         crate::app::show_player(ctx, new);
     }
+}
+
+/// Logs where the new song shows at the crossing, and how long its state was held on the
+/// animation clock (what `ran_on` adds) and on the bar's: apart, the lyrics start that far off.
+fn log_crossing(hold: &Hold, state: &PlayerState) {
+    let by_tick = now() - hold.new_at;
+    let by_clock = crate::bar::slint_now().saturating_sub(hold.new_clock);
+    log!(
+        "crossfade: the new song shows at {:.2}s, its state held {} ms on the animation clock, {} ms on the bar's",
+        state.position.as_secs_f64(),
+        by_tick.as_millis(),
+        by_clock.as_millis()
+    );
 }
 
 /// The turn is over: everything is the new song's.
@@ -360,7 +414,9 @@ fn finish(ctx: &Rc<Ctx>) {
     let hold = HOLD.with(|h| h.borrow_mut().take());
     let Some(hold) = hold else { return };
     if !hold.shown_new {
-        crate::app::show_player(ctx, hold.new);
+        let state = ran_on(&hold.new, now() - hold.new_at);
+        log_crossing(&hold, &state);
+        crate::app::show_player(ctx, state);
     }
     turning(ctx, None);
     crate::follow::turn_end(ctx);
@@ -406,6 +462,7 @@ mod tests {
             thumbnail: None,
             like: featherplay_core::model::LikeStatus::Indifferent,
             counterpart: None,
+            library: None,
         }
     }
 

@@ -156,7 +156,7 @@ pub fn made(ui: &AppWindow, handle: window::Handle, start: Start) -> bool {
         log!("main window: maximised to another size than it was made at, shown once redrawn");
     }
     match start {
-        Start::Window if drawn => show(ui),
+        Start::Window if drawn => show_after_queued(ui),
         Start::Window => {
             let weak = ui.as_weak();
             Timer::single_shot(Duration::ZERO, move || {
@@ -186,6 +186,20 @@ fn show(ui: &AppWindow) {
     if let Err(e) = ui.show() {
         log!("show window: {e}");
     }
+}
+
+/// Shows the main window once the event loop has run what the start posted to it before
+/// (`shell::after_queued`): Home's cached shelves and the media card are on its first frame,
+/// rather than that frame being drawn once without them and the whole window again with them.
+/// The GPU's thread is still making the device when those are posted, so they wait anyway.
+pub fn show_after_queued(ui: &AppWindow) {
+    let weak = ui.as_weak();
+    crate::shell::after_queued(move || {
+        if let Some(ui) = weak.upgrade() {
+            show(&ui);
+            log!("main window shown");
+        }
+    });
 }
 
 /// The main window moved or changed size: its place is saved once it stands still.

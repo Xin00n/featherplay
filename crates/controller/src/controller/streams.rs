@@ -145,8 +145,9 @@ pub(super) struct Streams {
     page_starts: VecDeque<Instant>,
     /// Rows are resolved: a song plays.
     playing: bool,
-    /// The URLs whose start a rest on their row asked for, newest last (`head_wanted`).
-    heads_asked: VecDeque<String>,
+    /// The URLs whose start a rest on their row asked for, newest last (`head_wanted`), as
+    /// hashes (`url_hash`).
+    heads_asked: VecDeque<u64>,
     /// Sign-outs so far (`forget_all`): a resolve started before the last one plays, but
     /// isn't saved (`unsaved`), so the removed file doesn't come back with it.
     signed_out: u64,
@@ -520,9 +521,11 @@ impl Controller {
         self.show_refused();
     }
 
-    /// "Look up YouTube directly" changed: the streams and refusals of the old route go
-    /// (`Streams::route_changed`), so the queue tries the refused songs again.
+    /// The route to YouTube changed (DoH, proxy): the resolver's per-route state and the
+    /// old route's streams and refusals go, so anonymous native and refused songs are tried
+    /// again.
     pub(super) fn route_changed(&mut self) {
+        self.resolver.route_changed();
         let ids = self.streams.route_changed();
         log!(
             "route to YouTube changed: streams dropped, {} refused songs tried again",
@@ -614,7 +617,7 @@ impl Controller {
     /// `id` meanwhile), with how soon that may be.
     fn spawn_resolve(&self, id: TrackId, urgent: Option<(Arc<Notify>, Ahead)>) -> AbortHandle {
         let (resolver, tx) = (self.resolver.clone(), self.tx.clone());
-        tokio::spawn(async move {
+        crate::task::spawn_boxed(async move {
             use featherplay_streams::StreamResolver;
             let started = Instant::now();
             let result = match &urgent {
@@ -810,6 +813,7 @@ mod tests {
             thumbnail: None,
             like: featherplay_core::model::LikeStatus::Indifferent,
             counterpart: None,
+            library: None,
         }
     }
 

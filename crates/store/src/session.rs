@@ -38,6 +38,8 @@ struct SessionOut<'a> {
 #[derive(Deserialize)]
 struct SessionIn {
     queue: Vec<Track>,
+    #[serde(default)]
+    continued: Vec<usize>,
     index: usize,
     position_ms: u64,
     radio: bool,
@@ -63,6 +65,7 @@ pub fn load_session(p: &Paths) -> Option<SavedSession> {
     let read: SessionIn = serde_json::from_slice(&bytes).ok()?;
     let mut session = Session {
         queue: read.queue,
+        continued: read.continued,
         index: read.index,
         position_ms: read.position_ms,
         radio: read.radio,

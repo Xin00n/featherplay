@@ -1,7 +1,6 @@
 //! The smoothness benchmark: frame times at 3840×2160, offscreen, through the app's own present
 //! path (`offscreen::install_presenting`): scrolls (paused and playing), page enters, hovers
-//! and the Up next slide, and the price of a small continuously animated region
-//! (`ui/probe.slint`).
+//! and the Up next slide, and the price of the app's own playing mark stepping on its own.
 //!
 //! A frame is what the event loop does in one turn: the input, the timers and animations
 //! (`advance`, which also re-lays out what changed), then the render and the copy to the
@@ -31,7 +30,7 @@ use std::time::{Duration, Instant};
 use featherplay::offscreen;
 use featherplay::repaint;
 use featherplay::snapshot::Scene;
-use featherplay::ui::{CardItem, Frame, LibraryData, Mark, PlaylistData, Probe, Theme, TrackRow};
+use featherplay::ui::{CardItem, Frame, LibraryData, Mark, PlaylistData, Theme, TrackRow};
 use slint::platform::WindowEvent;
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, VecModel, Window};
 
@@ -343,52 +342,12 @@ fn price(w: &Window, what: &str, fps: u64, each: impl Fn()) {
     );
 }
 
-/// A small region animating on its own, the page still: the probe's 24×24 bars, and the app's
-/// own playing mark (on the playlist's playing row and in Up next).
+/// A small region animating on its own, the page still: the app's own playing mark (on the
+/// playlist's playing row and in Up next), stepped every frame with its own timer stopped.
 fn animated_region(scene: &Scene, label: &str) {
     let ui = &scene.ui;
     let w = ui.window();
-    let size = w.size().to_logical(w.scale_factor());
-    let bar_top = size.height - ui.global::<Theme>().get_bar_clear();
-    let probe = ui.global::<Probe>();
     let frame = ui.global::<Frame>();
-    for page in ["playlist", "about"] {
-        open(scene, page);
-        // The pointer away from everything.
-        w.dispatch_event(WindowEvent::PointerMoved {
-            position: LogicalPosition::new(size.width * 0.4, 20.0),
-        });
-        frames(w, 30, FRAME_240, false, |_| {});
-        let spots = [
-            ("in the bar", 330.0, bar_top + 32.0),
-            ("over the page", size.width * 0.4, 700.0),
-        ];
-        // The app's own playing mark steps at 30 fps on its own timer while playing (the
-        // playing row, Up next); `Frame.hidden` stops that timer and nothing else.
-        for (alone, with) in [(true, "alone"), (false, "+ app mark 30 fps")] {
-            frame.set_hidden(alone);
-            for (spot, x, y) in spots {
-                for (single, shape) in [(false, "3 rects"), (true, "1 path")] {
-                    probe.set_region_x(x);
-                    probe.set_region_y(y);
-                    probe.set_region_single(single);
-                    probe.set_region(true);
-                    frames(w, 10, FRAME_240, false, |_| {});
-                    for fps in [30, 60] {
-                        price(
-                            w,
-                            &format!("{label} {page}: region {shape} {spot}, {with}, {fps} fps"),
-                            fps,
-                            || probe.set_tick(probe.get_tick() + 1),
-                        );
-                    }
-                    probe.set_region(false);
-                    frames(w, 10, FRAME_240, false, |_| {});
-                }
-            }
-        }
-        frame.set_hidden(false);
-    }
     // The app's own mark (the playlist's playing row and Up next), stepped every frame.
     open(scene, "playlist");
     frame.set_hidden(true);

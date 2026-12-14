@@ -1,5 +1,5 @@
 //! What the window functions take and give on every OS: a plain colour, a screen
-//! rectangle, the taskbar, the window in front, the monitors, a window's restored bounds, the
+//! rectangle, the taskbar, a system backdrop, the window in front, the monitors, a window's restored bounds, the
 //! entry of an `.ico` for a size, and what a point of the window's own title bar is. The window
 //! itself, `Handle`, is each OS's own.
 
@@ -96,6 +96,16 @@ pub struct Contrast {
     pub text: Rgb,
     pub highlight: Rgb,
     pub on_highlight: Rgb,
+}
+
+/// A system backdrop, the material Windows draws under a window whose ground lets it through
+/// (`backdrop`): Mica tints with the wallpaper, Mica Alt more strongly, and Acrylic blurs
+/// what sits behind a transient popup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backdrop {
+    Mica,
+    MicaAlt,
+    Acrylic,
 }
 
 /// One of the window buttons the app draws in its own title bar.

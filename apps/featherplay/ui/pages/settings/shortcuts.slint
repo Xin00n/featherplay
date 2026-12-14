@@ -1,9 +1,9 @@
 // The keyboard shortcuts' dialog, from Window's "Show shortcuts" or Ctrl+/ on any page.
 import { Theme, Curves } from "../../theme.slint";
-import { Body, Display } from "../../parts.slint";
+import { Body, Display, Pill } from "../../parts.slint";
 import { Shortcuts, ShortcutRow } from "../../shortcuts.slint";
 import { SettingsData } from "data.slint";
-import { Rows, RowButton } from "rows.slint";
+import { Rows } from "rows.slint";
 import { QuickKeyData } from "quick_key.slint";
 
 // A key in the shortcuts' list, as a keycap like the search field's Ctrl K: 22 px, a 1 px
@@ -15,8 +15,8 @@ component Keycap inherits Rectangle {
     min-width: root.word ? 0 : self.height;
     border-radius: Theme.r-s;
     border-width: root.word ? 0 : 1px;
-    border-color: Theme.field-edge;
-    background: root.word ? transparent : Theme.pick(#FFFFFF08, Theme.ground);
+    border-color: Theme.frosted ? Theme.glass-pill-edge : Theme.field-edge;
+    background: root.word ? transparent : (Theme.frosted ? Theme.glass-pill : Theme.pick(Theme.over(0.031, 0), Theme.ground));
     HorizontalLayout {
         padding-left: root.word ? 2px : 6px;
         padding-right: root.word ? 2px : 6px;
@@ -155,7 +155,7 @@ component FromAnyApp inherits VerticalLayout {
 // window's key handler keeps to). One column, 460 px; on a window too short for it, the
 // groups sit in two columns of a wider card (Playback and From any app, then Finding and
 // moving), so it never scrolls, even at the window's smallest. Done, Escape and a click on
-// the scrim close it.
+// the scrim close it: it fades out at 0.8 of its fade in, then goes (at once with no fades).
 export component ShortcutsDialog inherits Rectangle {
     // The one column's height (title, groups, Done, padding), and whether it fits.
     property <length> chrome: 2 * Theme.s5 + 28px + 2 * Theme.s4 + Theme.s2 + 32px;
@@ -163,19 +163,41 @@ export component ShortcutsDialog inherits Rectangle {
     property <length> one-h: root.chrome + Keys.group(Shortcuts.playback.length) + Keys.group(Shortcuts.moving.length) + root.from-any-app;
     property <bool> two: root.height < root.one-h + 2 * Theme.s5;
     property <bool> shown: false;
+    property <bool> closing: false;
+    property <duration> t-out: Theme.t-menu * 0.8;
     background: Theme.scrim;
     opacity: root.shown ? 1 : 0;
-    animate opacity { duration: Theme.t-menu; easing: Curves.ease-out; }
+    animate opacity { duration: root.shown ? Theme.t-menu : root.t-out; easing: Curves.ease-out; }
     init => {
         root.shown = true;
         keys.focus();
+    }
+    function close() {
+        if root.closing {
+            return;
+        }
+        root.closing = true;
+        root.shown = false;
+        if root.t-out > 0ms {
+            gone.running = true;
+        } else {
+            SettingsData.close-dialog();
+        }
+    }
+    gone := Timer {
+        interval: root.t-out;
+        running: false;
+        triggered => {
+            self.running = false;
+            SettingsData.close-dialog();
+        }
     }
     // It keeps the keys: the window's shortcuts don't act under it. Escape and Ctrl+/ close it;
     // Tab moves the focus as usual.
     keys := FocusScope {
         key-pressed(e) => {
             if e.text == Key.Escape || (e.modifiers.control && (e.text == "/" || e.text == "?")) {
-                SettingsData.close-dialog();
+                root.close();
                 return accept;
             }
             if e.text == Key.Tab || e.text == Key.Backtab {
@@ -184,7 +206,7 @@ export component ShortcutsDialog inherits Rectangle {
             accept
         }
         TouchArea {
-            clicked => { SettingsData.close-dialog(); }
+            clicked => { root.close(); }
             // The page under the scrim doesn't scroll.
             scroll-event(e) => { accept }
         }
@@ -200,16 +222,27 @@ export component ShortcutsDialog inherits Rectangle {
             x: (root.width - self.width) / 2;
             y: max(Theme.s5, (root.height - self.height) / 2 - (root.two ? 0 : Theme.s6));
             border-radius: Theme.r-l;
-            background: Theme.panel;
+            backdrop-blur: Theme.glass-blur;
+            background: Theme.frosted ? Theme.glass-dialog : Theme.panel;
             border-width: 1px;
-            border-color: Theme.card-edge;
+            border-color: Theme.frosted ? Theme.glass-edge : Theme.card-edge;
             transform-scale: root.shown ? 1 : (Theme.moving ? 0.98 : 1);
-            animate transform-scale { duration: Theme.t-menu; easing: Curves.ease-out; }
+            animate transform-scale { duration: root.shown ? Theme.t-menu : root.t-out; easing: Curves.ease-out; }
             drop-shadow-blur: 24px;
             drop-shadow-offset-y: 8px;
             drop-shadow-color: Theme.cover-shadow;
             accessible-role: groupbox;
             accessible-label: @tr("Keyboard shortcuts");
+            Rectangle {
+                visible: Theme.frosted;
+                x: 1px;
+                y: 1px;
+                width: max(0px, parent.width - 2px);
+                height: max(0px, parent.height - 2px);
+                border-radius: max(0px, parent.border-radius - 1px);
+                border-width: 1px;
+                border-color: Theme.glass-rim;
+            }
             // Clicks on the card don't reach the scrim.
             TouchArea { }
             Display {
@@ -243,12 +276,13 @@ export component ShortcutsDialog inherits Rectangle {
                 width: card.col-w;
                 height: self.preferred-height;
             }
-            RowButton {
+            Pill {
+                height: 32px;
                 x: card.width - card.pad - self.width;
                 y: card.top + card.body-h + Theme.s4 + Theme.s2;
                 label: @tr("Done");
                 solid: true;
-                clicked => { SettingsData.close-dialog(); }
+                clicked => { root.close(); }
             }
         }
     }

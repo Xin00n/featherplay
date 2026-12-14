@@ -43,36 +43,40 @@ fn the_sweep_never_shows_outside_the_placeholders() {
     library.set_tab(0);
     library.set_loading(true);
     ui.global::<Nav>().set_page(PageKind::Library);
-    // Past the skeleton's delay and its fade in.
+    // Trigger initial layout, then advance past the skeleton's delay and fade-in.
+    ui.window().take_snapshot().expect("snapshot");
     for _ in 0..20 {
         offscreen::advance(STEP);
-        ui.window().take_snapshot().expect("snapshot");
     }
-
-    // Three sweeps' worth of frames.
-    let frames: Vec<_> = (0..200)
-        .map(|_| {
-            offscreen::advance(STEP);
-            ui.window().take_snapshot().expect("snapshot")
-        })
-        .collect();
 
     // The page's right margin, beside the rows and above the floating bar: nothing is
     // drawn there, so it stays the ground's one colour.
-    let margin = |shot| strip(shot, (WIDTH - 24, WIDTH - 4), (300, 560));
-    let ground = margin(&frames[0])[0];
-    for (i, f) in frames.iter().enumerate() {
-        let lit = margin(f).iter().filter(|p| **p != ground).count();
+    let margin =
+        |shot: &SharedPixelBuffer<Rgba8Pixel>| strip(shot, (WIDTH - 24, WIDTH - 4), (300, 560));
+    let rows = |shot: &SharedPixelBuffer<Rgba8Pixel>| strip(shot, (300, WIDTH - 60), (300, 560));
+
+    // One full sweep (~2.2 s at 33 ms per frame), checked inline without buffering images.
+    let mut ground = None;
+    let mut first_rows = None;
+    let mut moved = 0usize;
+    for i in 0..70 {
+        offscreen::advance(STEP);
+        let shot = ui.window().take_snapshot().expect("snapshot");
+        let m = margin(&shot);
+        let g = *ground.get_or_insert(m[0]);
+        let lit = m.iter().filter(|p| **p != g).count();
         assert_eq!(
             lit, 0,
             "frame {i}: {lit} margin pixels lit outside the rows"
         );
+        let r = rows(&shot);
+        match &first_rows {
+            None => first_rows = Some(r),
+            Some(first) if r != *first => moved += 1,
+            Some(_) => {}
+        }
     }
 
-    // The rows' area does move: the sweep runs inside the shapes.
-    let rows = |shot| strip(shot, (300, WIDTH - 60), (300, 560));
-    let first = rows(&frames[0]);
-    let moved = frames.iter().filter(|f| rows(f) != first).count();
     assert!(
         moved > 10,
         "the sweep didn't light the placeholders ({moved} frames moved)"

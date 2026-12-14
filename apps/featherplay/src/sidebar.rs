@@ -44,6 +44,8 @@ const COVER: u32 = 24;
 /// The account photo, in logical pixels: decoded for its largest use, the avatar on
 /// Settings' Discord card (76 inside its ring); the sidebar's 32 px row shows it smaller.
 const AVATAR: u32 = 76;
+/// Cap on entries remembered in `Library::seen` for the session.
+const SEEN_CAP: usize = 2048;
 
 pub fn init(ctx: &Rc<Ctx>) {
     let Some(ui) = ctx.window() else { return };
@@ -119,7 +121,8 @@ struct Library {
     /// What the pins name, so a pin outside the library still has its title and cover.
     pinned: Vec<Entry>,
     /// The Library page's albums and artists as last kept on disk, until the chips fetch
-    /// their own: Shortcuts' library after the playlists.
+    /// their own: Shortcuts' library after the playlists. Let go of once both have (it was
+    /// kept for the session before 2026-12-04).
     stored: Vec<Entry>,
     /// The playlists, albums and artists seen this session (pages opened, Home's feed), by
     /// key: what a play from one of them shows.
@@ -128,6 +131,15 @@ struct Library {
     /// first: the service lists one a moment after it's made, so a list fetched sooner
     /// still shows it (`with_made`).
     made: Vec<PlaylistSummary>,
+    /// Currently displayed `SidebarData.items` model and its thumbnail URLs, for releasing off-GPU
+    /// covers on hide (`release_covers`) and reloading them on unhide (`restore_covers`).
+    items_rows: Option<Rc<VecModel<CardItem>>>,
+    items_urls: Vec<Option<String>>,
+    /// Bumped on `show`, `forget_library`, and `release_covers` so late decodes don't repopulate
+    /// stale or reclaimed rows.
+    cover_generation: u64,
+    /// Covers for `items_rows` were released or deferred while hidden and need reloading on unhide.
+    covers_released: bool,
 }
 
 impl Library {
@@ -245,9 +257,11 @@ fn forget_library(ctx: &Ctx) {
     LIBRARY.with_borrow_mut(|l| {
         let session = l.session + 1;
         let chip = l.chip;
+        let cover_generation = l.cover_generation.wrapping_add(1);
         *l = Library {
             session,
             chip,
+            cover_generation,
             ..Library::default()
         };
     });
@@ -278,12 +292,11 @@ fn load_library(ctx: &Rc<Ctx>) {
         l.session
     });
     if let Some(key) = key {
-        let task = ctx
-            .catalog
-            .runtime()
-            .spawn_blocking(move || Kept::load(&LibraryCache::new(&Paths::resolve()), &key));
+        let task = featherplay_controller::task::blocking_on(ctx.catalog.runtime(), move || {
+            Kept::load(&LibraryCache::new(&Paths::resolve()), &key)
+        });
         let c = ctx.clone();
-        let spawned = slint::spawn_local(async move {
+        let spawned = crate::app::spawn_local(async move {
             let kept = task.await.unwrap_or_default();
             let current = LIBRARY.with_borrow_mut(|l| {
                 let current = l.session == session;
@@ -308,7 +321,9 @@ fn load_library(ctx: &Rc<Ctx>) {
                     l.played = played;
                     l.hidden.extend(kept.hidden);
                     l.pinned = kept.pinned;
-                    l.stored = kept.stored;
+                    if l.albums.is_none() || l.artists.is_none() {
+                        l.stored = kept.stored;
+                    }
                 }
                 current
             });
@@ -361,6 +376,21 @@ impl Kept {
 pub fn load_playlists(ctx: &Rc<Ctx>) {
     LIBRARY.with_borrow_mut(|l| l.fetching[slot(Kind::Playlist)] = false);
     fetch(ctx, Kind::Playlist);
+}
+
+/// A save or subscription changed the `kind` list (`saves`): fetched again if it's loaded,
+/// with the change laid over it.
+pub fn library_changed(ctx: &Rc<Ctx>, kind: Kind) {
+    let loaded = LIBRARY.with_borrow_mut(|l| {
+        let loaded = l.list(kind).is_some();
+        if loaded {
+            l.fetching[slot(kind)] = false;
+        }
+        loaded
+    });
+    if loaded {
+        fetch(ctx, kind);
+    }
 }
 
 /// The playlists' list again after `wait` (`load_playlists`).
@@ -466,31 +496,48 @@ fn fetch(ctx: &Rc<Ctx>, kind: Kind) {
                     return;
                 }
             };
+            // What was saved or subscribed to here may not be listed yet (`saves`).
+            match &mut fetched {
+                Fetched::Playlists(p) => crate::saves::lay_over_playlists(p),
+                Fetched::Albums(a) => crate::saves::lay_over_albums(a),
+                Fetched::Artists(a) => crate::saves::lay_over_artists(a),
+            }
             let entries = match &mut fetched {
                 Fetched::Playlists(p) => {
                     with_made(p);
                     // The right-click menu offers Rename and Delete on the account's own.
                     playlist_menu::remember(p);
-                    // The song menu's Add to playlist lists them in the library's order.
-                    let (rows, model) = model(p.iter().map(playlist_card).collect());
+                    // The song menu's Add to playlist lists them in the library's order. Covers
+                    // are not decoded eagerly at startup: `playlists_for_menu` reuses loaded
+                    // covers from `SidebarData.items` and lazily decodes any remaining ones when
+                    // the song menu opens.
+                    let (_, model) = model(p.iter().map(playlist_card).collect());
                     ui.global::<SidebarData>().set_playlists(model);
-                    let urls = p.iter().map(|p| p.thumbnail.clone()).collect();
-                    ctx.covers
-                        .fill(&rows, urls, COVER, |row, img| row.cover = img);
                     p.iter().map(playlist_entry).collect()
                 }
                 Fetched::Albums(a) => a.iter().map(album_entry).collect(),
                 Fetched::Artists(a) => a.iter().map(artist_entry).collect(),
             };
-            LIBRARY.with_borrow_mut(|l| match kind {
-                Kind::Playlist => l.playlists = Some(entries),
-                Kind::Album => l.albums = Some(entries),
-                Kind::Artist => l.artists = Some(entries),
-            });
+            LIBRARY.with_borrow_mut(|l| l.fetched(kind, entries));
             show(ctx);
             home::shortcuts_changed(ctx);
         },
     );
+}
+
+impl Library {
+    /// `kind`'s list came. Once the albums and the artists both have, the copy of them kept
+    /// on disk (`stored`) goes.
+    fn fetched(&mut self, kind: Kind, entries: Vec<Entry>) {
+        match kind {
+            Kind::Playlist => self.playlists = Some(entries),
+            Kind::Album => self.albums = Some(entries),
+            Kind::Artist => self.artists = Some(entries),
+        }
+        if self.albums.is_some() && self.artists.is_some() {
+            self.stored = Vec::new();
+        }
+    }
 }
 
 /// What a list's call brought.
@@ -534,6 +581,12 @@ fn show(ctx: &Ctx) {
     });
     data.set_chip(chip_index(kind));
     let Some((cards, pinned, urls)) = shown else {
+        LIBRARY.with_borrow_mut(|l| {
+            l.items_rows = None;
+            l.items_urls.clear();
+            l.covers_released = false;
+            l.cover_generation = l.cover_generation.wrapping_add(1);
+        });
         data.set_items(Default::default());
         data.set_pinned(Default::default());
         data.set_empty_text("".into());
@@ -550,8 +603,169 @@ fn show(ctx: &Ctx) {
     let (rows, items) = model(cards);
     data.set_items(items);
     data.set_pinned(ModelRc::new(VecModel::from(pinned)));
-    ctx.covers
-        .fill(&rows, urls, COVER, |row, img| row.cover = img);
+    let hidden = crate::memory::is_hidden();
+    let generation = LIBRARY.with_borrow_mut(|l| {
+        l.cover_generation = l.cover_generation.wrapping_add(1);
+        l.items_rows = Some(rows.clone());
+        l.items_urls = urls.clone();
+        l.covers_released = hidden;
+        l.cover_generation
+    });
+    if !hidden {
+        fill_items(ctx, &rows, &urls, generation);
+    }
+}
+
+/// Loads missing row covers into `rows`, dropping late arrivals once `cover_generation` changes.
+fn fill_items(ctx: &Ctx, rows: &Rc<VecModel<CardItem>>, urls: &[Option<String>], generation: u64) {
+    for (i, url) in urls.iter().enumerate() {
+        let Some(url) = url.as_deref() else { continue };
+        let Some(row) = rows.row_data(i) else {
+            continue;
+        };
+        if row.cover.size().width > 0 {
+            continue;
+        }
+        let weak = Rc::downgrade(rows);
+        let id = row.id;
+        ctx.covers.load(url, COVER, move |img| {
+            if LIBRARY.with_borrow(|l| l.cover_generation != generation) {
+                return;
+            }
+            let Some(rows) = weak.upgrade() else { return };
+            if let Some(mut row) = rows.row_data(i)
+                && row.id == id
+            {
+                row.cover = img;
+                rows.set_row_data(i, row);
+            }
+        });
+    }
+}
+
+/// Builds the "Add to playlist" model for `SongMenu`: reuses already-loaded covers from
+/// `SidebarData.items` and lazily decodes any remaining playlist covers only when opened.
+pub fn playlists_for_menu(ctx: &Ctx) -> ModelRc<CardItem> {
+    let Some(ui) = ctx.window() else {
+        return ModelRc::default();
+    };
+    let sidebar = ui.global::<SidebarData>();
+    let mut loaded: HashMap<String, Image> = HashMap::new();
+    for item in sidebar.get_items().iter() {
+        if item.kind == ItemKind::Playlist && item.cover.size().width > 0 {
+            loaded.insert(bare_playlist_id(item.id.as_str()).to_string(), item.cover);
+        }
+    }
+    let mut playlists: Vec<CardItem> = sidebar
+        .get_playlists()
+        .iter()
+        .filter(|p| !matches!(p.id.as_str(), "LM" | "VLLM"))
+        .map(|mut p| {
+            if p.cover.size().width == 0
+                && let Some(img) = loaded.get(bare_playlist_id(p.id.as_str()))
+            {
+                p.cover = img.clone();
+            }
+            p
+        })
+        .collect();
+    let missing: Vec<(usize, String, String)> = LIBRARY.with_borrow(|l| {
+        let Some(entries) = l.playlists.as_deref() else {
+            return Vec::new();
+        };
+        playlists
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.cover.size().width == 0)
+            .filter_map(|(i, p)| {
+                let bare = bare_playlist_id(p.id.as_str());
+                let url = entries
+                    .iter()
+                    .find(|e| bare_playlist_id(&e.id) == bare)
+                    .and_then(|e| e.thumbnail.clone())?;
+                Some((i, p.id.to_string(), url))
+            })
+            .collect()
+    });
+    let (rows, model) = model(std::mem::take(&mut playlists));
+    if !crate::memory::is_hidden() {
+        for (i, id, url) in missing {
+            let weak = Rc::downgrade(&rows);
+            ctx.covers.load(&url, COVER, move |img| {
+                let Some(rows) = weak.upgrade() else { return };
+                if let Some(mut row) = rows.row_data(i)
+                    && row.id.as_str() == id
+                {
+                    row.cover = img;
+                    rows.set_row_data(i, row);
+                }
+            });
+        }
+    }
+    model
+}
+
+/// Drops off-GPU decoded covers held by `SidebarData.items` (and any covers held by
+/// `SidebarData.playlists` / closed `SongMenu.playlists`) during `memory::let_go_of_kept`.
+/// Visible GPU-drawn sidebar items keep their covers so the first restored frame never flashes.
+pub fn release_covers(ctx: &Ctx) {
+    LIBRARY.with_borrow_mut(|l| {
+        l.cover_generation = l.cover_generation.wrapping_add(1);
+        let Some(rows) = l.items_rows.as_ref() else {
+            return;
+        };
+        let mut need_restore = false;
+        for i in 0..rows.row_count() {
+            let Some(mut row) = rows.row_data(i) else {
+                continue;
+            };
+            if row.cover.size().width == 0 {
+                if l.items_urls.get(i).and_then(Option::as_ref).is_some() {
+                    need_restore = true;
+                }
+                continue;
+            }
+            if i_slint_renderer_skia::is_cover_on_gpu(&row.cover) {
+                continue;
+            }
+            row.cover = Image::default();
+            rows.set_row_data(i, row);
+            need_restore = true;
+        }
+        l.covers_released |= need_restore;
+    });
+    if let Some(ui) = ctx.window() {
+        let playlists = ui.global::<SidebarData>().get_playlists();
+        for i in 0..playlists.row_count() {
+            if let Some(mut row) = playlists.row_data(i)
+                && row.cover.size().width > 0
+            {
+                row.cover = Image::default();
+                playlists.set_row_data(i, row);
+            }
+        }
+        let menu = ui.global::<crate::ui::SongMenu>();
+        if !menu.get_open() {
+            menu.set_playlists(ModelRc::default());
+        }
+    }
+}
+
+/// Reloads covers for `SidebarData.items` dropped during hide when the window shows again.
+pub fn restore_covers(ctx: &Ctx) {
+    if crate::memory::is_hidden() {
+        return;
+    }
+    let work = LIBRARY.with_borrow_mut(|l| {
+        if !std::mem::take(&mut l.covers_released) {
+            return None;
+        }
+        let rows = l.items_rows.clone()?;
+        Some((rows, l.items_urls.clone(), l.cover_generation))
+    });
+    if let Some((rows, urls, generation)) = work {
+        fill_items(ctx, &rows, &urls, generation);
+    }
 }
 
 /// What the list says when the library has none of `kind`.
@@ -633,6 +847,10 @@ fn save<T: serde::Serialize + Send + 'static>(key: Option<String>, list: Library
 /// Keeps what an entry seen this session shows, with what was known of it before.
 fn see(l: &mut Library, e: &Entry) {
     let key = e.key();
+    if !l.seen.contains_key(&key) && l.seen.len() >= SEEN_CAP {
+        l.seen.clear();
+        l.seen.shrink_to_fit();
+    }
     let e = match l.seen.get(&key) {
         Some(old) => e.clone().filled_from(old),
         None => e.clone(),
@@ -650,6 +868,49 @@ pub fn opened(_ctx: &Ctx, e: Entry) {
         (l.key.clone(), l.recent.clone())
     });
     save(saved.0, LibraryList::Recent, saved.1);
+}
+
+/// An artist's page, `page`, whose header names its channel, `channel`: the records 0.8.0
+/// and earlier kept under the channel (opened and played lately, removed suggestions, pins)
+/// name the page from now on, with no second entry where both were.
+pub fn artist_known_as(ctx: &Ctx, channel: &str, page: &str) {
+    let (from, to) = (
+        library_list::key(Kind::Artist, channel),
+        library_list::key(Kind::Artist, page),
+    );
+    let saved = LIBRARY.with_borrow_mut(|l| {
+        let mut changed = false;
+        for list in [
+            &mut l.recent,
+            &mut l.played,
+            &mut l.played_shown,
+            &mut l.pinned,
+        ] {
+            changed |= library_list::rename(list, &from, &to);
+        }
+        for keys in [&mut l.pins, &mut l.hidden] {
+            changed |= library_list::rename_key(keys, &from, &to);
+        }
+        changed.then(|| {
+            (
+                l.key.clone(),
+                [l.recent.clone(), l.played.clone(), l.pinned.clone()],
+                l.pins.clone(),
+                l.hidden.clone(),
+            )
+        })
+    });
+    let Some((identity, [recent, played, pinned], pins, hidden)) = saved else {
+        return;
+    };
+    if let Some(identity) = &identity {
+        settings::set_pins(ctx, identity, pins);
+    }
+    save(identity.clone(), LibraryList::Recent, recent);
+    save(identity.clone(), LibraryList::Played, played);
+    save(identity.clone(), LibraryList::Pinned, pinned);
+    save(identity, LibraryList::Hidden, hidden);
+    show(ctx);
 }
 
 /// Home's or Explore's shelves showed these: what a play or a pin from one of them shows in
@@ -693,6 +954,12 @@ fn known(l: &Library, key: &str) -> Option<Entry> {
         (Some(seen), Some(listed)) => Some(seen.clone().filled_from(listed)),
         (seen, listed) => seen.or(listed).cloned(),
     }
+}
+
+/// The photo or cover the library knows for `kind` `id` (its lists, or a page, a search or a
+/// shelf that showed it this session), without asking anything.
+pub fn known_thumbnail(kind: Kind, id: &str) -> Option<String> {
+    LIBRARY.with_borrow(|l| known(l, &library_list::key(kind, id)).and_then(|e| e.thumbnail))
 }
 
 /// A song played long enough from `place` (an album, a playlist or an artist; `label` is
@@ -961,7 +1228,31 @@ mod tests {
     use featherplay_core::model::PlaylistId;
     use featherplay_ytm::PlaylistSummary;
 
-    use super::merge_made;
+    use super::{Kind, Library, merge_made};
+
+    /// The albums and artists kept on disk serve until both lists have come.
+    #[test]
+    fn the_stored_albums_and_artists_go_once_both_lists_come() {
+        let album = |id: &str| super::Entry {
+            kind: Kind::Album,
+            id: id.into(),
+            title: String::new(),
+            subtitle: String::new(),
+            count: None,
+            single: false,
+            thumbnail: None,
+        };
+        let mut l = Library {
+            stored: vec![album("MPREb_kept")],
+            ..Library::default()
+        };
+        l.fetched(Kind::Playlist, Vec::new());
+        l.fetched(Kind::Album, vec![album("MPREb_live")]);
+        assert_eq!(l.stored.len(), 1, "gone before the artists came");
+        l.fetched(Kind::Artist, Vec::new());
+        assert!(l.stored.is_empty());
+        assert_eq!(l.stored.capacity(), 0);
+    }
 
     fn playlist(id: &str) -> PlaylistSummary {
         PlaylistSummary {

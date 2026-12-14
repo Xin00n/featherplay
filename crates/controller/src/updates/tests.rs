@@ -1,8 +1,11 @@
+#[cfg(any(windows, target_os = "linux"))]
 use super::install::tests::{BY_MAIN, SETUP, SIGNED_SUMS, serve};
 use super::*;
 
 /// `releases/latest` for 9.0.0, its files on the project's releases, as GitHub gives;
-/// `signed`: with `SHA256SUMS.txt.minisig`.
+/// `signed`: with `SHA256SUMS.txt.minisig`. Windows and Linux: macOS has no release file to
+/// update to yet.
+#[cfg(any(windows, target_os = "linux"))]
 fn reply(signed: bool) -> Vec<u8> {
     let file = |name: &str| {
         format!(
@@ -25,6 +28,7 @@ fn reply(signed: bool) -> Vec<u8> {
 }
 
 /// GitHub's reply (`signed` or not) and 9.0.0's files, signed with the test main key.
+#[cfg(any(windows, target_os = "linux"))]
 fn github(signed: bool) -> String {
     let setup = format!(
         "/{}",
@@ -40,17 +44,24 @@ fn github(signed: bool) -> String {
     })
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn a_manual_check_on_the_installed_copy_downloads_the_setup() {
-    let Some(cache) = crate::test_home("updates-manual-run") else {
-        return;
-    };
+    let cache = crate::test_home("updates-manual-run");
     let base = github(true);
 
     // "Check for updates" off: the click asks all the same.
     let running = Running::begin(true).expect("no run going");
     let remote = Remote::local(&base, true);
-    let found = run(running, cache.clone(), Trigger::Manual, false, true, remote).await;
+    let found = run(
+        running,
+        cache.to_path_buf(),
+        Trigger::Manual,
+        false,
+        true,
+        remote,
+    )
+    .await;
 
     assert_eq!(
         found.newer.as_ref().map(|r| r.version.as_str()),
@@ -79,9 +90,7 @@ async fn a_manual_check_on_the_installed_copy_downloads_the_setup() {
 async fn an_appimage_is_replaced_by_the_signed_release() {
     use std::os::unix::fs::PermissionsExt;
 
-    let Some(cache) = crate::test_home("updates-appimage-run") else {
-        return;
-    };
+    let cache = crate::test_home("updates-appimage-run");
     let base = github(true);
     let image = cache.join("Apps").join("featherplay.AppImage");
     std::fs::create_dir_all(image.parent().unwrap()).unwrap();
@@ -90,7 +99,15 @@ async fn an_appimage_is_replaced_by_the_signed_release() {
 
     let running = Running::begin(true).expect("no run going");
     let remote = Remote::local(&base, true);
-    let found = run(running, cache.clone(), Trigger::Manual, false, true, remote).await;
+    let found = run(
+        running,
+        cache.to_path_buf(),
+        Trigger::Manual,
+        false,
+        true,
+        remote,
+    )
+    .await;
     let ready = found.ready.expect("the AppImage downloaded and checked");
     assert_eq!(
         ready.file,
@@ -118,16 +135,23 @@ async fn an_appimage_is_replaced_by_the_signed_release() {
     std::fs::remove_dir_all(&cache).unwrap();
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn an_unsigned_release_is_refused_for_good_and_said() {
-    let Some(cache) = crate::test_home("updates-unsigned-run") else {
-        return;
-    };
+    let cache = crate::test_home("updates-unsigned-run");
     let base = github(false);
 
     let running = Running::begin(true).expect("no run going");
     let remote = Remote::local(&base, true);
-    let found = run(running, cache.clone(), Trigger::Startup, true, true, remote).await;
+    let found = run(
+        running,
+        cache.to_path_buf(),
+        Trigger::Startup,
+        true,
+        true,
+        remote,
+    )
+    .await;
 
     assert_eq!(found.ready, None, "never installed unsigned");
     assert!(found.unverified);

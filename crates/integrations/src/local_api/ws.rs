@@ -61,7 +61,7 @@ pub(super) fn upgrade(mut req: Request<Incoming>, shared: &Shared) -> Response<F
     };
     let on_upgrade = hyper::upgrade::on(&mut req);
     let state = shared.state.clone();
-    tokio::spawn(async move {
+    super::spawn_boxed(async move {
         let _slot = slot;
         if let Ok(upgraded) = on_upgrade.await {
             session(TokioIo::new(upgraded), state).await;

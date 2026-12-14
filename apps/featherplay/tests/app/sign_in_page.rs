@@ -13,7 +13,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use featherplay::controller::{AccountAction, Action, Change};
 use featherplay::offscreen;
@@ -313,15 +313,17 @@ fn a_sign_in_window_with_no_handle_says_so_plainly_with_try_again_and_the_log_fo
 
     // The offscreen platform never makes the window: the page waits for its handle, then
     // gives up, and its frame closes.
-    let end = Instant::now() + Duration::from_secs(5);
-    while data.get_busy() && Instant::now() < end {
-        slint::platform::update_timers_and_animations();
-        std::thread::sleep(Duration::from_millis(10));
+    offscreen::freeze_clock();
+    for _ in 0..250 {
+        if !data.get_busy() {
+            break;
+        }
+        offscreen::advance(Duration::from_millis(10));
+        scene.run_queued();
     }
     let after = "sign-in window closed a minute ago: private ";
-    offscreen::freeze_clock();
     scene.settle();
-    assert!(!data.get_busy(), "still waiting after 5 s");
+    assert!(!data.get_busy(), "still waiting after 2.5 s");
     assert!(label::shows(&scene, "The sign-in window didn't open"));
     assert!(label::shows(&scene, "Try again, or use another way below."));
     assert!(
@@ -362,10 +364,13 @@ fn press_paste_sign_in(scene: &Scene) {
 fn a_click_on_the_paste_row_opens_the_steps_and_the_field_and_a_paste_that_cant_be_used_says_why() {
     let scene = sign_in_page(false);
     let data = scene.ui.global::<SignInData>();
-    assert_eq!(
-        line(&scene, "Paste from any browser"),
+    // macOS opens a browser's developer tools with Option-Command-I.
+    let devtools = if cfg!(target_os = "macos") {
+        "With its developer tools (⌥⌘I)"
+    } else {
         "With its developer tools (F12)"
-    );
+    };
+    assert_eq!(line(&scene, "Paste from any browser"), devtools);
     assert!(!label::shows(&scene, "What you copied"));
     click(&scene, "Paste from any browser");
     assert!(label::shows(&scene, "What you copied"), "no paste field");
@@ -374,8 +379,14 @@ fn a_click_on_the_paste_row_opens_the_steps_and_the_field_and_a_paste_that_cant_
         .accessible_string_property(AccessibleStringProperty::Label)
         .unwrap_or_default();
     assert!(
-        steps.contains("\n2. Press F12, open the Network tab, type browse in its filter")
-            && steps.contains("\n3. Right-click the browse request")
+        steps.contains(&format!(
+            "\n2. Press {}, open the Network tab, type browse in its filter",
+            if cfg!(target_os = "macos") {
+                "⌥⌘I"
+            } else {
+                "F12"
+            }
+        )) && steps.contains("\n3. Right-click the browse request")
     );
     assert!(label::shows(
         &scene,

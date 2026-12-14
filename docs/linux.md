@@ -7,8 +7,10 @@ desktop yet, so reports help, good or bad
 ([open an issue](https://github.com/candygoogy/featherplay/issues)). It's the same app as on
 Windows, except that there's no sign-in window (you sign in in your browser and close it
 when you're done) and no taskbar buttons, the session goes in your keyring, media keys work
-through MPRIS, and the body text is in Inter. Under Wayland there are no global hotkeys, no
-quick search shortcut and no desktop lyrics (see [Known limits](#known-limits)).
+through MPRIS, and the body text is in Inter. The processor draws the window, so the looks
+that need Windows' graphics card (Mica, frosted glass, and the lyrics' glow and depth) aren't
+there. Under Wayland there are no global hotkeys, no quick search shortcut and no desktop
+lyrics (see [Known limits](#known-limits)).
 
 **The AppImage.** Download `featherplay-x86_64.AppImage` (or `featherplay-aarch64.AppImage`)
 from the [latest release](https://github.com/candygoogy/featherplay/releases/latest), then:
@@ -73,7 +75,9 @@ uses the Mozilla roots it carries.
 - **The mini player on Wayland** opens as an ordinary window, where the desktop puts it.
 - **Boxes instead of text** when the system has no font for a script or for emoji: install
   the fonts above.
-- **Proxies** come from `HTTPS_PROXY` or `ALL_PROXY` only, not the desktop's settings.
+- **Proxies** come from **Settings > Playback > Proxy** (`http://`, `https://`, `socks4://`,
+  `socks4a://`, `socks5://`, `socks5h://`), else `HTTPS_PROXY` or `ALL_PROXY`, not the
+  desktop's proxy settings.
 - **In WSL**, set `WINIT_X11_SCALE_FACTOR` to Windows' display scale (`2` for 200 %).
 
 **Not yet checked on a real desktop**, only in automatic tests: the tray on KDE and on GNOME

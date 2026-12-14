@@ -6,6 +6,452 @@ Notable changes to featherplay, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A Videos filter in Search**, right after Songs: YouTube Music's own Videos results, which
+  include uploads that aren't catalogue songs (many game soundtracks exist only as those).
+  They show in the same song list, and play, like and open their menu as songs do.
+
+## [0.10.1] - 2026-12-11
+
+### Changed
+
+- **The lyrics mini player opens with a short animation, and a tidier footer**: its controls
+  settle in first and the lyrics rise into place just after, in a quarter of a second (a
+  plain fade with Windows' animation effects off), and it fades out as it closes. The times
+  now sit at the ends of the progress line, which leaves room for the lines to fade out
+  softly at the top and bottom, and the controls line up with the right edge.
+- **Less work on History while a song plays**: the playing mark's little wave no longer wakes
+  featherplay 30 times a second there unless the song's row is on screen.
+
+### Fixed
+
+- **No jumpy frame when the mini player switches to its lyrics and back** (Windows): for a
+  moment the old layout showed at the new place, in a window grown around it or cut off,
+  before the new one was drawn. The mini player now stays out of sight until it's drawn at its
+  new size, a frame or two, and then appears whole.
+- **No white or dark flash when the window comes back after a while minimised** (Windows,
+  drawn on the graphics card): the window now stays out of sight until its first frame is
+  drawn, a tenth of a second or so, and then appears whole. If that frame takes longer than a
+  quarter of a second, the window shows its background colour until it's ready, as before.
+- **A song first played as a dub before updating to 0.10.0 plays its original voices**: the
+  dubbed stream saved for it is no longer reused after the update; the song is looked up again.
+- **Lyrics keep time after a crossfade**: a song that came in by a crossfade showed its lyrics
+  and its time half the crossfade late (a second with a two-second crossfade), in the main
+  window and the mini player alike, until it was paused or sought.
+- **The song a crossfade ends no longer jumps back**: in the crossfade's first half, its time
+  and its lyrics went back to where the song was at its last pause, seek or start, often half a
+  minute or more, before the next song's showed.
+- **The lyrics credit glides with the lines** (by [ios7jbpro](https://github.com/ios7jbpro),
+  [#38](https://github.com/candygoogy/featherplay/pull/38)): at a line change, "Lyrics from …" under the
+  last line jumped to its new place at once and was drawn over the last line until the lines
+  caught up; it now moves with them.
+- **Lyrics fade between songs**: the lines of the song that ended fade out as the next
+  song's lyrics are looked up, and the new lines (or the note that there are none) fade in
+  as they come, over the loading bars fading out, where they used to vanish and appear in
+  one frame. In the full lyrics view, the side panel's Lyrics tab and the mini player.
+- **Translations and romanizations fade in** under their lines as they arrive, instead of
+  appearing in one frame.
+
+## [0.10.0] - 2026-12-11
+
+### Added
+
+- **Synced lyrics in the mini player**: a Lyrics button on the tray's mini player expands it
+  from its compact card to a taller view with the song's synced lyrics (the line being sung,
+  two lines before and after, a click on a line plays from it), growing upward from where it
+  sits by the tray. It opens the way it was left. Unsynced lyrics scroll there, with Open in
+  featherplay for the full view; the button hides while Settings > Show lyrics is off.
+- **Lyrics translated into your language** (by [Sfielks](https://github.com/Sfielks),
+  [#36](https://github.com/candygoogy/featherplay/pull/36)): Translate now puts a line in the
+  app's language under each lyric, and follows it when you change Settings > Language.
+  Settings > Lyrics > Translation language picks another of the app's languages instead.
+  Switching keeps the song playing, and the lines already translated into either language stay
+  for the session.
+- **A song menu on Up next's songs** (by [Sfielks](https://github.com/Sfielks),
+  [#32](https://github.com/candygoogy/featherplay/pull/32)): right-click an upcoming song for
+  the same menu as elsewhere. Its Play next moves the song to the front, with the usual
+  "Playing next" toast, instead of adding it a second time.
+- **Filter, sort and a list view in Library** (by [Sfielks](https://github.com/Sfielks),
+  [#33](https://github.com/candygoogy/featherplay/pull/33)): a field under the chips filters
+  the tab by title as you type, the sort pill orders it by default, A to Z or Z to A, and
+  Playlists, Albums and Artists can show as a list as well as a grid at each card size (the
+  choice is kept for the next start). Playing
+  from a filtered or sorted list plays the songs in the order shown.
+
+### Changed
+
+- **Calmer instrumental breaks**: during a break in the lyrics, Now playing, the Lyrics tab and
+  the mini player show a quiet ♪ with the next line under it instead of freezing on the last
+  sung line, and pressing Play or seeking into a break no longer blanks the lines at once.
+- **Smoother lyrics**: lines glide to their place, and the blur on lines further from the one
+  being sung now eases in from sharp instead of snapping on.
+- **The next song's cover shows at once**: Now playing no longer keeps the previous song's
+  cover while the new one downloads; a smaller copy already in memory shows until it arrives.
+- **Lyrics that are timed by the word win more often**: an answer timed by the line no longer
+  stops a slower source that may still bring word timing, and lyrics marked as synced without
+  real timings no longer count as synced.
+- **Add to queue plays before Autoplay** (by [Sfielks](https://github.com/Sfielks),
+  [#32](https://github.com/candygoogy/featherplay/pull/32)): songs added to the queue now go
+  before the similar songs Autoplay added, with shuffle on too, and Up next's Autoplay divider
+  comes back after a restart. A song moved up with Play next from Up next is yours from then
+  on, so what you add later goes after it.
+- **The album stays in the lyrics view** (by [Sfielks](https://github.com/Sfielks),
+  [#32](https://github.com/candygoogy/featherplay/pull/32)): Now playing keeps the album and
+  year under the artists while the lyrics show, and the album link works there.
+- **Less work while a song plays**: the playing mark's little wave no longer wakes featherplay
+  30 times a second where no mark shows, as on Now playing with Up next closed or on Related
+  or Lyrics, and on Home when the song plays from a page that has no Shortcuts tile there.
+
+### Fixed
+
+- **On Linux (Wayland), closing the window to the tray now hides it properly**, so logging out
+  of KDE no longer waits for featherplay.
+- **A podcast's channel opens**: the channel an episode names (a pasted episode link's, for
+  one) no longer fails to load. It opens like an artist's page, with its banner, Subscribe
+  (when the channel offers it), its latest episodes, each with its length and picture, under
+  "Episodes", and its shows under "Podcasts".
+  Podcast pages no longer show a Radio button.
+- **Podcast shows open as playlists**: a show from a podcast's channel, its pasted link
+  (`browse/MPSP…`) or its playlist link (`playlist?list=PL…`, which failed to load) opens on
+  the playlist page with its episodes.
+- **Romanized Japanese lyrics** no longer come out as Chinese pinyin on lines written mostly in
+  kanji.
+- **Lyrics lookups for titles with "ft"** (no dot) find the song without the guest credit, and
+  Apple-style word-timed lyrics keep their punctuation and untimed words, without translation
+  or romanization lines mixed in.
+- **Deleting a playlist keeps your place** (reported by [sireoh](https://github.com/sireoh) in
+  [#35](https://github.com/candygoogy/featherplay/issues/35)): deleting one from its page goes
+  back to the page you opened it from, such as Library › Playlists, instead of Home, so you can
+  go on clearing out playlists, and Back no longer leads to the deleted playlist.
+- **Videos with dubbed audio play in their original language** (reported by
+  [Chronia-bitch](https://github.com/Chronia-bitch) in
+  [#37](https://github.com/candygoogy/featherplay/issues/37)): a podcast or video that YouTube
+  dubs automatically into other languages could play one of the dubs, such as Chinese voices on
+  an English podcast. featherplay now always plays the original voices, whatever language your
+  account or the app is in.
+
+## [0.9.2] - 2026-12-07
+
+### Added
+
+- **Quick Play next button in Up next** (by [Sfielks](https://github.com/Sfielks),
+  [#31](https://github.com/candygoogy/featherplay/pull/31)): hovering an upcoming song after the
+  next one in Up next shows a Play next button that moves it to the front of the queue without
+  interrupting playback. Promoting an autoplay song moves it above the autoplay divider into the
+  user queue.
+
+### Changed
+
+- **Redesigned full-bar player visualizer** (following feedback on
+  [#27](https://github.com/candygoogy/featherplay/pull/27)): the visualizer now spans the full
+  width of the floating player bar behind the controls, clipped to its rounded shape and eased
+  out at both ends. **Bars** renders the spectrum left to right from bass to treble (up to 128
+  density-fitted bands) with vertical-gradient bodies, hanging peak caps, a subtle bass-reactive
+  floor glow, and a gentle high-frequency tilt so treble stays lively. **Line** draws a
+  phase-locked, smoothed waveform as a dual-bloom luminous ribbon over a soft mirrored echo,
+  damping and fading out cleanly on pause or silence instead of flatlining. Both carry a
+  warm-hue-guarded +28 deg analogous colour sweep from the active accent (monochrome silver/slate
+  for neutral covers), stay rectangle-only to avoid extra 4K GPU memory, and initialize the FFT
+  lazily so Line mode allocates no FFT buffers.
+- **Expanded Brazilian Portuguese translation** (by [Sfielks](https://github.com/Sfielks),
+  [#29](https://github.com/candygoogy/featherplay/pull/29)): covers 99% of strings (1,299 of
+  1,310 entries) with refined terminology and consistent phrasing across the app.
+
+### Fixed
+
+- **Playback desync when switching to an uncached song**: clicking a new song while another is
+  playing now pauses the current audio immediately while the new stream resolves, instead of
+  letting the previous song keep playing out of sync with the player bar. Pressing Play/Pause
+  while a song is loading also cancels playback cleanly instead of starting once resolution
+  finishes.
+- **Discord status showing the default icon instead of album art**: Discord cover URLs up to
+  Discord's 256-character URL limit (including longer `lh3.googleusercontent.com` and
+  `i.ytimg.com` thumbnail URLs) are now kept instead of being rejected at 128 characters, with
+  query-string stripping and a `hqdefault.jpg` video-ID fallback when needed.
+
+## [0.9.1] - 2026-12-05
+
+### Added
+
+- **Português (Brasil)** ([#21](https://github.com/candygoogy/featherplay/pull/21)):
+  featherplay's first translation, by Sfielks. It follows the system's language when that's
+  Brazilian or plain Portuguese (Portugal's and other Portuguese systems stay in English),
+  or Settings › Window › Language (a menu, with room for the translations to come) picks it.
+  The newest strings are still in English until they're translated.
+- **An experimental macOS build** ([#23](https://github.com/candygoogy/featherplay/pull/23)),
+  by AG2M4N: built from source for now, with no release file yet. Media keys, AirPods and the
+  Now Playing widget control it, the menu bar icon drops a mini player, the session is kept
+  in your login keychain, and sign-in works through Chrome, Edge, Brave, Vivaldi, Firefox,
+  Opera or Yandex Browser, or a pasted request. What's macOS's own, and its known limits, are
+  in [docs/macos.md](docs/macos.md).
+- **A visualizer in the player bar** (by [babaruh](https://github.com/babaruh),
+  [#27](https://github.com/candygoogy/featherplay/pull/27)): Settings › Window › Player bar
+  visualizer draws the music on the seek line, between the times, fading out at both ends:
+  Bars (the spectrum, mirrored above and below the line, the bass in the middle under the
+  play button) or Line (the waveform across it), in the bar's ink tinted by the cover. Off by
+  default. It draws nothing while Windows' animation effects are off, and your choice comes
+  back with them. It costs nothing while it's off or nothing plays, and stops while the
+  window is minimised or in the tray. This is a first version: its look will change in a
+  later release.
+- **Themes** (by [babaruh](https://github.com/babaruh),
+  [#28](https://github.com/candygoogy/featherplay/pull/28)): Settings › Window › Theme sets
+  every colour in the window: Catppuccin Mocha and Latte, Dracula, Nord, and Gruvbox Dark and
+  Light, each light or dark as it is, with its own accent (Accent's new **From the theme**;
+  your own accent comes back with the Default).
+  The song's cover still colours the player bar and Now playing, toned toward the theme; the
+  mini player, quick search, the title bar and Frosted glass follow it, and Mica is off while
+  one is on (Background is greyed out then, keeping your choice for the Default). A click
+  anywhere on the Theme row opens its gallery. Every theme keeps text and the accent readable (4.5:1) on every surface. Your own
+  themes are a TOML file each in the themes folder (**Open themes folder** at the gallery's
+  foot); see [Themes](docs/themes.md). The theme tiles and the accent's colours can now be
+  reached and picked from the keyboard (Tab, then Enter).
+- **Save to library and Subscribe**: an album's page and someone else's playlist have a
+  bookmark beside Shuffle that saves them to your library (it fills once saved; a click again
+  removes it), and an artist's page has **Subscribe** after Radio, with the artist's
+  subscriber count beside "Artist". Unsubscribing asks nothing: the toast offers **Undo**.
+  The song menu (and Now playing's ⋯) has **Save to library** or **Remove from library** for
+  songs the service offers it for. Each switches at once; if the music service says no, it
+  switches back and a toast says why. Signed out, they ask you to sign in, as the heart does.
+- **Library › Songs**: the songs saved to your library, after Liked, in the same list.
+  **Library › Artists** now lists the artists you subscribe to, as YouTube Music's own
+  library does (it listed the artists of your library's songs), and so do the sidebar's
+  Artists list and the artists Home's Shortcuts fill in from your library. Until the list
+  is first fetched after the update, they show the artists they showed before. A save,
+  removal or subscription made here shows in Library at once.
+- **Copy link** in the song menu, the album page's ⋯, the artist and playlist pages' ⋯ and
+  every card's menu: a song's link, an album's (its playlist link, what YouTube Music's own
+  Share gives, once its page has been open), an artist's or a playlist's, on
+  music.youtube.com.
+
+### Changed
+
+- **Less memory on Home and in your Library**: the covers of a shelf or a grid are now loaded
+  as you scroll near them, and the ones far off are let go, instead of every card's cover
+  being loaded at once and kept. On a long Home at 1280x830 (150 %), about 30 MB less while
+  you browse; scrolled quickly, no card shows empty for want of its cover, and going back to
+  a page you just left loads fewer covers again than before.
+- **Signed in sooner after a start**: featherplay now reads only the start of the music
+  service's page when it signs in, instead of waiting for the whole page, so your account
+  (Library, likes) is ready about half a second sooner, around 0.4 s after a start instead
+  of 0.9 s. A first sign-in and a reconnect are quicker the same way.
+- **Less memory while minimised**: hidden or in the tray, featherplay now also lets go of the
+  images the window's hidden parts still held, such as Now playing's blurred backdrop and covers
+  it had already cleared. Drawing with the processor, minimised and playing, it holds about
+  18.5 MB instead of 23 MB.
+- **Less memory with long lists**: scrolling through thousands of liked songs, a long
+  playlist or a long Up next no longer keeps the cover of every row it passed, only those
+  near the screen (5,000 liked songs scrolled to the end at 150 %: 69 MB of covers, now
+  25 MB, most of it the covers' usual cache), and minimised for half a minute, the covers
+  the graphics card drew as they scrolled by are no longer copied back into memory. A long
+  list, the queue and Up next also hold their songs once instead of several times: with
+  5,000 liked songs playing, about 14 MB less, 19 MB if Liked songs is open as a playlist too.
+
+- **Less memory while songs are looked up and played**: when several songs are looked up at
+  once (a list's rows got ready ahead of a click, the queue's next songs), featherplay now
+  loads YouTube's player code once for all of them instead of once each, which held up to
+  85 MB more for a moment; the song you clicked is still answered first. Skip silence no
+  longer keeps the room a long quiet passage took until the song ends (about 2 MB a song),
+  a song at normal speed holds no time-stretcher, and lyrics keep what Translate and
+  Romanize found only for songs that have some.
+
+- **Menus without animation effects**: with Windows' animation effects off, every menu in the
+  window (song, playlist, album, account, lyrics, Settings' choice menus, Explore's countries)
+  and the search suggestions now show and go at once, with no fade, so the page never shows
+  through them.
+
+- **Smoother sidebar and account menu**: pointing at the sidebar's rows, and the account menu
+  opening over it, redrew the whole sidebar and the player bar in every frame; now only what
+  changes is drawn. At 4K with Frosted glass, a frame of the account menu opening takes about
+  a quarter of the work it did, and a row's hover about a sixth.
+
+- **Fonts let go of while hidden**: half a minute after the window was minimised or sent to
+  the tray, featherplay lets go of the fonts it opened for titles in other scripts (Japanese,
+  Chinese, Korean, emoji...) that nothing in the window shows any more: about 1.5 MB after a
+  handful of them. Fonts of what's on screen stay, so the window comes back as quickly.
+
+### Fixed
+
+- **Search suggestions showed the page through them as they opened**: for a moment the
+  page under the list, its titles and covers, showed through the suggestions as they faded
+  in. The list now unfolds under the search field as menus do, solid (or frosted) from its
+  first frame. With Windows' animation effects off it shows at once.
+- **A black window on its way back**: drawing with the GPU, a window brought back from the
+  taskbar or the tray after more than half a minute hidden was cleared to black until its first
+  frame (some 40-130 ms). It now shows the theme's background colour meanwhile, as at a start.
+- **The song menu on an album page** could keep the play count line and the Add to
+  playlist list from the last song menu opened elsewhere.
+- **Now playing showed the previous song's cover**: a song started while another page
+  showed, for example from Search, could open Now playing with the cover of the song played
+  before it, while the player bar and Up next showed the right one. The same happened when a
+  new song's large cover failed to download. Now playing now always shows the playing song's
+  cover: if the large one can't be loaded, it shows the player bar's smaller copy, or no art.
+- **Graphics memory on the lyrics view with Frosted glass off**: opening the full lyrics
+  view no longer keeps 64 MB of graphics memory for as long as it's open: within half a minute of opening it, the memory goes back
+  as it does with Frosted glass on (at 1920x1245, 167 → 103 MB of graphics memory and
+  297 → 233 MB private). Nothing looks different.
+- **Lyrics timed by the word from another version of the song**: with Lyrics timed by the
+  word on, Unison's lyrics took the place of LRCLIB's even when they weren't the song's: an
+  entry with made-up lines, or timed for another cut, so the lyrics vanished for the intro and
+  ran 10 seconds late. Lyrics timed by the word now show only when their lines match LRCLIB's
+  (or the song's own) at about the same times; if they came first and don't, the matching
+  lyrics take their place as soon as they arrive.
+- **Lyrics caught up visibly after the window came back**: with the lyrics showing, a
+  window brought back from the taskbar or the tray first showed the line from when it was
+  hidden, then scrolled to the one playing. The first frame back now shows the line playing,
+  in the full view, the side tab and the narrow layout alike.
+- **Lyrics vanished during a song's intro**: with synced lyrics showing, a song whose
+  singing starts 10 seconds or more in hid its lines until the first one came, so starting it
+  again with Previous, seeking near its start or opening the lyrics there left an empty view
+  that came back only under the pointer. The lines now show through the intro, none lit yet;
+  only a break after singing fades them out.
+
+## [0.9.0] - 2026-12-03
+
+### Added
+
+- **Frosted glass**: on Windows, drawing with the graphics card, the player bar, menus,
+  search suggestions, dialogs, toasts and Up next blur what's behind them, tinted lightly
+  with the song's colours or your chosen accent. On Now playing the veil is lighter, so the
+  cover's colours come through. On a Solid background, the floating mini player and quick
+  search windows use Windows' transient Acrylic backdrop so they keep the same frosted look
+  over other windows (on Mica or Mica Alt, they follow that instead). It's on by default;
+  Settings › Window › Frosted glass turns it off, and it stays off in a contrast theme or
+  when the processor draws.
+- **Lyrics glow and depth** ([#13](https://github.com/candygoogy/featherplay/issues/13)):
+  the line being sung glows softly, and the lines around it blur a little more the further
+  they are from it, easing as the lyrics move. Hovering or scrolling the lyrics clears the
+  blur. It works with synced lyrics, on Windows when the graphics card draws, and is on by
+  default; Settings › Lyrics or the lyrics' ⋯ menu turns it off, and it stays off in a
+  contrast theme. In an instrumental break of 10 seconds or more, synced lyrics fade out
+  until the singing comes back or you move the pointer.
+- **Mica for the mini player** ([#13](https://github.com/candygoogy/featherplay/issues/13)):
+  the mini player, quick search and the sign-in window follow Settings › Window › Background,
+  and change with it at once. Pinned on top and not focused, the mini player keeps an opaque
+  backing in the material's tone instead of Windows' flat grey.
+- **Card size** ([#26](https://github.com/candygoogy/featherplay/issues/26)): the card grids
+  in Library (Playlists, Albums and Artists), Search and an artist's discography fit as many
+  columns as the window has room for, instead of five. Compact, Standard or Large sets how
+  big the cards are: in a 1920-pixel window, 10, 8 or 6 to a row. The choice is on Library's
+  grid tabs and in Settings › Window › Card size, and is kept.
+- **Proxy** ([#25](https://github.com/candygoogy/featherplay/issues/25)): Settings ›
+  Playback › Proxy sends featherplay's traffic, and yt-dlp's, through an HTTP, HTTPS, SOCKS4
+  or SOCKS5 proxy, with a user name and password if it needs them. Left empty, featherplay
+  connects as before, through the system's proxy if there is one. The sign-in window uses the
+  proxy when it needs no password. Proxy credentials are kept in your system's credential
+  store, masked in Settings, and never written to the settings file or the log.
+- **Your own Discord app**: Settings › Discord › Custom app ID shows your status under your
+  own Discord application's name. Builds made without featherplay's Discord ID can show a
+  status this way too.
+
+### Changed
+
+- **Settings look calmer**: choices sit in a sliding segmented control, and switches and
+  dropdowns match it. The section list on the left has icons, shows how many matches a search
+  found in each section, and glides to a section when you click it.
+- **Up next opens in one movement**: the page, the search bar, the sidebar and Home's card
+  slide together with the panel, and titles keep their lines while they move.
+- **Listening stats**: the switch is now called **Listening stats** (Settings › Scrobbling ›
+  Stats). Turned off, it also hides Stats from the sidebar and the play counts on artist and
+  album pages and in the song menu.
+- **Mica and Mica Alt** show a little more of the wallpaper, with clearer edges between the
+  page, the bar and the sidebar.
+- **Lighter and smoother**: drawing with the graphics card, featherplay hands frames straight
+  to Windows without keeping a copy of the window, skips frames where nothing changed, and
+  keeps the frosted bar's blur until what's behind it moves. It holds less in its graphics
+  caches and gives back what it doesn't use. A hidden window, or a page you leave, lets go of
+  covers out of view, Now playing's background and the stats it had read. Scrolling, menus
+  and pages take less work a frame, the lyrics' glow and depth cost about what the plain
+  lyrics did, covers scale and songs decode with less work, and the audio runs on fewer
+  threads.
+- **Starts sooner**: the first frame already shows Home, about 60 ms sooner than before, and
+  the graphics card's warm-up runs only on a version's first start.
+
+### Fixed
+
+- **"Sign in to confirm you're not a bot"**
+  ([#24](https://github.com/candygoogy/featherplay/issues/24)): when YouTube asks this on a
+  VPN, a proxy or some home connections, featherplay, if you're signed in, finds the song
+  through your account instead, and keeps doing so for 30 minutes or until you change the
+  proxy or DNS setting. Signed out, or if YouTube blocks the network anyway, playback stops on
+  that song with a notice saying what to do, instead of skipping through the queue or updating
+  yt-dlp for nothing.
+- **Search suggestions open smoothly** from the first letter, and the search field no longer
+  shifts when its clear button appears.
+- **Last.fm**: should Last.fm refuse featherplay's key while showing what's playing, it now
+  stops sending at once, as it already did for scrobbles, and keeps your scrobbles waiting.
+
+## [0.8.1] - 2026-11-28
+
+### Added
+
+- **Stats**: a new page under History shows what you've played on this PC, by Week, Month,
+  Year or All time, and lets you step back through earlier ones. It shows the time you
+  listened, your plays, the artists and songs new to you, and your daily average. A bar
+  stands for each day, and the page lists your top songs, artists and albums and your
+  listening by hour and by weekday. Year adds a short summary. A song counts as a play after
+  30 seconds. Artist and album pages and the song menu show how often you've played them,
+  and when you first did. The record stays on this PC and nothing is sent. Settings ›
+  Scrobbling › Stats turns it off (**Keep listening stats**, on by default) or clears it. It
+  can also bring in your past listens from ListenBrainz, each marked as brought in, and take
+  them out again.
+- **Fold the sidebar at any width** ([#19](https://github.com/candygoogy/featherplay/issues/19)):
+  the new button before Back and Forward, or `Ctrl+B`, folds the sidebar to its icons and
+  back. The page glides with it, and the choice is kept for the next start. Folded, each icon
+  shows a tip with its name. In a narrow window, where the sidebar is already folded, the
+  button opens the full sidebar over the page.
+- **Mica backgrounds on Windows 11** ([#13](https://github.com/candygoogy/featherplay/issues/13)):
+  Settings › Window › Background offers Solid (as before, the default), Mica and Mica Alt,
+  which tint the window with your wallpaper, Mica Alt more strongly. As in Windows' own apps,
+  the sidebar, the top row and Up next sit on the material, the page sits on a layer of its
+  own, and the player bar floats as a layer under it. With Windows' transparency effects off,
+  or a contrast theme, the window stays Solid, and Settings says why. The choice needs
+  Windows 11 22H2 or later and isn't shown elsewhere.
+
+### Changed
+
+- **Smoother throughout**: drawing with the graphics card, a frame now draws only what
+  changed, and each cover is kept once on the graphics card. The shaders it compiles are kept
+  on disk, so later starts and the first opening of a page skip that step. The window sends
+  frames to the display one at a time, without a frame of delay. Home, Explore and the artist
+  page make the cards past the window's edge in the frames after the first, so they open
+  sooner. Settings skips its sections far out of view while it scrolls, and the seek line
+  moves a pixel at a time, at most 30 times a second.
+- **Less memory**: featherplay lets go of graphics memory it no longer uses. That includes the
+  kept frame when the window is idle, the leftovers of a run of resizes, and textures unused
+  for 15 seconds. A hidden window lets go of all of it at once. It also runs fewer background
+  threads.
+- **Keys move things as their click does**: `Ctrl+B`'s sidebar, the drawer, `Alt+←`'s page
+  and `Esc` animate as their buttons do. `Esc` closes a little quicker than it opens. A key
+  held down, or pressed again before the move ends, still lands at once, and with animations
+  off nothing moves.
+- **Now playing opens and closes in one movement**: with Up next open, its panel eases from the
+  side into Now playing's card and back, keeping its rows. The page fades over the next one
+  as it rises.
+- **Settings' fold-outs, chips and switches**: opening a fold-out no longer moves the rows
+  beside it, a chip's label eases with its fill, and a switch's knob eases its colour and size
+  as it slides.
+- **Last.fm**: scrobbling works as in 0.8.0, with featherplay's own key. Should Last.fm ever
+  refuse that key, featherplay stops sending to it and keeps your scrobbles waiting. The
+  Last.fm row then says so, and a dialog tells you once. The API settings dialog notes that a
+  new Last.fm key needs Last.fm Pro, while existing keys keep working.
+
+### Fixed
+
+- **The seek bar on Windows' media card works**: dragging it in the taskbar's media flyout,
+  or the quick settings' (`Win+A`), now moves through the song.
+- **A window back from the tray shows its covers at once**, instead of blank tiles that faded
+  in one by one.
+- **"Timed by line" waits for lyrics timed by the word**: it showed as soon as lyrics timed by
+  the line arrived, while Lyrictified or Unison could still answer. When better-timed lyrics
+  replace them, the lines keep their translation and romanization.
+- **Hover fades**: a song row's heart and menu button, and a card's title underline, fade in
+  and out with the row's or card's hover, instead of appearing at once.
+- **A playlist drag scrolls evenly at the list's edge**, and the lists' scroll bars follow
+  reduced motion.
+- **Sound no longer stalls while the disk is busy**: the decoder tops up its buffer earlier,
+  and bringing in past listens no longer holds up the music.
+
 ## [0.8.0] - 2026-11-27
 
 ### Added
@@ -1125,7 +1571,13 @@ as a per-user installer or a portable exe.
 - A Language setting. featherplay ships in English and is ready for translations
   (CONTRIBUTING.md says how to add one).
 
-[Unreleased]: https://github.com/candygoogy/featherplay/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/candygoogy/featherplay/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/candygoogy/featherplay/compare/v0.10.0...v0.10.1
+[0.10.0]: https://github.com/candygoogy/featherplay/compare/v0.9.2...v0.10.0
+[0.9.2]: https://github.com/candygoogy/featherplay/compare/v0.9.1...v0.9.2
+[0.9.1]: https://github.com/candygoogy/featherplay/compare/v0.9.0...v0.9.1
+[0.9.0]: https://github.com/candygoogy/featherplay/compare/v0.8.1...v0.9.0
+[0.8.1]: https://github.com/candygoogy/featherplay/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/candygoogy/featherplay/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/candygoogy/featherplay/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/candygoogy/featherplay/compare/v0.6.1...v0.6.2

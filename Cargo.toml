@@ -5,7 +5,7 @@ members = ["crates/*", "apps/*"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.10.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/candygoogy/featherplay"
@@ -39,11 +39,13 @@ rodio = { version = "=0.23.0", default-features = false }
 # `system-proxy`: every client goes through Windows' manual proxy when one is set, as it does
 # through `HTTPS_PROXY`/`HTTP_PROXY` (hyper-util reads both). A proxy script and
 # auto-detection are `crates/proxy`'s, whose builder every client starts from.
+# `socks`: supports SOCKS4/4a/5/5h custom proxies (via hyper-util's built-in SOCKS connectors,
+# no extra crates).
 # The TLS is `crates/proxy`'s too (every crate with a client depends on it, so the feature
 # reaches them all): native-tls on Windows, which is SChannel; elsewhere rustls, built into
 # the binary, so it links no libssl (Fedora 45 moved to OpenSSL 4, and a binary linked to
 # OpenSSL 3 doesn't start there).
-reqwest = { version = "=0.13.5", default-features = false, features = ["system-proxy"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["system-proxy", "socks"] }
 # Not Windows: whether the system has any CA certificates, as rustls-platform-verifier reads
 # them, and Mozilla's roots for when it has none (`crates/proxy`'s `roots`).
 rustls-native-certs = "=0.8.5"
@@ -79,6 +81,15 @@ windows-native-keyring-store = { version = "=1.1.0", default-features = false }
 # works from any thread with no runtime around; the session with the service is encrypted
 # with Rust's crypto crates (aes, cbc, hkdf, sha2), no OpenSSL.
 zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["rt-async-io-crypto-rust"] }
+# macOS: AppKit and Foundation through objc2, as Slint's winit backend reaches them (in the
+# tree already): the screens and the menu bar the mini player is placed by, and bringing a
+# window forward.
+objc2 = { version = "=0.6.5", default-features = false }
+objc2-app-kit = { version = "=0.3.2", default-features = false }
+objc2-foundation = { version = "=0.3.2", default-features = false }
+# macOS: the login keychain store for keyring-core (generic password items), through
+# Apple's Security framework.
+apple-native-keyring-store = { version = "=1.0.2", default-features = false }
 # Linux only: the browser sign-in reads the cookie database (SQLite) its closed browser kept.
 # SQLite built in (`bundled`): rusqlite 0.43 needs SQLite 3.45.3, newer than Ubuntu 22.04's and
 # Debian 12's, and a linked libsqlite3 would be one more library the AppImage and the archive
@@ -106,8 +117,8 @@ arboard = { version = "=3.7.0", default-features = false }
 zbus = "=5.19.0"
 # The window handle `featherplay-platform` takes, and that the app reads out of Slint's window.
 raw-window-handle = "=0.6.2"
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde = { version = "=1.0.230", features = ["derive", "rc"] }
+serde_json = "=1.0.157"
 # Unison's word-timed lyrics are TTML, which is XML (crates/lyrics). In the tree already: the
 # SVG renderer (usvg) reads XML with it.
 roxmltree = { version = "=0.21.2", default-features = false, features = ["std"] }
@@ -158,8 +169,8 @@ getrandom = "=0.4.3"
 # parser slint-build uses; in the tree already.
 rspolib = "=0.1.2"
 
-# Slint's skia renderer with featherplay's changes: the software surface's speed and memory,
-# no SVG renderer, no calls into Skia's GPU backend (we render with skia-software only).
+# Slint's skia renderer with featherplay's changes: the software and GPU (wgpu/D3D12) surfaces'
+# speed and memory, no SVG renderer, and no GPU calls in builds without the `gpu` feature.
 # See vendor/i-slint-renderer-skia/VENDORED.md.
 [patch.crates-io]
 i-slint-renderer-skia = { path = "vendor/i-slint-renderer-skia" }
@@ -185,7 +196,7 @@ debug = false
 [profile.dev.package.rquickjs-sys]
 opt-level = 3
 
-# The exe must stay at 38 MB or less (`release.yml` checks it). Fat LTO with one codegen unit and
+# The exe must stay at 40 MB or less (`release.yml` checks it). Fat LTO with one codegen unit and
 # size-optimised code gets it there; the audio path and the cover decoders keep full speed below.
 [profile.release]
 lto = "fat"
@@ -232,9 +243,10 @@ opt-level = 3
 opt-level = 3
 
 # Covers are decoded, cropped and resized on tokio's blocking pool for every page shown, and
-# that was most of a page's CPU. These crates at opt-level 3 speed up the decoding (~160 KB,
-# 2026-11-08). Only their own code gets the level: image's generic code, `resize` among it, is
-# compiled in the app at "z", so the resize is the app's own (`covers/resize.rs`, SSE2 on
+# that was most of a page's CPU. These JPEG/WebP cover-decoding crates stay at opt-level 3
+# (PNG and deflate stay at "z", as YTM covers are JPEG or WebP and PNGs are only written by
+# `--snapshot`). Only their own code gets the level: image's generic code, `resize` among it,
+# is compiled in the app at "z", so the resize is the app's own (`covers/resize.rs`, SSE2 on
 # x86-64). Slint's runtime, renderer and text crates at 3 cost ~950 KB and made a frame only
 # 3-11 % cheaper, within the noise: they stay at "z".
 [profile.release.package.image]
@@ -245,13 +257,28 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.zune-core]
 opt-level = 3
-[profile.release.package.png]
-opt-level = 3
-[profile.release.package.fdeflate]
-opt-level = 3
-[profile.release.package.miniz_oxide]
-opt-level = 3
 [profile.release.package.simd-adler32]
 opt-level = 3
 [profile.release.package.crc32fast]
+opt-level = 3
+
+# Slint's runtime and renderer and the text crates under them walk and draw the item tree on
+# every frame. At 3 (2026-12-03, release ceilings, 3 alternating rounds against "z") steady
+# frames got 10-25 % cheaper: a 4K Home scroll's p95 4.85 to 3.81 ms, Settings' first show
+# 16.6 to 12.2 ms, menus 4.3 to 3.3 ms, the related list 1.51 to 1.29 ms. It costs 1.07 MB of
+# the exe (38,022,656 to 39,147,008 B with the build keys). Tried on 2026-11-08 for the runtime,
+# renderer and text crates: 3-11 %, within the noise then, and dropped.
+[profile.release.package.i-slint-core]
+opt-level = 3
+[profile.release.package.i-slint-renderer-skia]
+opt-level = 3
+[profile.release.package.parley]
+opt-level = 3
+[profile.release.package.harfrust]
+opt-level = 3
+[profile.release.package.skrifa]
+opt-level = 3
+[profile.release.package.read-fonts]
+opt-level = 3
+[profile.release.package.fontique]
 opt-level = 3
