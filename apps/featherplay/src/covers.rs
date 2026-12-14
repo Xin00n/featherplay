@@ -50,7 +50,7 @@ use crate::ui::{CardItem, PageKind};
 /// The disk cache's size limit; the least recently used files go first.
 pub const DISK_CAP: u64 = 200 * 1024 * 1024;
 /// Decoded images kept in memory, in bytes of RGBA.
-const MEMORY_CAP: usize = 24 * 1024 * 1024;
+const MEMORY_CAP: usize = 8 * 1024 * 1024;
 /// Downloads at once.
 const PARALLEL_FETCHES: usize = 6;
 /// Covers read from the disk or decoded at once, on tokio's blocking pool (`off_thread`). The
@@ -240,8 +240,15 @@ impl Covers {
     /// again.
     pub fn show(&self, page: Option<PageKind>) {
         let before = self.0.shown.replace(page);
-        let was_bare = if page.is_some() {
-            self.0.bare.replace(false)
+        let was_bare = if let Some(current) = page {
+            let was_bare = self.0.bare.replace(false);
+            let mut keep = self.keys_of(current);
+            if let Some(b) = before {
+                keep.extend(self.keys_of(b));
+            }
+            self.0.memory.borrow_mut().retain(&keep);
+            crate::memory::compact_heaps();
+            was_bare
         } else {
             let keep = before.map(|p| self.keys_of(p)).unwrap_or_default();
             self.0.memory.borrow_mut().retain(&keep);

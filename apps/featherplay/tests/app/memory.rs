@@ -17,9 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::support::{
-    click_tab, frames, private_mb, rss_mb, scene_at, settle_in_frames, sweep,
-};
+use crate::support::{click_tab, frames, private_mb, rss_mb, scene_at, settle_in_frames, sweep};
 use featherplay::snapshot::Scene;
 use featherplay::ui::{HomeData, LyricsData, NowPlayingData, Theme};
 use serde_json::Value;
@@ -178,7 +176,9 @@ fn session(log: bool) -> Vec<(&'static str, f64)> {
     let s = session_steps();
     if log {
         for (label, (private, rss)) in s.iter() {
-            println!("{label:>12}: {private:7.1} MB private, {rss:7.1} MB resident (one window buffer off)");
+            println!(
+                "{label:>12}: {private:7.1} MB private, {rss:7.1} MB resident (one window buffer off)"
+            );
             diag::report(label);
         }
     }
@@ -189,7 +189,10 @@ fn session(log: bool) -> Vec<(&'static str, f64)> {
 fn session_steps() -> Vec<(&'static str, (f64, f64))> {
     let mut out = Vec::new();
     let mut note = |label: &'static str| {
-        out.push((label, (private_mb() - SECOND_BUFFER_MB, rss_mb() - SECOND_BUFFER_MB)));
+        out.push((
+            label,
+            (private_mb() - SECOND_BUFFER_MB, rss_mb() - SECOND_BUFFER_MB),
+        ));
     };
     let scene = scene();
     let ui = &scene.ui;

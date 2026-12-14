@@ -173,7 +173,11 @@ fn spawn_stopped_by<T: Send + 'static>(
             runtime.set_interrupt_handler(Some(Box::new(over)));
             // Every intrinsic of the language, and no host function.
             let context = Context::full(&runtime).map_err(failed)?;
-            Ok(context.with(|ctx| job(&ctx)))
+            let result = Ok(context.with(|ctx| job(&ctx)));
+            drop(context);
+            drop(runtime);
+            featherplay_platform::memory::compact_heaps();
+            result
         })
 }
 

@@ -28,6 +28,10 @@ fn private_from_status(status: &str) -> u64 {
 
 /// The size from which glibc gives a block a mapping of its own: its starting value, kept.
 const OWN_MAPPING_FROM: libc::c_int = 128 * 1024;
+/// Trim threshold: trim heap back to the OS when at least 64 KiB of free memory is at the top.
+const TRIM_THRESHOLD: libc::c_int = 64 * 1024;
+/// Limit glibc memory arenas to 2 to prevent excessive per-thread memory fragmentation.
+const ARENA_MAX: libc::c_int = 2;
 
 /// Keeps glibc from holding on to the big blocks the app lets go of. Call it once, first
 /// thing, before other threads start.
@@ -43,16 +47,13 @@ const OWN_MAPPING_FROM: libc::c_int = 128 * 1024;
 /// (tokio's workers, the decoders, the renderer), each keeping its free pages: `ARENAS` caps
 /// them.
 pub fn tune_allocator() {
-    // SAFETY: glibc's own calls with their parameters; safe at any time.
+    // SAFETY: glibc's own call with parameters; safe at any time.
     unsafe {
         libc::mallopt(libc::M_MMAP_THRESHOLD, OWN_MAPPING_FROM);
-        libc::mallopt(libc::M_ARENA_MAX, ARENAS);
+        libc::mallopt(libc::M_ARENA_MAX, ARENA_MAX);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM_THRESHOLD);
     }
 }
-
-/// The most arenas glibc makes, for every thread together: few enough to keep little free,
-/// enough that the UI thread rarely waits on a lock another thread holds.
-const ARENAS: libc::c_int = 4;
 
 /// Gives the allocator's free pages back to the system (`malloc_trim`), as the app does
 /// when its window is hidden.
