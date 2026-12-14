@@ -60,7 +60,10 @@ fn the_chips_pick_what_draws_and_a_fallback_says_why() {
         );
         return;
     }
-    assert!(!data.get_processor_draws(), "the graphics card by default");
+    assert!(data.get_processor_draws(), "the processor by default");
+    assert_eq!(processor_lines(&scene), 1);
+    press(&scene, "Graphics card");
+    assert!(!data.get_processor_draws());
 
     // The status line says what the window's last surface drew with, as the renderer tells
     // it (`app::drawn_with`; offscreen nothing does): the card's name, trademark signs out.
